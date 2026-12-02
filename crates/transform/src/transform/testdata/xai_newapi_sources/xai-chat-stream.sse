@@ -1,0 +1,9 @@
+data: {"id":"chat_synthetic_stream","object":"chat.completion.chunk","created":1760000000,"model":"synthetic-xai-chat","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}
+
+data: {"id":"chat_synthetic_stream","object":"chat.completion.chunk","created":1760000000,"model":"synthetic-xai-chat","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chat_synthetic_stream","object":"chat.completion.chunk","created":1760000000,"model":"synthetic-xai-chat","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":18,"completion_tokens_details":{"reasoning_tokens":4}}}
+
+data: [DONE]
+
+: end-of-fixture

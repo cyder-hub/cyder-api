@@ -1,0 +1,9 @@
+{
+  "object": "list",
+  "model": "org/embedding-model",
+  "data": [
+    {"object": "embedding", "index": 0, "embedding": [0.125, -0.25, 0.5]},
+    {"object": "embedding", "index": 1, "embedding": [0.75, 0.0, -0.125]}
+  ],
+  "usage": {"prompt_tokens": 8, "total_tokens": 8}
+}

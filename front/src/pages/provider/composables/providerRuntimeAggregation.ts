@@ -11,15 +11,21 @@ const runtimeLevelPriority: Record<ProviderRuntimeLevel, number> = {
 };
 
 export function aggregateProviderRuntimeLevels(
-  runtimeItems: Pick<ProviderRuntimeItem, "provider_id" | "runtime_level">[],
+  runtimeItems: ProviderRuntimeItem[],
 ): ProviderRuntimeLevelMap {
   return runtimeItems.reduce<ProviderRuntimeLevelMap>((levels, item) => {
+    const runtimeLevel: ProviderRuntimeLevel =
+      item.error_count > 0
+        ? "degraded"
+        : item.request_count > 0
+          ? "healthy"
+          : "no_traffic";
     const current = levels[item.provider_id];
     if (
       current === undefined ||
-      runtimeLevelPriority[item.runtime_level] > runtimeLevelPriority[current]
+      runtimeLevelPriority[runtimeLevel] > runtimeLevelPriority[current]
     ) {
-      levels[item.provider_id] = item.runtime_level;
+      levels[item.provider_id] = runtimeLevel;
     }
     return levels;
   }, {});

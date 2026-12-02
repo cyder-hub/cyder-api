@@ -20,10 +20,10 @@ const props = withDefaults(
   <article
     :class="
       cn(
-        'rounded-xl border bg-white p-4',
+        'border-b bg-white py-4',
         props.selected
-          ? 'border-gray-900 bg-gray-50/70 ring-1 ring-gray-200'
-          : 'border-gray-200',
+          ? 'border-gray-900 bg-gray-50/70'
+          : 'border-gray-100',
         props.class,
       )
     "
@@ -31,7 +31,7 @@ const props = withDefaults(
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0">
         <h3 class="truncate text-sm font-semibold text-gray-900">
-          {{ props.title }}
+          <slot name="title">{{ props.title }}</slot>
         </h3>
         <p
           v-if="props.description"

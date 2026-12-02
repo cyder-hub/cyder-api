@@ -25,7 +25,7 @@ test("manager auth route matrix prioritizes bootstrap state before session resto
   assert.equal(decide("ready", "protected", "authenticated"), "allow");
   assert.equal(decide("ready", "login"), "restore");
   assert.equal(decide("ready", "login", "anonymous"), "allow");
-  assert.equal(decide("ready", "login", "authenticated"), "dashboard");
+  assert.equal(decide("ready", "login", "authenticated"), "account");
   assert.equal(decide("ready", "bootstrap"), "restore");
   assert.equal(decide("ready", "bootstrap", "anonymous"), "login");
 });
@@ -60,19 +60,19 @@ test("bootstrap and rotate views delegate token storage to auth services", async
     "utf8",
   );
   const rotateDialog = await readFile(
-    new URL("src/components/manager/RotatePasswordDialog.vue", ROOT),
+    new URL("src/components/account/ChangePasswordDialog.vue", ROOT),
     "utf8",
   );
   const authService = await readFile(new URL("src/services/auth.ts", ROOT), "utf8");
 
   assert.doesNotMatch(bootstrapPage, /localStorage|refresh_token|authTokens/);
   assert.doesNotMatch(rotateDialog, /localStorage|refresh_token|authTokens/);
-  assert.match(authService, /auth\/login\/password", \{ password \}/);
+  assert.match(authService, /auth\/login\/password", \{ username, password \}/);
   assert.match(authService, /auth\/bootstrap/);
-  assert.match(authService, /auth\/password\/rotate/);
+  assert.match(authService, /\/api\/me\/password/);
   assert.doesNotMatch(authService, /\{ key: password \}/);
   assert.match(
     bootstrapPage,
-    /code === 1401[\s\S]*state === "ready"[\s\S]*router\.replace\(\{ name: "Login" \}\)/,
+    /code === 1420[\s\S]*state === "ready"[\s\S]*router\.replace\(\{ name: RouteName.Login \}\)/,
   );
 });

@@ -17,6 +17,129 @@ struct MacroInvocation {
     snippet: String,
 }
 
+const STRICT_PROXY_EVENT_KEYS: [&str; 11] = [
+    "proxy.request_received",
+    "auth.request_accepted",
+    "auth.request_rejected",
+    "proxy.execution_plan_selected",
+    "proxy.execution_plan_build_failed",
+    "proxy.transform_summary",
+    "proxy.transform_failure",
+    "proxy.error_response",
+    "proxy.http_response_ready",
+    "proxy.stream_failure_observed",
+    "proxy.request_completed",
+];
+
+const STRICT_PROXY_ALLOWED_FIELDS: &[&str] = &[
+    "request_id",
+    "api_key_id",
+    "logical_model_id",
+    "provider_id",
+    "model_id",
+    "upstream_source_id",
+    "provider_api_key_id",
+    "downstream_protocol",
+    "upstream_protocol",
+    "query_param_count",
+    "credential_position",
+    "error_code",
+    "stage",
+    "response_visibility",
+    "operation",
+    "resolution_namespace",
+    "logical_model_version_id",
+    "source_profile_type",
+    "selection_reason",
+    "failure_kind",
+    "segment",
+    "total_fact_count",
+    "internal_retained_count",
+    "internal_dropped_count",
+    "issue_group_retained_count",
+    "issue_omitted_fact_count",
+    "omitted_fatal_issue_fact_count",
+    "omitted_reject_issue_fact_count",
+    "omitted_major_loss_issue_fact_count",
+    "omitted_observation_degraded_issue_fact_count",
+    "omitted_minor_loss_issue_fact_count",
+    "highest_outcome",
+    "failure_origin",
+    "failure_phase",
+    "semantic_unit",
+    "reason_code",
+    "timeout_phase",
+    "error_http_status",
+    "upstream_status",
+    "upstream_payload_kind",
+    "upstream_captured_bytes",
+    "upstream_limit_bytes",
+    "upstream_truncated",
+    "operator_message",
+    "downstream_http_status",
+    "duration_ms",
+    "request_status",
+    "requested_response_mode",
+    "actual_response_mode",
+];
+
+const MANAGER_MUTATION_EVENT_KEYS: &[&str] = &[
+    "manager.api_key_created",
+    "manager.api_key_updated",
+    "manager.api_key_rotated",
+    "manager.api_key_deleted",
+    "manager.credit_account_adjusted",
+    "manager.credit_account_currency_changed",
+    "manager.credit_replenishment_plan_replaced",
+    "manager.credit_replenishment_plan_disabled",
+    "manager.fx_rate_manual_recorded",
+    "manager.fx_rate_automatic_source_enabled",
+    "manager.fx_rate_automatic_source_disabled",
+    "manager.fx_rate_refresh_completed",
+    "manager.model_created",
+    "manager.model_updated",
+    "manager.model_deleted",
+    "manager.model_rate_card_updated",
+    "manager.model_diagnostic_settings_updated",
+    "manager.provider_created",
+    "manager.provider_updated",
+    "manager.provider_deleted",
+    "manager.provider_bootstrapped",
+    "manager.provider_credential_created",
+    "manager.provider_credential_updated",
+    "manager.provider_credential_deleted",
+    "manager.provider_credential_revealed",
+    "manager.rate_card_created",
+    "manager.rate_card_metadata_updated",
+    "manager.rate_card_archived",
+    "manager.rate_card_version_created",
+    "manager.rate_card_version_cancelled",
+    "manager.rate_card_deleted",
+    "manager.provider_request_patch_variant_created",
+    "manager.provider_request_patch_variant_updated",
+    "manager.provider_request_patch_variant_deleted",
+    "manager.model_request_patch_variant_created",
+    "manager.model_request_patch_variant_updated",
+    "manager.model_request_patch_variant_deleted",
+];
+
+const FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS: &[&str] = &[
+    "request_path",
+    "client_request_id",
+    "requested_model",
+    "public_model_identity",
+    "source_base_url",
+    "api_key_name",
+    "logical_model_name",
+    "model_name",
+    "real_model_name",
+    "provider_name",
+    "provider_key",
+    "description",
+];
+
+const FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS: &[&str] = &["source_id", "provider_key_id", "target_id"];
+const FORBIDDEN_GENERIC_ERROR_FIELDS: &[&str] = &["error", "message"];
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -54,9 +177,7 @@ fn run() -> Result<(), String> {
 }
 
 fn collect_log_lint_violations(root: &Path) -> Result<Vec<LintViolation>, String> {
-    let server_src = root.join("server").join("src");
-    let mut files = Vec::new();
-    collect_rust_files(&server_src, &mut files)?;
+    let files = collect_log_lint_source_files(root)?;
 
     let mut violations = Vec::new();
     for path in files {
@@ -64,6 +185,12 @@ fn collect_log_lint_violations(root: &Path) -> Result<Vec<LintViolation>, String
             .map_err(|err| format!("read source file {}: {err}", path.display()))?;
         violations.extend(scan_builder_usage(root, &path, &contents));
         violations.extend(scan_log_invocations(&path, &contents));
+        violations.extend(scan_global_log_semantics(&path, &contents));
+        violations.extend(scan_strict_proxy_contract(root, &path, &contents));
+        violations.extend(scan_manager_mutation_contract(root, &path, &contents));
+        violations.extend(scan_confirmed_transform_event_boundaries(
+            root, &path, &contents,
+        ));
     }
 
     violations.sort_by(|left, right| {
@@ -74,6 +201,24 @@ fn collect_log_lint_violations(root: &Path) -> Result<Vec<LintViolation>, String
     });
 
     Ok(violations)
+}
+
+fn collect_log_lint_source_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    collect_rust_files(&root.join("server").join("src"), &mut files)?;
+    let crates_root = root.join("crates");
+    for entry in fs::read_dir(&crates_root)
+        .map_err(|err| format!("read directory {}: {err}", crates_root.display()))?
+    {
+        let entry =
+            entry.map_err(|err| format!("iterate directory {}: {err}", crates_root.display()))?;
+        let crate_src = entry.path().join("src");
+        if crate_src.is_dir() {
+            collect_rust_files(&crate_src, &mut files)?;
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -118,7 +263,7 @@ fn scan_builder_usage(root: &Path, path: &Path, contents: &str) -> Vec<LintViola
             "business code must not call event_message directly",
         ),
         (
-            ".field(",
+            "logger.field(",
             "business code must not use chained .field(...) logging",
         ),
     ] {
@@ -128,9 +273,257 @@ fn scan_builder_usage(root: &Path, path: &Path, contents: &str) -> Vec<LintViola
     violations
 }
 
+fn scan_global_log_semantics(path: &Path, contents: &str) -> Vec<LintViolation> {
+    let mut invocations = extract_log_invocations(contents);
+    invocations.extend(extract_named_invocations(
+        contents,
+        &[
+            "log_structured_event",
+            "log_structured_event_for_context",
+            "log_proxy_error_event",
+        ],
+    ));
+    let mut violations = Vec::new();
+    for invocation in invocations {
+        for field in FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS {
+            if invocation_has_field(&invocation.snippet, field) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "arbitrary input or mutable display field logging is forbidden",
+                    excerpt: compact_excerpt(&invocation.snippet),
+                });
+            }
+        }
+        for field in FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS {
+            if invocation_has_field(&invocation.snippet, field) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "ambiguous identity field logging is forbidden",
+                    excerpt: compact_excerpt(&invocation.snippet),
+                });
+            }
+        }
+        for field in FORBIDDEN_GENERIC_ERROR_FIELDS {
+            if invocation_has_field(&invocation.snippet, field) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "generic error or message field logging is forbidden",
+                    excerpt: compact_excerpt(&invocation.snippet),
+                });
+            }
+        }
+    }
+    violations
+}
+
+fn scan_strict_proxy_contract(root: &Path, path: &Path, contents: &str) -> Vec<LintViolation> {
+    let mut violations = Vec::new();
+    let contract_path = root.join("server/src/logging/contract.rs");
+    if path == contract_path {
+        let registry = contents
+            .find("pub(crate) const STRICT_PROXY_EVENT_SCHEMAS")
+            .and_then(|start| {
+                contents[start..]
+                    .find("pub(crate) fn strict_event_schema")
+                    .map(|end| &contents[start..start + end])
+            });
+        let Some(registry) = registry else {
+            return vec![LintViolation {
+                path: path.to_path_buf(),
+                line: 1,
+                reason: "strict Proxy event schema registry is missing",
+                excerpt: "STRICT_PROXY_EVENT_SCHEMAS".to_string(),
+            }];
+        };
+        for event in STRICT_PROXY_EVENT_KEYS {
+            if !registry.contains(&format!("\"{event}\"")) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    reason: "strict Proxy event key is missing from the schema registry",
+                    excerpt: event.to_string(),
+                });
+            }
+        }
+        for field in FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS
+            .iter()
+            .chain(FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS)
+            .chain(FORBIDDEN_GENERIC_ERROR_FIELDS)
+        {
+            if registry.contains(&format!("\"{field}\"")) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    reason: "forbidden field appears in strict Proxy schema registry",
+                    excerpt: field.to_string(),
+                });
+            }
+        }
+    }
+
+    for invocation in extract_named_invocations(
+        contents,
+        &["log_structured_event", "log_structured_event_for_context"],
+    ) {
+        let literals = extract_string_literals(&invocation.snippet);
+        let Some(event) = literals
+            .iter()
+            .find(|value| STRICT_PROXY_EVENT_KEYS.contains(&value.as_str()))
+        else {
+            continue;
+        };
+        for field in tuple_field_names(&invocation.snippet) {
+            if !STRICT_PROXY_ALLOWED_FIELDS.contains(&field.as_str()) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "strict Proxy event call contains an undeclared field",
+                    excerpt: format!("event={event} field={field}"),
+                });
+            }
+        }
+    }
+    violations
+}
+
+fn scan_manager_mutation_contract(root: &Path, path: &Path, contents: &str) -> Vec<LintViolation> {
+    let admin_root = root.join("server/src/service/admin");
+    if !path.starts_with(&admin_root) {
+        return Vec::new();
+    }
+    let mut violations = Vec::new();
+    let event_path = admin_root.join("event.rs");
+    if path == event_path {
+        let registry = extract_braced_item(contents, "fn mutation_event_schema(");
+        let Some(registry) = registry else {
+            return vec![LintViolation {
+                path: path.to_path_buf(),
+                line: 1,
+                reason: "Manager mutation event schema registry is missing",
+                excerpt: "mutation_event_schema".to_string(),
+            }];
+        };
+        for event in MANAGER_MUTATION_EVENT_KEYS {
+            if !registry.snippet.contains(&format!("\"{event}\"")) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: registry.line,
+                    reason: "Manager mutation event key is missing from the schema registry",
+                    excerpt: event.to_string(),
+                });
+            }
+        }
+    }
+
+    for invocation in extract_named_invocations(
+        contents,
+        &[
+            "AdminMutationEventField::new",
+            "AdminMutationEventField::optional",
+        ],
+    ) {
+        let Some(field) = extract_string_literals(&invocation.snippet)
+            .into_iter()
+            .next()
+        else {
+            continue;
+        };
+        if FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS.contains(&field.as_str())
+            || FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS.contains(&field.as_str())
+            || FORBIDDEN_GENERIC_ERROR_FIELDS.contains(&field.as_str())
+        {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "forbidden Manager mutation event field",
+                excerpt: field,
+            });
+        }
+    }
+
+    for invocation in extract_named_invocations(contents, &["AdminMutationEvent::with_fields"]) {
+        let Some(event) = extract_string_literals(&invocation.snippet)
+            .into_iter()
+            .find(|value| value.starts_with("manager."))
+        else {
+            continue;
+        };
+        if !MANAGER_MUTATION_EVENT_KEYS.contains(&event.as_str()) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "unregistered Manager mutation event key",
+                excerpt: event,
+            });
+        }
+    }
+    violations
+}
+
+fn invocation_has_field(snippet: &str, field: &str) -> bool {
+    snippet.match_indices(field).any(|(index, _)| {
+        let previous_is_identifier = index > 0
+            && matches!(snippet.as_bytes()[index - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
+        let suffix = &snippet[index + field.len()..];
+        !previous_is_identifier && suffix.trim_start().starts_with('=')
+    }) || snippet.contains(&format!("(\"{field}\","))
+        || snippet.contains(&format!("(\n                \"{field}\","))
+}
+
+fn tuple_field_names(snippet: &str) -> Vec<String> {
+    extract_string_literals(snippet)
+        .into_iter()
+        .filter(|literal| snippet.contains(&format!("(\"{literal}\",")))
+        .collect()
+}
+
 fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
     let mut violations = Vec::new();
+    let normalized_path = path.to_string_lossy().replace('\\', "/");
+    let artifact_runtime_source = normalized_path.starts_with("server/src/service/artifact/")
+        || normalized_path.contains("/server/src/service/artifact/");
     for invocation in extract_log_invocations(contents) {
+        if artifact_runtime_source
+            && contains_any(
+                &invocation.snippet,
+                &["request_id =", "client_request_id =", "record_id ="],
+            )
+        {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "Artifact operational logs must not contain request-scoped identifiers",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+        if artifact_runtime_source
+            && contains_any(
+                &invocation.snippet,
+                &[
+                    "endpoint =",
+                    "endpoint_url =",
+                    "bucket =",
+                    "region =",
+                    "key_prefix =",
+                    "physical_key =",
+                    "upload_id =",
+                    "access_key_id =",
+                    "secret_access_key =",
+                    "sdk_error =",
+                    "SdkError",
+                ],
+            )
+        {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "Artifact S3 locator, credential, or full SDK error logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
         if contains_any(
             &invocation.snippet,
             &[
@@ -147,6 +540,78 @@ fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
                 path: path.to_path_buf(),
                 line: invocation.line,
                 reason: "raw payload logging pattern is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+
+        if contains_any(
+            &invocation.snippet,
+            &[
+                "response_body_sha256",
+                "response_body_hash",
+                "upstream_response_body_sha256",
+                "downstream_response_body_sha256",
+                "upstream_response_sha256",
+                "downstream_response_sha256",
+            ],
+        ) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "response Body hash logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+
+        if contains_any(
+            &invocation.snippet,
+            &[
+                "response_body =",
+                "upstream_response_body =",
+                "downstream_response_body =",
+            ],
+        ) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "raw response Body logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+
+        if contains_any(
+            &invocation.snippet,
+            &[
+                "request_body_sha256",
+                "request_body_hash",
+                "downstream_body_sha256",
+                "upstream_request_body_sha256",
+            ],
+        ) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "request Body hash logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+
+        if contains_any(
+            &invocation.snippet,
+            &[
+                "content_sha256 =",
+                "object_sha256 =",
+                "object_key =",
+                "artifact_path =",
+                "local_root =",
+                "staging_path =",
+                "final_path =",
+            ],
+        ) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "Artifact hash or locator logging is forbidden",
                 excerpt: compact_excerpt(&invocation.snippet),
             });
         }
@@ -282,6 +747,123 @@ fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
     violations
 }
 
+const CONFIRMED_TRANSFORM_EVENT_FORBIDDEN_TERMS: [&str; 22] = [
+    "safe_summary",
+    "sha256",
+    "body",
+    "header",
+    "sse",
+    "payload",
+    "bytes",
+    "hash",
+    "digest",
+    "fingerprint",
+    "checksum",
+    "top_level",
+    "event_count",
+    "length",
+    "size",
+    "shape",
+    "field_count",
+    "content",
+    "octet",
+    "blob",
+    "frame",
+    "chunk",
+];
+
+fn scan_confirmed_transform_event_boundaries(
+    root: &Path,
+    path: &Path,
+    contents: &str,
+) -> Vec<LintViolation> {
+    let logging_path = root
+        .join("server")
+        .join("src")
+        .join("proxy")
+        .join("logging.rs");
+    let non_stream_path = root
+        .join("server")
+        .join("src")
+        .join("proxy")
+        .join("runtime")
+        .join("transport")
+        .join("non_stream.rs");
+    let mut violations = Vec::new();
+
+    if path == logging_path {
+        for anchor in [
+            "fn transform_summary_log_fields(",
+            "fn transform_summary_event_fields(",
+            "fn transform_failure_event_fields(",
+            "fn log_transform_summary(",
+            "fn log_transform_failure(",
+        ] {
+            let Some(boundary) = extract_braced_item(contents, anchor) else {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    reason: "confirmed Transform structured event boundary is missing",
+                    excerpt: anchor.to_string(),
+                });
+                continue;
+            };
+            violations.extend(scan_confirmed_transform_boundary(path, &boundary));
+        }
+    }
+
+    if path == non_stream_path {
+        let matching_invocations = extract_log_invocations(contents)
+            .into_iter()
+            .filter(|invocation| {
+                invocation
+                    .snippet
+                    .contains("proxy.gemini_count_tokens_observation_degraded")
+            })
+            .collect::<Vec<_>>();
+        if matching_invocations.len() != 1 {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: 1,
+                reason: "Gemini count-tokens degraded event boundary must exist exactly once",
+                excerpt: format!("found {} invocation(s)", matching_invocations.len()),
+            });
+        }
+        for invocation in matching_invocations {
+            violations.extend(scan_confirmed_transform_boundary(path, &invocation));
+        }
+    }
+
+    violations
+}
+
+fn scan_confirmed_transform_boundary(
+    path: &Path,
+    boundary: &MacroInvocation,
+) -> Vec<LintViolation> {
+    let normalized = boundary.snippet.to_ascii_lowercase();
+    CONFIRMED_TRANSFORM_EVENT_FORBIDDEN_TERMS
+        .iter()
+        .filter(|term| normalized.contains(**term))
+        .map(|_| LintViolation {
+            path: path.to_path_buf(),
+            line: boundary.line,
+            reason: "Payload-derived field is forbidden in confirmed Transform structured events",
+            excerpt: compact_excerpt(&boundary.snippet),
+        })
+        .collect()
+}
+
+fn extract_braced_item(contents: &str, anchor: &str) -> Option<MacroInvocation> {
+    let start = contents.find(anchor)?;
+    let open = start + contents[start..].find('{')?;
+    let end = find_delimited_end(contents, open, b'{', b'}')?;
+    Some(MacroInvocation {
+        line: line_number(contents, start),
+        snippet: contents[start..end].to_string(),
+    })
+}
+
 fn find_substring_violations(
     path: &Path,
     contents: &str,
@@ -380,6 +962,73 @@ fn extract_log_invocations(contents: &str) -> Vec<MacroInvocation> {
     invocations
 }
 
+fn extract_named_invocations(contents: &str, names: &[&str]) -> Vec<MacroInvocation> {
+    let bytes = contents.as_bytes();
+    let mut invocations = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let Some(name) = names.iter().find(|name| {
+            contents.as_bytes()[index..].starts_with(name.as_bytes())
+                && (index == 0
+                    || (!contents.as_bytes()[index - 1].is_ascii_alphanumeric()
+                        && contents.as_bytes()[index - 1] != b'_'))
+        }) else {
+            index += 1;
+            continue;
+        };
+        if contents[..index].ends_with("fn ") {
+            index += name.len();
+            continue;
+        }
+        let mut cursor = index + name.len();
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'(' {
+            index += 1;
+            continue;
+        }
+        if let Some(end) = find_invocation_end(contents, cursor) {
+            invocations.push(MacroInvocation {
+                line: line_number(contents, index),
+                snippet: contents[index..end].to_string(),
+            });
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    invocations
+}
+
+fn extract_string_literals(snippet: &str) -> Vec<String> {
+    let bytes = snippet.as_bytes();
+    let mut literals = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] != b'"' {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        index = start;
+        let mut escaped = false;
+        while index < bytes.len() {
+            if escaped {
+                escaped = false;
+            } else if bytes[index] == b'\\' {
+                escaped = true;
+            } else if bytes[index] == b'"' {
+                literals.push(snippet[start..index].to_string());
+                index += 1;
+                break;
+            }
+            index += 1;
+        }
+    }
+    literals
+}
+
 fn starts_with_macro(contents: &str, index: usize, macro_name: &str) -> bool {
     contents.as_bytes()[index..].starts_with(macro_name.as_bytes())
         && (index == 0
@@ -388,9 +1037,18 @@ fn starts_with_macro(contents: &str, index: usize, macro_name: &str) -> bool {
 }
 
 fn find_invocation_end(contents: &str, open_paren_index: usize) -> Option<usize> {
+    find_delimited_end(contents, open_paren_index, b'(', b')')
+}
+
+fn find_delimited_end(
+    contents: &str,
+    open_index: usize,
+    open_delimiter: u8,
+    close_delimiter: u8,
+) -> Option<usize> {
     let bytes = contents.as_bytes();
     let mut depth = 0usize;
-    let mut index = open_paren_index;
+    let mut index = open_index;
     let mut in_string = false;
     let mut string_delimiter = b'"';
     let mut escaped = false;
@@ -453,9 +1111,9 @@ fn find_invocation_end(contents: &str, open_paren_index: usize) -> Option<usize>
             continue;
         }
 
-        if current == b'(' {
+        if current == open_delimiter {
             depth += 1;
-        } else if current == b')' {
+        } else if current == close_delimiter {
             depth = depth.saturating_sub(1);
             if depth == 0 {
                 return Some(index + 1);
@@ -503,8 +1161,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        collect_log_lint_violations, compact_excerpt, extract_log_invocations,
-        logs_auth_header_value, scan_builder_usage, scan_log_invocations, workspace_root,
+        collect_log_lint_source_files, collect_log_lint_violations, compact_excerpt,
+        extract_log_invocations, logs_auth_header_value, scan_builder_usage,
+        scan_confirmed_transform_event_boundaries, scan_global_log_semantics, scan_log_invocations,
+        scan_manager_mutation_contract, scan_strict_proxy_contract, workspace_root,
     };
 
     #[test]
@@ -571,6 +1231,19 @@ mod tests {
             violations[1].reason,
             "business code must not use chained .field(...) logging"
         );
+
+        let debug_only = scan_builder_usage(
+            &root,
+            &path,
+            r#"
+            impl fmt::Debug for SafeValue {
+                fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.debug_struct("SafeValue").field("kind", &self.kind).finish()
+                }
+            }
+            "#,
+        );
+        assert!(debug_only.is_empty());
     }
 
     #[test]
@@ -601,6 +1274,84 @@ mod tests {
                 .iter()
                 .any(|violation| violation.reason == "auth header/value logging is forbidden")
         );
+    }
+
+    #[test]
+    fn scan_log_invocations_rejects_request_and_response_body_hashes_and_artifact_locators() {
+        let path = PathBuf::from("sample.rs");
+        let contents = format!(
+            "{}\n{}\n{}\n{}\n{}",
+            concat!("debug", r#"!("parsed", request_body_sha256 = digest);"#),
+            concat!("debug", r#"!("decoded", response_body_sha256 = digest);"#),
+            concat!("debug", r#"!("decoded", response_body = body);"#),
+            concat!("info", r#"!("stored", object_key = key);"#),
+            concat!("warn", r#"!("failed", local_root = root);"#),
+        );
+
+        let violations = scan_log_invocations(&path, &contents);
+        assert_eq!(violations.len(), 5);
+        assert_eq!(
+            violations[0].reason,
+            "request Body hash logging is forbidden"
+        );
+        assert_eq!(
+            violations[1].reason,
+            "response Body hash logging is forbidden"
+        );
+        assert_eq!(
+            violations[2].reason,
+            "raw response Body logging is forbidden"
+        );
+        assert!(violations[3..].iter().all(|violation| {
+            violation.reason == "Artifact hash or locator logging is forbidden"
+        }));
+    }
+
+    #[test]
+    fn scan_log_invocations_rejects_request_scoped_identifiers_only_for_artifact_runtime_logs() {
+        let contents = concat!(
+            "warn",
+            r#"!("artifact degraded", request_id = %request_id, reason = reason.as_str());"#
+        );
+        let artifact_path = PathBuf::from("server/src/service/artifact/writer/mod.rs");
+        let artifact_violations = scan_log_invocations(&artifact_path, contents);
+        assert!(artifact_violations.iter().any(|violation| {
+            violation.reason
+                == "Artifact operational logs must not contain request-scoped identifiers"
+        }));
+
+        let proxy_path = PathBuf::from("server/src/proxy/runtime/log_writer/mod.rs");
+        assert!(scan_log_invocations(&proxy_path, contents).is_empty());
+    }
+
+    #[test]
+    fn scan_log_invocations_rejects_s3_locators_credentials_and_full_sdk_errors() {
+        let path = PathBuf::from("server/src/service/artifact/s3/client/mod.rs");
+        for contents in [
+            concat!("warn", r#"!("failed", endpoint = endpoint);"#),
+            concat!("warn", r#"!("failed", endpoint_url = endpoint);"#),
+            concat!("warn", r#"!("failed", bucket = bucket);"#),
+            concat!("warn", r#"!("failed", region = region);"#),
+            concat!("warn", r#"!("failed", key_prefix = prefix);"#),
+            concat!("warn", r#"!("failed", physical_key = key);"#),
+            concat!("warn", r#"!("failed", upload_id = upload_id);"#),
+            concat!("warn", r#"!("failed", access_key_id = access);"#),
+            concat!("warn", r#"!("failed", secret_access_key = secret);"#),
+            concat!("warn", r#"!("failed", sdk_error = ?error);"#),
+            concat!("warn", r#"!("failed {:?}", SdkError);"#),
+        ] {
+            let violations = scan_log_invocations(&path, contents);
+            assert!(violations.iter().any(|violation| {
+                violation.reason
+                    == "Artifact S3 locator, credential, or full SDK error logging is forbidden"
+            }));
+        }
+
+        let safe = concat!(
+            "warn",
+            r#"!("failed", backend = "S3", operation = operation, class = class, http_status = status, service_code = code, attempt = attempt, retryable = retryable);"#
+        );
+        assert!(scan_log_invocations(&path, safe).is_empty());
     }
 
     #[test]
@@ -698,6 +1449,193 @@ mod tests {
         assert!(
             violations.is_empty(),
             "unexpected violations: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn global_semantic_scan_rejects_unbounded_display_ambiguous_identity_and_raw_errors() {
+        let path = PathBuf::from("sample.rs");
+        let contents = concat!(
+            "crate::info_",
+            r#"event!("sample.display", request_path = path);
+               crate::info_"#,
+            r#"event!("sample.identity", source_id = 7);
+               crate::warn_"#,
+            r#"event!("sample.failure", error = failure);"#,
+        );
+        let violations = scan_global_log_semantics(&path, contents);
+        for reason in [
+            "arbitrary input or mutable display field logging is forbidden",
+            "ambiguous identity field logging is forbidden",
+            "generic error or message field logging is forbidden",
+        ] {
+            assert!(
+                violations.iter().any(|v| v.reason == reason),
+                "{reason}: {violations:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_semantic_scan_allows_canonical_identity_and_typed_failure_fields() {
+        let path = PathBuf::from("sample.rs");
+        let contents = r#"
+            crate::info_event!(
+                "proxy.safe_auxiliary_event",
+                request_id = request_id,
+                upstream_source_id = upstream_source_id,
+                provider_api_key_id = provider_api_key_id,
+                reason_code = reason_code,
+                operator_message = operator_message,
+                backend_degradation_reason = backend_degradation_reason,
+            );
+        "#;
+
+        assert!(scan_global_log_semantics(&path, contents).is_empty());
+    }
+
+    #[test]
+    fn strict_proxy_contract_scan_rejects_missing_keys_forbidden_registry_fields_and_unknown_calls()
+    {
+        let root = PathBuf::from("/repo");
+        let contract_path = root.join("server/src/logging/contract.rs");
+        let contract = r#"
+            pub(crate) const STRICT_PROXY_EVENT_SCHEMAS: [StrictEventSchema; 1] = [
+                StrictEventSchema {
+                    event: "proxy.request_received",
+                    required_fields: &["request_id", "request_path"],
+                    optional_fields: &[],
+                },
+            ];
+            pub(crate) fn strict_event_schema(event: &str) {}
+        "#;
+        let registry_violations = scan_strict_proxy_contract(&root, &contract_path, contract);
+        assert!(registry_violations.iter().any(|violation| {
+            violation.reason == "strict Proxy event key is missing from the schema registry"
+        }));
+        assert!(registry_violations.iter().any(|violation| {
+            violation.reason == "forbidden field appears in strict Proxy schema registry"
+        }));
+
+        let call_path = root.join("server/src/proxy/sample.rs");
+        let call = concat!(
+            "log_structured_",
+            r#"event(
+                "proxy.request_received",
+                level,
+                &[("request_id", Some(request_id)), ("display_label", Some(label))],
+            );"#,
+        );
+        let call_violations = scan_strict_proxy_contract(&root, &call_path, call);
+        assert_eq!(call_violations.len(), 1);
+        assert_eq!(
+            call_violations[0].reason,
+            "strict Proxy event call contains an undeclared field"
+        );
+
+        let safe_call = concat!(
+            "log_structured_",
+            r#"event(
+                "proxy.request_received",
+                level,
+                &[("request_id", Some(request_id)), ("query_param_count", Some(count))],
+            );"#,
+        );
+        assert!(scan_strict_proxy_contract(&root, &call_path, safe_call).is_empty());
+    }
+
+    #[test]
+    fn manager_mutation_contract_scan_rejects_forbidden_fields_and_unknown_keys() {
+        let root = PathBuf::from("/repo");
+        let path = root.join("server/src/service/admin/provider.rs");
+        let contents = r#"
+            AdminMutationEventField::new("provider_name", provider.name);
+            AdminMutationEvent::with_fields("manager.provider_retried", fields);
+        "#;
+
+        let violations = scan_manager_mutation_contract(&root, &path, contents);
+        assert_eq!(violations.len(), 2);
+        assert!(
+            violations
+                .iter()
+                .any(|violation| { violation.reason == "forbidden Manager mutation event field" })
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|violation| { violation.reason == "unregistered Manager mutation event key" })
+        );
+
+        let safe = r#"
+            AdminMutationEventField::new("provider_id", provider.id);
+            AdminMutationEvent::with_fields("manager.provider_updated", fields);
+        "#;
+        assert!(scan_manager_mutation_contract(&root, &path, safe).is_empty());
+    }
+
+    #[test]
+    fn source_collection_covers_server_and_every_shared_crate() {
+        let root = workspace_root();
+        let files = collect_log_lint_source_files(&root).expect("source collection should succeed");
+        assert!(
+            files
+                .iter()
+                .any(|path| path.starts_with(root.join("server/src")))
+        );
+
+        for entry in std::fs::read_dir(root.join("crates")).expect("crates directory should exist")
+        {
+            let crate_src = entry
+                .expect("crate entry should be readable")
+                .path()
+                .join("src");
+            if crate_src.is_dir() {
+                assert!(
+                    files.iter().any(|path| path.starts_with(&crate_src)),
+                    "shared crate source root was not scanned: {}",
+                    crate_src.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn confirmed_transform_event_scan_rejects_renamed_fingerprints_but_not_generic_logs() {
+        let root = PathBuf::from("/repo");
+        let logging_path = root.join("server/src/proxy/logging.rs");
+        let logging_source = r#"
+            fn transform_summary_log_fields() { let response_digest = value; }
+            fn transform_summary_event_fields() {}
+            fn transform_failure_event_fields() {}
+            fn log_transform_summary() {}
+            fn log_transform_failure() {}
+        "#;
+        let violations =
+            scan_confirmed_transform_event_boundaries(&root, &logging_path, logging_source);
+        assert_eq!(violations.len(), 1);
+        assert_eq!(
+            violations[0].reason,
+            "Payload-derived field is forbidden in confirmed Transform structured events"
+        );
+
+        let non_stream_path = root.join("server/src/proxy/runtime/transport/non_stream.rs");
+        let non_stream_source = r#"
+            crate::warn_event!(
+                "proxy.gemini_count_tokens_observation_degraded",
+                request_id = request_id,
+                response_length = value,
+            );
+            crate::debug_event!(
+                "proxy.upstream_error_body",
+                response_body_bytes = value,
+            );
+        "#;
+        let violations =
+            scan_confirmed_transform_event_boundaries(&root, &non_stream_path, non_stream_source);
+        assert_eq!(violations.len(), 1);
+        assert_eq!(
+            violations[0].reason,
+            "Payload-derived field is forbidden in confirmed Transform structured events"
         );
     }
 

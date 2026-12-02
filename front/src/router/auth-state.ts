@@ -1,7 +1,8 @@
 import type { AuthLifecycle, BootstrapLoadState } from "@/store/authStore";
+import type { AccountSubject } from "@/services/accountScope";
 
 export type AuthRouteKind = "bootstrap" | "login" | "protected" | "public";
-export type AuthRouteDecision = "allow" | "bootstrap" | "login" | "dashboard" | "restore";
+export type AuthRouteDecision = "allow" | "bootstrap" | "login" | "account" | "restore";
 
 export interface AuthRouteDecisionInput {
   bootstrapState: BootstrapLoadState;
@@ -21,7 +22,7 @@ export function decideAuthRoute(input: AuthRouteDecisionInput): AuthRouteDecisio
   }
 
   if (input.routeKind === "bootstrap") {
-    if (input.lifecycle === "authenticated") return "dashboard";
+    if (input.lifecycle === "authenticated") return "account";
     return input.lifecycle === "anonymous" ? "login" : "restore";
   }
   if (input.routeKind === "protected") {
@@ -29,8 +30,15 @@ export function decideAuthRoute(input: AuthRouteDecisionInput): AuthRouteDecisio
     return input.lifecycle === "anonymous" ? "login" : "restore";
   }
   if (input.routeKind === "login") {
-    if (input.lifecycle === "authenticated") return "dashboard";
+    if (input.lifecycle === "authenticated") return "account";
     return input.lifecycle === "anonymous" ? "allow" : "restore";
   }
   return "allow";
+}
+
+export function mayEnterAdminRoute(
+  subject: AccountSubject | null,
+  requiresAdmin: boolean,
+): boolean {
+  return !requiresAdmin || (subject?.role === "admin" && subject.is_enabled);
 }

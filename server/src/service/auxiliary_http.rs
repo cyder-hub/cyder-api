@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use bytes::Bytes;
 use reqwest::{RequestBuilder, Response};
 use serde::de::DeserializeOwned;
@@ -51,13 +49,15 @@ impl AuxiliaryResponse {
     }
 }
 
-/// Send an auxiliary request with one total deadline shared by the send and
-/// the subsequent response-body read.
-pub(crate) async fn send_auxiliary_request(
+/// Send an auxiliary request under a deadline owned by the caller. This is
+/// used when credential exchange is only one phase of a larger bounded task.
+pub(crate) async fn send_auxiliary_request_with_deadline(
     request: RequestBuilder,
-    total_timeout: Duration,
+    deadline: Instant,
 ) -> Result<AuxiliaryResponse, AuxiliaryHttpError> {
-    let deadline = Instant::now() + total_timeout;
+    if Instant::now() >= deadline {
+        return Err(AuxiliaryHttpError::Timeout);
+    }
     let response = match timeout_at(deadline, request.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
@@ -112,7 +112,9 @@ mod tests {
         time::{sleep, timeout},
     };
 
-    use super::{AuxiliaryHttpError, read_auxiliary_response_body, send_auxiliary_request};
+    use super::{
+        AuxiliaryHttpError, read_auxiliary_response_body, send_auxiliary_request_with_deadline,
+    };
     use crate::config::NonStreamResponseConfig;
 
     #[tokio::test]
@@ -130,9 +132,9 @@ mod tests {
             sleep(Duration::from_secs(2)).await;
         });
 
-        let auxiliary_response = send_auxiliary_request(
+        let auxiliary_response = send_auxiliary_request_with_deadline(
             reqwest::Client::new().get(format!("http://{address}/models")),
-            Duration::from_secs(1),
+            tokio::time::Instant::now() + Duration::from_secs(1),
         )
         .await
         .expect("headers should arrive before the auxiliary deadline");

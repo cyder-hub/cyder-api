@@ -1,386 +1,322 @@
-use chrono::Utc;
-use std::sync::Arc;
-
+use super::MetricsError;
 use crate::{
-    config::MetricsConfig,
-    controller::BaseError,
-    database::{
-        metrics::{
-            count_ingested_request_log_markers, count_uningested_request_logs_in_range,
-            delete_metrics_data_in_range, ingest_metric_rollups,
-            list_request_log_ids_in_range_after, list_uningested_request_log_ids,
-        },
-        request_log::RequestLog,
-        runtime::DatabaseRuntime,
-    },
-    proxy::logging::{RequestLogPersistedContext, RequestLogPersistedSink},
+    config::{MetricsConfig, QueryReadConfig},
+    service::query_read::{QueryReadError, QueryReadExecutor},
 };
-
-use super::{
-    rollup::build_rollup_deltas,
-    types::{
-        MetricsIngestOutcome, MetricsIngestStatus, MetricsReconciliationParams,
-        MetricsReconciliationSummary, MetricsRepairParams, MetricsRepairSummary,
-        MetricsWorkerTickResult,
-    },
+use cyder_database::{
+    query::{ProviderRuntime, RequestStat},
+    runtime::DatabaseRuntime,
+    statistics::StatisticsRepository,
 };
+use std::{future::Future, sync::Arc};
 
-#[derive(Debug, Clone)]
 pub struct MetricsService {
     database: Arc<DatabaseRuntime>,
     config: MetricsConfig,
+    query_reads: QueryReadExecutor,
 }
-
-impl MetricsService {
-    pub fn new(database: Arc<DatabaseRuntime>, config: MetricsConfig) -> Self {
-        Self { database, config }
+impl std::fmt::Debug for MetricsService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MetricsService")
+            .finish_non_exhaustive()
     }
-
+}
+impl MetricsService {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(database: Arc<DatabaseRuntime>, config: MetricsConfig) -> Self {
+        Self::new_with_query_read(database, config, QueryReadConfig::default())
+    }
+    pub(crate) fn new_with_query_read(
+        database: Arc<DatabaseRuntime>,
+        config: MetricsConfig,
+        query_read: QueryReadConfig,
+    ) -> Self {
+        let query_reads = QueryReadExecutor::new(Arc::clone(&database), query_read.timeout());
+        Self {
+            database,
+            config,
+            query_reads,
+        }
+    }
     pub fn config(&self) -> &MetricsConfig {
         &self.config
     }
-
     pub(crate) fn database(&self) -> &DatabaseRuntime {
         &self.database
     }
-
-    pub async fn tick_reconciliation_worker(&self) -> MetricsWorkerTickResult {
-        if !self.config.enabled {
-            return MetricsWorkerTickResult::default();
-        }
-
-        let now_ms = Utc::now().timestamp_millis();
-        self.tick_reconciliation_worker_at(now_ms).await
+    pub(crate) async fn read_statistics<F, Fut>(
+        &self,
+        fetch: F,
+    ) -> Result<Arc<serde_json::Value>, QueryReadError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+    {
+        self.query_reads.query(fetch).await
     }
 
-    pub(crate) async fn tick_reconciliation_worker_at(
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn close_query_reads(&self) {
+        self.query_reads.close();
+    }
+    pub(crate) async fn read_personal<T, F, Fut>(
         &self,
-        now_ms: i64,
-    ) -> MetricsWorkerTickResult {
-        if !self.config.enabled {
-            return MetricsWorkerTickResult::default();
-        }
-
-        let safety_lag_ms =
-            (self.config.reconciliation_worker_safety_lag_seconds as i64).saturating_mul(1_000);
-        let recent_window_ms = (self
-            .config
-            .reconciliation_worker_recent_window_seconds
-            .max(1) as i64)
-            .saturating_mul(1_000);
-        let end_time = now_ms.saturating_sub(safety_lag_ms);
-        let start_time = end_time.saturating_sub(recent_window_ms);
-        if start_time >= end_time {
-            return MetricsWorkerTickResult::default();
-        }
-
-        match self
-            .reconcile_request_logs(MetricsReconciliationParams {
-                start_time,
-                end_time,
-                limit: self.config.reconciliation_batch_size.max(1),
-                dry_run: false,
+        fetch: F,
+    ) -> Result<serde_json::Value, crate::service::self_account::SelfAccountError>
+    where
+        T: serde::Serialize + Send + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, crate::service::self_account::SelfAccountError>>
+            + Send
+            + 'static,
+    {
+        use crate::service::self_account::SelfAccountError;
+        let value = self
+            .query_reads
+            .query(|| async move {
+                Ok(fetch().await.and_then(|v| {
+                    serde_json::to_value(v).map_err(|_| SelfAccountError::Unavailable)
+                }))
             })
             .await
-        {
-            Ok(summary) => MetricsWorkerTickResult {
-                processed: summary.ingested as u64,
-                skipped: summary.skipped as u64,
-                failed: summary.failed as u64,
-            },
-            Err(err) => {
-                crate::error_event!(
-                    "metrics.reconciliation_worker_failed",
-                    start_time_ms = start_time,
-                    end_time_ms = end_time,
-                    error = format!("{err:?}")
-                );
-                MetricsWorkerTickResult {
-                    failed: 1,
-                    ..MetricsWorkerTickResult::default()
-                }
-            }
-        }
+            .map_err(|e| match e {
+                QueryReadError::Busy => SelfAccountError::QueryBusy,
+                QueryReadError::Timeout => SelfAccountError::QueryTimeout,
+                QueryReadError::Backend(_) => SelfAccountError::Unavailable,
+            })?;
+        Arc::try_unwrap(value).map_err(|_| SelfAccountError::Unavailable)?
     }
 
-    pub async fn ingest_status(&self) -> Result<MetricsIngestStatus, BaseError> {
-        let generated_at = Utc::now().timestamp_millis();
-        Ok(MetricsIngestStatus {
-            ingested_request_log_count: count_ingested_request_log_markers(&self.database).await?,
-            pending_reconciliation_count: None,
-            generated_at,
-        })
-    }
-
-    pub async fn record_request_log(
+    pub(crate) async fn read_record<T, F, Fut>(
         &self,
-        request_log: &RequestLog,
-    ) -> Result<MetricsIngestOutcome, BaseError> {
-        if !self.config.enabled {
-            return Ok(MetricsIngestOutcome {
-                request_log_id: request_log.id,
-                ingested: false,
-                skipped_existing: false,
-                ..Default::default()
-            });
-        }
-
-        let now_ms = Utc::now().timestamp_millis();
-        let marker = crate::database::metrics::MetricIngestedRequestLog {
-            request_log_id: request_log.id,
-            request_received_at: request_log.request_received_at,
-            completed_at: request_log.completed_at,
-            ingested_at: now_ms,
-        };
-        let deltas = build_rollup_deltas(request_log, self.config.rollup_bucket_seconds, now_ms);
-        if !ingest_metric_rollups(
-            &self.database,
-            &marker,
-            &deltas.request_rollups,
-            &deltas.http_status_rollups,
-            &deltas.cost_rollups,
-        )
-        .await?
-        {
-            return Ok(MetricsIngestOutcome {
-                request_log_id: request_log.id,
-                ingested: false,
-                skipped_existing: true,
-                ..Default::default()
-            });
-        }
-
-        Ok(MetricsIngestOutcome {
-            request_log_id: request_log.id,
-            ingested: true,
-            skipped_existing: false,
-            request_rollup_deltas: deltas.request_rollups.len(),
-            http_status_deltas: deltas.http_status_rollups.len(),
-            cost_rollup_deltas: deltas.cost_rollups.len(),
-        })
-    }
-
-    pub async fn ingest_request_log_id(
-        &self,
-        request_log_id: i64,
-    ) -> Result<MetricsIngestOutcome, BaseError> {
-        let request_log =
-            RequestLog::get_by_id_for_metrics_runtime(&self.database, request_log_id).await?;
-        self.record_request_log(&request_log).await
-    }
-
-    pub async fn reconcile_request_logs(
-        &self,
-        params: MetricsReconciliationParams,
-    ) -> Result<MetricsReconciliationSummary, BaseError> {
-        if params.start_time >= params.end_time {
-            return Err(BaseError::ParamInvalid(Some(
-                "start_time must be before end_time".to_string(),
-            )));
-        }
-        if params.limit == 0 || params.limit > self.config.reconciliation_batch_size.max(1) {
-            return Err(BaseError::ParamInvalid(Some(format!(
-                "limit must be between 1 and {}",
-                self.config.reconciliation_batch_size.max(1)
-            ))));
-        }
-
-        let rows = list_uningested_request_log_ids(
-            &self.database,
-            params.start_time,
-            params.end_time,
-            params.limit as i64,
-        )
-        .await?;
-        let mut summary = MetricsReconciliationSummary {
-            scanned: rows.len(),
-            oldest_uningested: rows.first().map(|row| row.request_received_at),
-            newest_uningested: rows.last().map(|row| row.request_received_at),
-            ..Default::default()
-        };
-
-        if params.dry_run {
-            summary.skipped = rows.len();
-            return Ok(summary);
-        }
-
-        for row in rows {
-            match self.ingest_request_log_id(row.id).await {
-                Ok(outcome) if outcome.ingested => summary.ingested += 1,
-                Ok(_) => summary.skipped += 1,
-                Err(err) => {
-                    summary.failed += 1;
-                    summary.errors.push(format!("{err:?}"));
-                }
-            }
-        }
-
-        Ok(summary)
-    }
-
-    pub async fn repair_request_logs(
-        &self,
-        params: MetricsRepairParams,
-    ) -> Result<MetricsRepairSummary, BaseError> {
-        if params.start_time >= params.end_time {
-            return Err(BaseError::ParamInvalid(Some(
-                "start_time must be before end_time".to_string(),
-            )));
-        }
-        if params.limit == 0 || params.limit > self.config.reconciliation_batch_size.max(1) {
-            return Err(BaseError::ParamInvalid(Some(format!(
-                "limit must be between 1 and {}",
-                self.config.reconciliation_batch_size.max(1)
-            ))));
-        }
-
-        let bucket_start = align_bucket_start(params.start_time, self.config.rollup_bucket_seconds);
-        let bucket_end = align_bucket_end(params.end_time, self.config.rollup_bucket_seconds);
-
-        if params.dry_run {
-            let reconciliation = self
-                .reingest_request_logs_in_range(bucket_start, bucket_end, params.limit, true)
-                .await?;
-            return Ok(MetricsRepairSummary {
-                requested_start_time: params.start_time,
-                requested_end_time: params.end_time,
-                expanded_ingest_start_time: bucket_start,
-                expanded_ingest_end_time: bucket_end,
-                reconciliation,
-                ..Default::default()
-            });
-        }
-
-        let deleted = delete_metrics_data_in_range(
-            &self.database,
-            bucket_start,
-            bucket_end,
-            bucket_start,
-            bucket_end,
-        )
-        .await?;
-        let reconciliation = self
-            .reingest_request_logs_in_range(bucket_start, bucket_end, params.limit, false)
-            .await?;
-
-        Ok(MetricsRepairSummary {
-            requested_start_time: params.start_time,
-            requested_end_time: params.end_time,
-            expanded_ingest_start_time: bucket_start,
-            expanded_ingest_end_time: bucket_end,
-            deleted_ingest_markers: deleted.deleted_ingest_markers,
-            deleted_request_rollups: deleted.deleted_request_rollups,
-            deleted_http_status_rollups: deleted.deleted_http_status_rollups,
-            deleted_cost_rollups: deleted.deleted_cost_rollups,
-            reconciliation,
-        })
-    }
-
-    pub async fn count_pending_reconciliation(
-        &self,
-        start_time: i64,
-        end_time: i64,
-    ) -> Result<i64, BaseError> {
-        count_uningested_request_logs_in_range(&self.database, start_time, end_time).await
-    }
-
-    async fn reingest_request_logs_in_range(
-        &self,
-        start_time: i64,
-        end_time: i64,
-        limit: usize,
-        dry_run: bool,
-    ) -> Result<MetricsReconciliationSummary, BaseError> {
-        let mut summary = MetricsReconciliationSummary::default();
-        let mut cursor_received_at = start_time;
-        let mut cursor_id = i64::MIN;
-
-        loop {
-            let rows = list_request_log_ids_in_range_after(
-                &self.database,
-                start_time,
-                end_time,
-                cursor_received_at,
-                cursor_id,
-                limit as i64,
+        fetch: F,
+    ) -> Result<serde_json::Value, crate::service::admin::request_record::RequestRecordReadError>
+    where
+        T: serde::Serialize + Send + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<
+                Output = Result<T, crate::service::admin::request_record::RequestRecordReadError>,
+            > + Send
+            + 'static,
+    {
+        use crate::service::admin::request_record::RequestRecordReadError;
+        let value = self
+            .query_reads
+            .query(|| async move {
+                Ok(Box::pin(fetch()).await.and_then(|v| {
+                    serde_json::to_value(v).map_err(|_| {
+                        RequestRecordReadError::Persistence(
+                            cyder_database::error::PersistenceError::InternalServerError(Some(
+                                "record query failed".into(),
+                            )),
+                        )
+                    })
+                }))
+            })
+            .await
+            .map_err(|e| match e {
+                QueryReadError::Busy => RequestRecordReadError::QueryBusy,
+                QueryReadError::Timeout => RequestRecordReadError::QueryTimeout,
+                QueryReadError::Backend(_) => RequestRecordReadError::Persistence(
+                    cyder_database::error::PersistenceError::InternalServerError(Some(
+                        "record query failed".into(),
+                    )),
+                ),
+            })?;
+        Arc::try_unwrap(value).map_err(|_| {
+            RequestRecordReadError::Persistence(
+                cyder_database::error::PersistenceError::InternalServerError(Some(
+                    "record query failed".into(),
+                )),
             )
-            .await?;
-            let batch_len = rows.len();
-            if batch_len == 0 {
-                break;
-            }
+        })?
+    }
+    pub(crate) async fn drain_query_reads_until(&self, deadline: tokio::time::Instant) -> bool {
+        self.query_reads.drain_until(deadline).await
+    }
 
-            summary.scanned += batch_len;
-            if summary.oldest_uningested.is_none() {
-                summary.oldest_uningested = rows.first().map(|row| row.request_received_at);
-            }
-            summary.newest_uningested = rows.last().map(|row| row.request_received_at);
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_statistics_query_test_gate(
+        &self,
+        gate: Option<Arc<crate::service::query_read::QueryReadTestGate>>,
+    ) {
+        self.query_reads.set_test_gate(gate);
+    }
 
-            if dry_run {
-                summary.skipped += batch_len;
-            } else {
-                for row in &rows {
-                    match self.ingest_request_log_id(row.id).await {
-                        Ok(outcome) if outcome.ingested => summary.ingested += 1,
-                        Ok(_) => summary.skipped += 1,
-                        Err(err) => {
-                            summary.failed += 1;
-                            summary.errors.push(format!("{err:?}"));
-                        }
-                    }
-                }
-            }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn statistics_query_test_snapshot(&self) -> (usize, usize) {
+        self.query_reads.test_snapshot()
+    }
 
-            let Some(last) = rows.last() else {
-                break;
-            };
-            cursor_received_at = last.request_received_at;
-            cursor_id = last.id;
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn statistics_query_test_started(&self) -> u64 {
+        self.query_reads.test_started()
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn close_statistics_reads_for_test(&self) {
+        self.close_query_reads();
+    }
 
-            if batch_len < limit {
-                break;
-            }
-        }
-
-        Ok(summary)
+    async fn read_facts<T, F, Fut>(&self, fetch: F) -> Result<T, MetricsError>
+    where
+        T: Clone + Send + Sync + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, cyder_database::error::PersistenceError>> + Send + 'static,
+    {
+        self.query_reads
+            .query(|| async move { fetch().await.map_err(|e| e.to_string()) })
+            .await
+            .map(|v| (*v).clone())
+            .map_err(|e| match e {
+                QueryReadError::Busy => MetricsError::ReadBusy,
+                QueryReadError::Timeout => MetricsError::ReadTimeout,
+                QueryReadError::Backend(message) => MetricsError::ReadFailed(message),
+            })
+    }
+    pub async fn management_overview(
+        &self,
+    ) -> Result<cyder_database::statistics::facts::FactManagementOverview, MetricsError> {
+        let db = Arc::clone(&self.database);
+        self.read_facts(move || async move {
+            StatisticsRepository::management_facts_overview(&db).await
+        })
+        .await
+    }
+    pub async fn management_dashboard(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<cyder_database::statistics::facts::FactDashboard, MetricsError> {
+        cyder_database::statistics::facts::validate_management_range(from_ms, to_ms)?;
+        let db = Arc::clone(&self.database);
+        self.read_facts(move || async move {
+            StatisticsRepository::management_facts_dashboard(&db, from_ms, to_ms).await
+        })
+        .await
+    }
+    pub async fn request_stats(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<RequestStat, MetricsError> {
+        cyder_database::statistics::facts::validate_management_range(from_ms, to_ms)?;
+        let db = Arc::clone(&self.database);
+        self.read_facts(move || async move {
+            StatisticsRepository::management_facts_requests(&db, from_ms, to_ms).await
+        })
+        .await
+    }
+    pub async fn provider_runtime(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<ProviderRuntime>, MetricsError> {
+        cyder_database::statistics::facts::validate_management_range(from_ms, to_ms)?;
+        let db = Arc::clone(&self.database);
+        self.read_facts(move || async move {
+            StatisticsRepository::management_facts_providers(&db, from_ms, to_ms).await
+        })
+        .await
     }
 }
 
-fn align_bucket_start(timestamp_ms: i64, bucket_seconds: u64) -> i64 {
-    let bucket_ms = (bucket_seconds.max(1) as i64).saturating_mul(1_000);
-    timestamp_ms.div_euclid(bucket_ms) * bucket_ms
-}
+#[cfg(test)]
+#[path = "current_statistics_tests.rs"]
+pub(super) mod current_statistics_tests;
 
-fn align_bucket_end(timestamp_ms: i64, bucket_seconds: u64) -> i64 {
-    let bucket_ms = (bucket_seconds.max(1) as i64).saturating_mul(1_000);
-    let last_inclusive = timestamp_ms.saturating_sub(1);
-    last_inclusive.div_euclid(bucket_ms) * bucket_ms + bucket_ms
-}
-
-#[async_trait::async_trait]
-impl RequestLogPersistedSink for MetricsService {
-    async fn on_request_log_persisted(&self, context: RequestLogPersistedContext) {
-        match self.ingest_request_log_id(context.request_log_id).await {
-            Ok(outcome) => {
-                crate::debug_event!(
-                    "metrics.request_log_ingest_completed",
-                    request_id = &context.request_id,
-                    request_log_id = context.request_log_id,
-                    ingested = outcome.ingested,
-                    skipped_existing = outcome.skipped_existing,
-                    request_rollup_deltas = outcome.request_rollup_deltas,
-                    http_status_deltas = outcome.http_status_deltas,
-                    cost_rollup_deltas = outcome.cost_rollup_deltas,
-                );
+#[cfg(test)]
+mod record_admission_tests {
+    use super::*;
+    #[tokio::test]
+    async fn records_personal_and_statistics_share_two_slots_and_preserve_domain_errors() {
+        let db = cyder_database::TestDatabase::new_sqlite_default("record-admission.sqlite").await;
+        let metrics = Arc::new(MetricsService::new(db.runtime(), MetricsConfig::default()));
+        let gate = crate::service::query_read::QueryReadTestGate::new();
+        metrics.set_statistics_query_test_gate(Some(gate.clone()));
+        let m = metrics.clone();
+        let record = tokio::spawn(async move {
+            m.read_record(|| async {
+                Ok::<_, crate::service::admin::request_record::RequestRecordReadError>(
+                    serde_json::json!({"record":1}),
+                )
+            })
+            .await
+        });
+        let m = metrics.clone();
+        let personal = tokio::spawn(async move {
+            m.read_personal(|| async {
+                Ok::<_, crate::service::self_account::SelfAccountError>(
+                    serde_json::json!({"personal":1}),
+                )
+            })
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while gate.entered() < 2 {
+                tokio::task::yield_now().await;
             }
-            Err(err) => {
-                crate::warn_event!(
-                    "metrics.request_log_ingest_failed",
-                    request_id = &context.request_id,
-                    request_log_id = context.request_log_id,
-                    error = format!("{err:?}")
-                );
+        })
+        .await
+        .unwrap();
+        let m = metrics.clone();
+        let statistics = tokio::spawn(async move {
+            m.read_statistics(|| async { Ok(serde_json::json!({"statistics":1})) })
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while metrics.statistics_query_test_snapshot().0 < 3 {
+                tokio::task::yield_now().await;
             }
-        }
+        })
+        .await
+        .unwrap();
+        assert_eq!(gate.entered(), 2);
+        assert_eq!(metrics.statistics_query_test_snapshot(), (3, 2));
+        gate.release();
+        assert_eq!(
+            record.await.unwrap().unwrap(),
+            serde_json::json!({"record":1})
+        );
+        assert_eq!(
+            personal.await.unwrap().unwrap(),
+            serde_json::json!({"personal":1})
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while gate.entered() < 3 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        gate.release();
+        assert_eq!(
+            *statistics.await.unwrap().unwrap(),
+            serde_json::json!({"statistics":1})
+        );
+        metrics.set_statistics_query_test_gate(None);
+        let error = metrics
+            .read_record(|| async {
+                Err::<serde_json::Value, _>(
+                    crate::service::admin::request_record::RequestRecordReadError::InvalidInput(
+                        Some("invalid scope".into()),
+                    ),
+                )
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            crate::service::admin::request_record::RequestRecordReadError::InvalidInput(_)
+        ));
+        metrics.close_query_reads();
+        assert!(
+            metrics
+                .drain_query_reads_until(
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(2)
+                )
+                .await
+        );
+        db.runtime().close_and_drain().await;
     }
 }

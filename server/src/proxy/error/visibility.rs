@@ -1,47 +1,9 @@
-use serde::Serialize;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[repr(u8)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ResponseVisibility {
-    NotVisible = 0,
-    HeadersCommitted = 1,
-    BodyStarted = 2,
-    Unknown = 3,
-}
-
-impl ResponseVisibility {
-    #[cfg(test)]
-    pub(crate) const ALL: [Self; 4] = [
-        Self::NotVisible,
-        Self::HeadersCommitted,
-        Self::BodyStarted,
-        Self::Unknown,
-    ];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotVisible => "not_visible",
-            Self::HeadersCommitted => "headers_committed",
-            Self::BodyStarted => "body_started",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    fn from_u8(value: u8) -> Self {
-        match value {
-            0 => Self::NotVisible,
-            1 => Self::HeadersCommitted,
-            2 => Self::BodyStarted,
-            3 => Self::Unknown,
-            _ => Self::Unknown,
-        }
-    }
-}
+pub(crate) use cyder_domain::enums::ResponseVisibility;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResponseVisibilityTracker {

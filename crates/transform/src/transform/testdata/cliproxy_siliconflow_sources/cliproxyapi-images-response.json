@@ -1,0 +1,10 @@
+{
+  "created": 1789920002,
+  "data": [
+    {"url": "https://images.invalid/synthetic-one.png", "revised_prompt": "one"},
+    {"url": "data:image/png;base64,c3ludGhldGljLXR3bw=="},
+    {"b64_json": "c3ludGhldGljLXRocmVl"}
+  ],
+  "usage": {"images": 3, "image_tokens": 720},
+  "vendor_extension": {"timing_ms": 12}
+}

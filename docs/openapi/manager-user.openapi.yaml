@@ -1,0 +1,550 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager User API
+  version: 1.0.0-user-login
+  description: >-
+    The sole administrator manages downstream Users. Users have their own
+    browser login; ordinary user and manager cannot access account/wallet/Key governance routes in this document. The group-membership routes are documented separately. Each User owns one
+    wallet, shared RPM/concurrency policy and many Keys.
+    Amounts are integer micros. Success responses use {code: 0, data}.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-default-cache-control: no-store
+x-cyder-user-schema:
+  migration: 2026-10-01-120000_user_roles
+  historicalRoleSteps: 21
+  currentOrderedSteps: 30
+  roles: [admin, manager, user]
+  roleMutationGuard: manager/user only; advance business revision, credential revision and credential epoch atomically
+  administrator: unique, enabled, immutable role and nondeletable
+  totpOwnership: any enabled User; role conversion preserves the binding
+  retainedData: identity, verifier, encrypted secrets, sessions, wallet, Keys, groups and historical facts
+  upgrade: migration itself does not revoke sessions
+x-cyder-authorization: Every request joins the current User/session/epoch and requires admin for account, wallet and Key governance. Group memberships permit admin or manager through the separate manager-user-group.openapi.yaml contract.
+x-cyder-secret-approval: Sensitive operations consume a one-use ticket bound to the administrator User, session, epoch, and scope.
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
+x-cyder-roles: [admin]
+x-cyder-security-command-errors:
+  '1540': { status: 400, symbol: USER_SECURITY_INVALID_INPUT }
+  '1541': { status: 409, symbol: USER_SECURITY_REVISION_CONFLICT, conflictKinds: [BUSINESS_REVISION, CREDENTIAL_REVISION] }
+  '1542': { status: 403, symbol: USER_SECURITY_ADMIN_TARGET }
+  '1543': { status: 404, symbol: USER_SECURITY_NOT_FOUND }
+  '1544': { status: 503, symbol: USER_SECURITY_COMMITTED_UNPUBLISHED, committed: true, receipt: safe UserSecurityResult }
+  '1545': { status: 503, symbol: USER_SECURITY_OUTCOME_UNKNOWN, committed: null, action: inspect current User before a new command }
+  '1546': { status: 503, symbol: USER_SECURITY_UNAVAILABLE }
+  '1547': { status: 503, symbol: USER_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: stable User ID and committed business revision }
+  '1548': { status: 503, symbol: USER_WALLET_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: User ID / actual receipt balance revision; no independent wallet ID }
+  '1549': { status: 503, symbol: USER_PLAN_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: User ID / committed plan revision; no independent plan ID }
+  '1550': { status: 503, symbol: USER_KEY_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: User ID / Key ID / committed Key revision }
+x-cyder-security-command-cancellation: Before admission a cancelled request has no mutation. After its current admin approval is consumed, the owned command completes the transaction and publication even if the HTTP response is cancelled. No automatic replay on a lost response.
+x-cyder-operation-audit:
+  sensitiveAccess: Management Key reveal retains one-use secret_governance approval and actual User ownership validation. Authorized server release attempts one best-effort result without the Secret; logging is not a release barrier or proof of receipt.
+  actor: Current verified administrator; original fixed User, wallet and Key policy permissions remain.
+  result: Selected User/security/Key/wallet/plan actions attempt one independent result after business completion. Construction/storage failure cannot roll back or alter the response. Ordinary Noop creates no record.
+  ownership: Existing User, wallet, membership, replenishment, session, credential and publication owners remain authoritative.
+  wallet: Refer to the actual locked adjustment receipt and optional posted transaction. No copied amounts or private reason. Replay creates no second financial fact or operation record; a new zero-delta receipt is a real result.
+  personalKeys: All three identities use their current own session/epoch; personal self-service does not create management records.
+  plans: Plan configuration records actual cycle/version references; automatic grants are excluded. Financial transactions remain atomic independently of logging.
+  secrecy: No password, verifier, epoch, approval, Secret, recovery material or body in records.
+x-cyder-user-saved-result:
+  code: 1547
+  status: 503
+  symbol: USER_COMMITTED_RESULT_UNAVAILABLE
+  committed: true
+  resource: { type: USER, id: positive User ID, revision: actual committed business revision }
+  action: read the returned User ID before another command; never automatically replay creation; reset the password explicitly if the one-time create response was lost
+x-cyder-user-child-saved-result:
+  status: 503
+  committed: true
+  resource: { type: "USER_WALLET | USER_PLAN | USER_KEY", user_id: positive owner User ID, id: positive actual resource ID, revision: actual committed resource revision }
+  action: read current owner/resource before a new command; never automatically replay; a missing one-time Key secret requires explicit recovery/rotation
+paths:
+  /api/admin/user/{user_id}/role:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: changeUserRole
+      x-cyder-secret-reauth: user_role_change
+      description: >-
+        Admin only, using its current one-use user_role_change approval.
+        Refuses admin targets and accepts only manager/user. Both versions are
+        checked before no-change. A change preserves business assets and TOTP,
+        advances both revisions and epoch, and revokes all target sessions in
+        one transaction. Old access/refresh, approvals and login/setup/recovery
+        challenges cannot start work after commit. Already-admitted work may
+        finish. No automatic replay; refresh current state before a new command.
+      requestBody: { $ref: '#/components/requestBodies/ChangeUserRole' }
+      responses:
+        '200': { $ref: '#/components/responses/UserSecurityResult' }
+        '409': { $ref: '#/components/responses/UserSecurityError' }
+        '503': { $ref: '#/components/responses/UserSecurityError' }
+        default: { $ref: '#/components/responses/UserSecurityError' }
+  /api/admin/user/{user_id}/totp/clear:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: clearUserTotp
+      x-cyder-secret-reauth: user_totp_clear
+      description: >-
+        Admin only, using its current one-use user_totp_clear approval. Refuses
+        admin targets. Both versions are checked before an unbound no-change.
+        A bound clear deletes the binding and recovery codes, advances both
+        revisions and epoch, and revokes all target sessions atomically. It does
+        not reset the password. Changed=false preserves sessions and current
+        credentials. No automatic replay; inspect current state after failures.
+      requestBody: { $ref: '#/components/requestBodies/ClearUserTotp' }
+      responses:
+        '200': { $ref: '#/components/responses/UserSecurityResult' }
+        '409': { $ref: '#/components/responses/UserSecurityError' }
+        '503': { $ref: '#/components/responses/UserSecurityError' }
+        default: { $ref: '#/components/responses/UserSecurityError' }
+  /api/admin/user/defaults:
+    get:
+      operationId: getUserDefaults
+      responses: { '200': { description: Configured default_currency, content: { application/json: { schema: { $ref: '#/components/schemas/UserDefaultsEnvelope' } } } }, '403': { $ref: '#/components/responses/Error' } }
+  /api/admin/user:
+    get:
+      operationId: listUsers
+      parameters:
+        - { name: name, in: query, schema: { type: string } }
+        - { name: key_prefix, in: query, schema: { type: string } }
+        - { name: key_last4, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses: { '200': { $ref: '#/components/responses/UserPage' }, default: { $ref: '#/components/responses/Error' } }
+    post:
+      operationId: createUser
+      x-cyder-secret-reauth: user_create
+      requestBody: { $ref: '#/components/requestBodies/CreateUser' }
+      responses: { '200': { $ref: '#/components/responses/CreatedUser' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/password/reset:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: resetUserPassword
+      description: Refuses the administrator target. An expected credential revision is required and concurrent resets have one winner. The generated password is returned once and never in GET responses.
+      x-cyder-secret-reauth: user_password_reset
+      requestBody: { $ref: '#/components/requestBodies/ResetUserPassword' }
+      responses: { '200': { $ref: '#/components/responses/ResetUserPassword' }, '409': { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    get:
+      operationId: getUser
+      responses: { '200': { $ref: '#/components/responses/User' }, default: { $ref: '#/components/responses/Error' } }
+    put:
+      operationId: updateUser
+      requestBody: { $ref: '#/components/requestBodies/UpdateUser' }
+      responses: { '200': { $ref: '#/components/responses/User' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/wallet:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    get:
+      operationId: getUserWallet
+      responses: { '200': { $ref: '#/components/responses/Wallet' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/wallet/adjustments:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: adjustUserWallet
+      description: Globally idempotent operation_id. ADD and DEDUCT require positive amounts; SET_TO accepts zero. A replay returns created=false without another financial mutation or operation record; a new zero-delta receipt is audited with its actual unchanged balance revision.
+      requestBody: { $ref: '#/components/requestBodies/WalletAdjustment' }
+      responses: { '200': { $ref: '#/components/responses/WalletAdjustment' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/plan:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    get:
+      operationId: getUserPlan
+      description: data is null when no current plan exists.
+      responses: { '200': { $ref: '#/components/responses/PlanOptional' }, default: { $ref: '#/components/responses/Error' } }
+    put:
+      operationId: replaceUserPlan
+      description: Create with expected_revision=null and an explicit initial_enabled flag. Edit with the current revision and omit initial_enabled; saving preserves the switch and never posts a grant. Rules become current immediately. First enable processes only the current natural period when the User is enabled.
+      requestBody: { $ref: '#/components/requestBodies/PlanWrite' }
+      responses: { '200': { $ref: '#/components/responses/Plan' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/plan/disable:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: disableUserPlan
+      requestBody: { $ref: '#/components/requestBodies/ExpectedRevision' }
+      responses: { '200': { $ref: '#/components/responses/Plan' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/plan/enable:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: enableUserPlan
+      requestBody: { $ref: '#/components/requestBodies/ExpectedRevision' }
+      responses: { '200': { $ref: '#/components/responses/Plan' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/keys:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    get:
+      operationId: listUserKeys
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses: { '200': { $ref: '#/components/responses/KeyPage' }, default: { $ref: '#/components/responses/Error' } }
+    post:
+      operationId: issueUserKey
+      x-cyder-secret-reauth: true
+      requestBody: { $ref: '#/components/requestBodies/CreateKey' }
+      responses: { '200': { $ref: '#/components/responses/IssuedKey' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/keys/{key_id}:
+    parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
+    get:
+      operationId: getUserKey
+      responses: { '200': { $ref: '#/components/responses/KeyDetail' }, default: { $ref: '#/components/responses/Error' } }
+    put:
+      operationId: updateUserKey
+      x-cyder-secret-reauth: true
+      requestBody: { $ref: '#/components/requestBodies/UpdateKey' }
+      responses: { '200': { $ref: '#/components/responses/KeyDetail' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/keys/{key_id}/rotate:
+    parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
+    post:
+      operationId: rotateUserKey
+      x-cyder-secret-reauth: true
+      requestBody: { $ref: '#/components/requestBodies/ExpectedRevision' }
+      responses: { '200': { $ref: '#/components/responses/IssuedKey' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/keys/{key_id}/secret:
+    parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
+    post:
+      operationId: setUserKeySecret
+      x-cyder-secret-reauth: true
+      requestBody: { $ref: '#/components/requestBodies/SetSecret' }
+      responses: { '200': { $ref: '#/components/responses/IssuedKey' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/keys/{key_id}/reveal:
+    parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
+    post:
+      operationId: revealUserKey
+      x-cyder-secret-reauth: true
+      responses: { '200': { $ref: '#/components/responses/IssuedKey' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/keys/{key_id}/revoke:
+    parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
+    post:
+      operationId: revokeUserKey
+      x-cyder-secret-reauth: true
+      requestBody: { $ref: '#/components/requestBodies/ExpectedRevision' }
+      responses: { '200': { $ref: '#/components/responses/Empty' }, default: { $ref: '#/components/responses/Error' } }
+components:
+  securitySchemes:
+    managerAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    UserId: { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    KeyId: { name: key_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+  requestBodies:
+    ChangeUserRole: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ChangeUserRoleCommand' } } } }
+    ClearUserTotp: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ClearUserTotpCommand' } } } }
+    CreateUser: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateUser' } } } }
+    ResetUserPassword: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ResetUserPasswordCommand' } } } }
+    UpdateUser: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateUser' } } } }
+    WalletAdjustment: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WalletAdjustmentCommand' } } } }
+    PlanWrite:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, plan]
+      description: Null expected_revision creates and requires initial_enabled. An existing plan requires its current revision and forbids initial_enabled. Explicit enable/disable endpoints reuse the current rule version. Client timezone and future-effective fields are rejected.
+      properties:
+        expected_revision: { type: [integer, 'null'], format: int64, minimum: 0 }
+        initial_enabled: { type: [boolean, 'null'] }
+        plan: { $ref: '#/components/schemas/PlanPayload' }
+    ExpectedRevision: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ExpectedRevision' } } } }
+    CreateKey: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateKey' } } } }
+    UpdateKey: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateKey' } } } }
+    SetSecret: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SetSecret' } } } }
+  responses:
+    UserSecurityResult: { description: Safe committed changed/no-change result, content: { application/json: { schema: { $ref: '#/components/schemas/UserSecurityEnvelope' } } } }
+    UserSecurityError: { description: Explicit validation, dual-version conflict, target denial, committed publication failure or unknown outcome; never automatically retry, content: { application/json: { schema: { $ref: '#/components/schemas/UserSecurityError' } } } }
+    CreatedUser: { description: User and one-time generated password, content: { application/json: { schema: { $ref: '#/components/schemas/CreatedUserEnvelope' } } } }
+    ResetUserPassword: { description: One-time generated password and new credential revision, content: { application/json: { schema: { $ref: '#/components/schemas/ResetUserPasswordEnvelope' } } } }
+    UserPage: { description: Users, content: { application/json: { schema: { $ref: '#/components/schemas/UserPageEnvelope' } } } }
+    User: { description: User, content: { application/json: { schema: { $ref: '#/components/schemas/UserEnvelope' } } } }
+    Wallet: { description: Wallet, content: { application/json: { schema: { $ref: '#/components/schemas/WalletEnvelope' } } } }
+    WalletAdjustment: { description: Wallet adjustment receipt, content: { application/json: { schema: { $ref: '#/components/schemas/WalletAdjustmentEnvelope' } } } }
+    PlanOptional: { description: Current plan or null, content: { application/json: { schema: { $ref: '#/components/schemas/PlanOptionalEnvelope' } } } }
+    Plan: { description: Plan, content: { application/json: { schema: { $ref: '#/components/schemas/PlanEnvelope' } } } }
+    KeyPage: { description: Keys under one User, content: { application/json: { schema: { $ref: '#/components/schemas/KeyPageEnvelope' } } } }
+    KeyDetail: { description: Key detail, content: { application/json: { schema: { $ref: '#/components/schemas/KeyDetailEnvelope' } } } }
+    IssuedKey: { description: Key with plaintext secret, content: { application/json: { schema: { $ref: '#/components/schemas/IssuedKeyEnvelope' } } } }
+    Empty: { description: Revoked, content: { application/json: { schema: { $ref: '#/components/schemas/EmptyEnvelope' } } } }
+    Error: { description: Manager authentication, validation, conflict, missing aggregate or runtime failure, content: { application/json: { schema: { $ref: '#/components/schemas/ManagerError' } } } }
+  schemas:
+    ChangeUserRoleCommand:
+      type: object
+      additionalProperties: false
+      required: [role, expected_revision, expected_credential_revision, approval_ticket]
+      properties:
+        role: { type: string, enum: [manager, user] }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        expected_credential_revision: { type: integer, format: int64, minimum: 0 }
+        approval_ticket: { type: string, format: uuid, writeOnly: true }
+    ClearUserTotpCommand:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, expected_credential_revision, approval_ticket]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        expected_credential_revision: { type: integer, format: int64, minimum: 0 }
+        approval_ticket: { type: string, format: uuid, writeOnly: true }
+    UserSecurityResult:
+      type: object
+      additionalProperties: false
+      required: [user_id, role, changed, revision, credential_revision, revoked_sessions]
+      properties:
+        user_id: { type: integer, format: int64, minimum: 1 }
+        role: { type: string, enum: [manager, user] }
+        changed: { type: boolean }
+        revision: { type: integer, format: int64, minimum: 0 }
+        credential_revision: { type: integer, format: int64, minimum: 0 }
+        revoked_sessions: { type: integer, minimum: 0 }
+    UserSecurityEnvelope:
+      type: object
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: '#/components/schemas/UserSecurityResult' }
+    UserSecurityError:
+      type: object
+      required: [code, msg]
+      properties:
+        code: { type: integer }
+        msg: { type: string }
+        symbol: { type: string, enum: [USER_SECURITY_INVALID_INPUT, USER_SECURITY_REVISION_CONFLICT, USER_SECURITY_ADMIN_TARGET, USER_SECURITY_NOT_FOUND, USER_SECURITY_COMMITTED_UNPUBLISHED, USER_SECURITY_OUTCOME_UNKNOWN, USER_SECURITY_UNAVAILABLE] }
+        conflict_kind: { type: string, enum: [BUSINESS_REVISION, CREDENTIAL_REVISION] }
+        committed: { type: [boolean, 'null'], description: True is a known commit; null is unknown and requires inspection. }
+        user_id: { type: integer, format: int64 }
+        result: { $ref: '#/components/schemas/UserSecurityResult' }
+    CreateUser:
+      type: object
+      additionalProperties: false
+      required: [username, nickname, opening_balance_micros, approval_ticket]
+      properties:
+        username: { type: string, pattern: '^[a-z0-9_-]{1,64}$', description: Immutable after creation. }
+        nickname: { type: string }
+        currency_code: { type: [string, 'null'], enum: [CNY, USD, null], description: Omitted or null uses the current configured default currency. }
+        opening_balance_micros: { type: integer, format: int64, minimum: 0 }
+        approval_ticket: { type: string, format: uuid, writeOnly: true }
+    ResetUserPasswordCommand:
+      type: object
+      additionalProperties: false
+      required: [expected_credential_revision, approval_ticket]
+      properties:
+        expected_credential_revision: { type: integer, format: int64, minimum: 0 }
+        approval_ticket: { type: string, format: uuid, writeOnly: true }
+    CreatedUser:
+      type: object
+      required: [user, password]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        password: { type: string, writeOnly: true, description: One-time generated password; never retrievable by GET. }
+    ResetUserPasswordResult:
+      type: object
+      required: [user_id, credential_revision, password]
+      properties:
+        user_id: { type: integer, format: int64 }
+        credential_revision: { type: integer, format: int64 }
+        password: { type: string, writeOnly: true }
+    UpdateUser:
+      example: {expected_revision: 2, expected_policy_revision: 4, nickname: Operator, is_enabled: true, rate_limit_rpm: 120, max_concurrent_requests: 3}
+      type: object
+      additionalProperties: false
+      required: [expected_revision, expected_policy_revision, nickname, is_enabled, rate_limit_rpm, max_concurrent_requests]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        expected_policy_revision: { type: integer, format: int64, minimum: 0, description: Independent admission-policy CAS; limit changes preserve User revision and runtime counts/leases. }
+        nickname: { type: string }
+        is_enabled: { type: boolean }
+        rate_limit_rpm: { type: [integer, 'null'], format: int32, minimum: 1 }
+        max_concurrent_requests: { type: [integer, 'null'], format: int32, minimum: 1 }
+    WalletAdjustmentCommand:
+      type: object
+      additionalProperties: false
+      required: [operation_id, operation, amount_micros, reason]
+      properties:
+        operation_id: { type: string }
+        operation: { type: string, enum: [ADD, DEDUCT, SET_TO] }
+        amount_micros: { type: integer, format: int64, minimum: 0 }
+        reason: { type: string }
+    PlanPayload:
+      type: object
+      additionalProperties: false
+      required: [mode, interval]
+      properties:
+        mode: { type: string, enum: [FIXED_GRANT, TOP_UP_TO] }
+        interval: { type: string, enum: [DAILY, WEEKLY, MONTHLY] }
+        grant_amount_micros: { type: [integer, 'null'], format: int64 }
+        cap_amount_micros: { type: [integer, 'null'], format: int64 }
+        target_amount_micros: { type: [integer, 'null'], format: int64 }
+    PlanWrite:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, plan]
+      properties:
+        expected_revision: { type: integer, format: int64 }
+        plan: { $ref: '#/components/schemas/PlanPayload' }
+    ExpectedRevision:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties: { expected_revision: { type: integer, format: int64 } }
+    CreateKey:
+      type: object
+      additionalProperties: false
+      required: [name, is_enabled]
+      properties:
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        is_enabled: { type: boolean }
+        expires_at: { type: [integer, 'null'], format: int64 }
+    UpdateKey:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, name, is_enabled]
+      properties:
+        expected_revision: { type: integer, format: int64 }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        is_enabled: { type: boolean }
+        expires_at: { type: [integer, 'null'], format: int64 }
+    SetSecret:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, api_key]
+      properties:
+        expected_revision: { type: integer, format: int64 }
+        api_key: { type: string, writeOnly: true }
+    Wallet:
+      type: object
+      additionalProperties: false
+      required: [user_id, currency_code, revision, updated_at, available_amount_picos, consumed_amount_picos]
+      properties:
+        user_id: { type: integer, format: int64, minimum: 1 }
+        currency_code: { type: string, enum: [CNY, USD] }
+        revision: { type: integer, format: int64, minimum: 0 }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+        available_amount_picos: { type: string, pattern: '^-?(0|[1-9][0-9]*)$' }
+        consumed_amount_picos: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+    User:
+      type: object
+      required: [id, username, nickname, role, credential_revision, is_enabled, rate_limit_rpm, max_concurrent_requests, revision, policy_revision, created_at, updated_at, wallet]
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        nickname: { type: string }
+        role: { type: string, enum: [admin, manager, user] }
+        credential_revision: { type: integer, format: int64, minimum: 0 }
+        is_enabled: { type: boolean }
+        rate_limit_rpm: { type: [integer, 'null'], format: int32 }
+        max_concurrent_requests: { type: [integer, 'null'], format: int32 }
+        revision: { type: integer, format: int64 }
+        policy_revision: { type: integer, format: int64, minimum: 0 }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+        wallet: { $ref: '#/components/schemas/Wallet' }
+    UserPage:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/User' } }
+        total: { type: integer, format: int64 }
+    WalletAdjustment:
+      type: object
+      required: [operation_id, created, applied_delta_picos, resulting_available_amount_picos, wallet]
+      properties:
+        operation_id: { type: string }
+        created: { type: boolean }
+        applied_delta_picos: { type: string, pattern: '^-?(0|[1-9][0-9]*)$' }
+        resulting_available_amount_picos: { type: string, pattern: '^-?(0|[1-9][0-9]*)$' }
+        wallet: { $ref: '#/components/schemas/Wallet' }
+    Plan:
+      type: object
+      additionalProperties: false
+      required: [user_id, current_version_id, revision, enabled, mode, interval, timezone, amount_picos, cap_amount_picos, last_processed_cycle_key, next_scheduled_at, version_created_at, created_at, updated_at]
+      properties:
+        user_id: { type: integer, format: int64 }
+        current_version_id: { type: integer, format: int64 }
+        revision: { type: integer, format: int64 }
+        enabled: { type: boolean }
+        mode: { type: string, enum: [FIXED_GRANT, TOP_UP_TO] }
+        interval: { type: string, enum: [DAILY, WEEKLY, MONTHLY] }
+        timezone: { type: string }
+        amount_picos: { type: string, pattern: '^[1-9][0-9]*$' }
+        cap_amount_picos: { type: [string, 'null'], pattern: '^[1-9][0-9]*$' }
+        last_processed_cycle_key: { type: [string, 'null'] }
+        next_scheduled_at: { type: [integer, 'null'], format: int64 }
+        version_created_at: { type: integer, format: int64 }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    Key:
+      example: {id: 8, user_id: 7, name: service, description: null, revision: 2, credential_id: 18, key_mask: "cyde****0001", is_enabled: true, expires_at: null, can_reveal: true}
+      type: object
+      required: [id, user_id, name, description, revision, credential_id, key_mask, is_enabled, expires_at, can_reveal]
+      properties:
+        id: { type: integer, format: int64 }
+        user_id: { type: integer, format: int64 }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        revision: { type: integer, format: int64 }
+        credential_id: { type: integer, format: int64 }
+        key_mask: { type: string, description: Saved credential mask; never a metadata version or current-secret substitute. }
+        is_enabled: { type: boolean }
+        expires_at: { type: [integer, 'null'], format: int64 }
+        can_reveal: { type: boolean }
+    KeyPage:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Key' } }
+        total: { type: integer, format: int64 }
+    KeyDetail:
+      type: object
+      required: [key]
+      properties:
+        key: { $ref: '#/components/schemas/Key' }
+    IssuedKey:
+      type: object
+      required: [key, api_key]
+      properties:
+        key: { $ref: '#/components/schemas/Key' }
+        api_key: { type: string, description: Plaintext credential; handle as a secret. }
+    UserPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/UserPage' } } }
+    UserEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/User' } } }
+    UserDefaultsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [default_currency], properties: { default_currency: { type: string, enum: [CNY, USD] } } } } }
+    CreatedUserEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/CreatedUser' } } }
+    ResetUserPasswordEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ResetUserPasswordResult' } } }
+    WalletEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Wallet' } } }
+    WalletAdjustmentEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/WalletAdjustment' } } }
+    PlanOptionalEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { oneOf: [{ $ref: '#/components/schemas/Plan' }, { type: 'null' }] } } }
+    PlanEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Plan' } } }
+    KeyPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/KeyPage' } } }
+    KeyDetailEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/KeyDetail' } } }
+    IssuedKeyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/IssuedKey' } } }
+    EmptyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: 'null' } } }
+    ManagerError:
+      type: object
+      required: [code, msg]
+      properties:
+        code: { type: integer, description: '1001 invalid, 1101 conflict, 1002 missing, 1004 unavailable secret, 1003 unauthenticated, 1006 forbidden, 1100 database, 1200 runtime store; 1547 User saved; 1548 wallet saved; 1549 plan saved; 1550 Key saved.' }
+        msg: { type: string }
+        symbol: { type: string }
+        committed: { type: boolean }
+        resource:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [type, id, revision]
+              properties:
+                type: { const: USER }
+                id: { type: integer, format: int64, minimum: 1 }
+                revision: { type: integer, format: int64, minimum: 0 }
+            - type: object
+              additionalProperties: false
+              required: [type, user_id, revision]
+              properties:
+                type: { type: string, enum: [USER_WALLET, USER_PLAN] }
+                user_id: { type: integer, format: int64, minimum: 1 }
+                revision: { type: integer, format: int64, minimum: 0 }
+            - type: object
+              additionalProperties: false
+              required: [type, user_id, id, revision]
+              properties:
+                type: { const: USER_KEY }
+                user_id: { type: integer, format: int64, minimum: 1 }
+                id: { type: integer, format: int64, minimum: 1 }
+                revision: { type: integer, format: int64, minimum: 0 }

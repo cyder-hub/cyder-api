@@ -1,0 +1,74 @@
+use super::rows::{kind_name, operation_name};
+use super::*;
+use cyder_domain::credit::{
+    CreditAdjustmentOperation, ManagerAmountMicros, wallet::CreditAdjustmentInput,
+};
+use diesel::sql_types::Text;
+use uuid::Uuid;
+
+#[derive(Clone, Debug)]
+pub struct WalletAdjustmentInput {
+    pub user_id: i64,
+    pub operation_id: Uuid,
+    pub operation: CreditAdjustmentOperation,
+    pub amount: ManagerAmountMicros,
+    pub reason: String,
+    pub created_at: i64,
+}
+impl WalletRepository {
+    pub async fn adjust(
+        database: &DatabaseRuntime,
+        input: WalletAdjustmentInput,
+    ) -> Result<WalletAdjustmentResult, Error> {
+        let canonical = CreditAdjustmentInput::from_picos(
+            input.operation_id,
+            input.user_id,
+            input.operation,
+            input.amount.to_picos().map_err(CreditError::from)?,
+            &input.reason,
+        )?;
+        if !(0..=9_007_199_254_740_991).contains(&input.created_at) {
+            return Err(CreditError::Invalid("safe adjustment timestamp").into());
+        }
+        let user_id = input.user_id;
+        let at = input.created_at;
+        let operation_id = input.operation_id.hyphenated().to_string();
+        let backend = database.backend();
+        let ids = database.id_generator().clone();
+        database.run_write_domain_error(DatabaseWorkload::Foreground,move |connection| Box::pin(async move {
+            wallet_transaction!(connection as conn,async move |conn| {
+                // A UUID is global, even when two requests target different
+                // Users. Take this transaction lock before the wallet row.
+                if backend==DatabaseBackendKind::Postgres {
+                    let bytes=canonical.operation_id().as_u128();
+                    let key=((bytes>>64) as u64 ^ bytes as u64 ^ 0x4359_4452_4144_4a32) as i64;
+                    diesel::sql_query("SELECT pg_advisory_xact_lock($1)").bind::<BigInt,_>(key).execute(&mut *conn).await?;
+                }
+                let existing=diesel::sql_query("SELECT operation_id,user_id,operation,requested_amount_picos,resulting_available_amount_picos,balance_revision,reason,created_at FROM credit_adjustment_receipt WHERE operation_id=$1").bind::<Text,_>(&operation_id).get_result::<ReceiptRow>(&mut *conn).await.optional()?;
+                let existing=existing.map(ReceiptRow::decode).transpose()?;
+                if existing.as_ref().is_some_and(|receipt|receipt.input()!=&canonical) { return Err(CreditError::Conflict.into()); }
+                let wallet=load_wallet!(conn,backend,user_id,true);
+                if let Some(receipt)=existing {
+                    let transaction=diesel::sql_query("SELECT id,user_id,kind,amount_picos,adjustment_operation_id,request_record_id,replenishment_cycle_id,created_at FROM credit_transaction WHERE adjustment_operation_id=$1").bind::<Text,_>(&operation_id).get_result::<TransactionRow>(&mut *conn).await.optional()?.map(TransactionRow::decode).transpose()?;
+                    let delta=receipt.retry_delta(&canonical,transaction.as_ref())?;
+                    if receipt.balance_revision()>wallet.revision() { return Err(CreditError::Integrity("receipt revision exceeds wallet").into()); }
+                    let adjustment=WalletAdjustmentResult{receipt,applied_delta_picos:delta,transaction_id:transaction.as_ref().map(|entry|entry.id()),created:false};
+                    return Ok(adjustment);
+                }
+                let plan=wallet.adjust_new(canonical,at)?;
+                let transaction_id=plan.transaction.as_ref().map(|_|ids.generate_id());
+                let adjustment=WalletAdjustmentResult{applied_delta_picos:plan.transaction.as_ref().map_or(0,|t|t.amount_picos()),receipt:plan.receipt,transaction_id,created:true};
+                diesel::sql_query("INSERT INTO credit_adjustment_receipt(operation_id,user_id,operation,requested_amount_picos,resulting_available_amount_picos,balance_revision,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+                    .bind::<Text,_>(&operation_id).bind::<BigInt,_>(user_id).bind::<Text,_>(operation_name(input.operation)).bind::<BigInt,_>(adjustment.receipt.input().requested_amount_picos()).bind::<BigInt,_>(adjustment.receipt.resulting_available_amount_picos()).bind::<BigInt,_>(adjustment.receipt.balance_revision()).bind::<Text,_>(adjustment.receipt.input().reason()).bind::<BigInt,_>(at).execute(&mut *conn).await?;
+                if let Some(entry)=plan.transaction {
+                    diesel::sql_query("INSERT INTO credit_transaction(id,user_id,kind,amount_picos,adjustment_operation_id,created_at) VALUES($1,$2,$3,$4,$5,$6)")
+                        .bind::<BigInt,_>(transaction_id.expect("actual posted adjustment has a transaction ID")).bind::<BigInt,_>(user_id).bind::<Text,_>(kind_name(entry.kind())).bind::<BigInt,_>(entry.amount_picos()).bind::<Text,_>(&operation_id).bind::<BigInt,_>(at).execute(&mut *conn).await?;
+                    let changed=diesel::sql_query("UPDATE credit_account SET available_amount_picos=$1,revision=$2,updated_at=$3 WHERE user_id=$4 AND revision=$5")
+                        .bind::<BigInt,_>(plan.wallet.amounts().available()).bind::<BigInt,_>(plan.wallet.revision()).bind::<BigInt,_>(plan.wallet.updated_at()).bind::<BigInt,_>(user_id).bind::<BigInt,_>(wallet.revision()).execute(&mut *conn).await?;
+                    if changed!=1 { return Err(CreditError::Conflict.into()); }
+                }
+                Ok(adjustment)
+            })
+        })).await
+    }
+}

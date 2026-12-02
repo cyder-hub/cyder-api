@@ -1,0 +1,547 @@
+use crate::support::{self as fixture, rows};
+use cyder_database::{
+    TestDatabase,
+    api_key::ApiKeyIssuance,
+    runtime::DatabaseBackendKind,
+    user::{CreateUserKeyInput, UserKeyRepository},
+    user_auth::{
+        CreateAuthenticatedUserInput, NewUserSession, UserAuthRepository, UserAuthRepositoryError,
+        UserSecurityFailurePoint, UserSecurityMutationInput, UserSessionRepository,
+    },
+};
+use cyder_domain::{
+    credit::{AccountCurrency, ManagerAmountMicros},
+    user::{ExpectedUserRevisions, UserRole},
+};
+
+const NOW: i64 = 1_800_000_000;
+const VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ";
+
+async fn current(db: &TestDatabase) {
+    fixture::bootstrap_admin(
+        db,
+        "00000000-0000-4000-8000-000000000102",
+        VERIFIER,
+        NOW * 1000,
+    )
+    .await;
+}
+async fn create_user(db: &TestDatabase, name: &str) -> i64 {
+    UserAuthRepository::create_user(
+        db,
+        CreateAuthenticatedUserInput {
+            username: name.into(),
+            nickname: name.into(),
+            currency: AccountCurrency::Usd,
+            opening_balance: ManagerAmountMicros::try_new(25).unwrap(),
+            password_verifier: VERIFIER.into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+            now_ms: NOW * 1000,
+        },
+    )
+    .await
+    .unwrap()
+    .user_id
+}
+async fn session(db: &TestDatabase, id: i64) -> i64 {
+    let c = UserAuthRepository::load(db, id).await.unwrap();
+    UserSessionRepository::create(
+        db,
+        id,
+        c.credential_epoch().into(),
+        NOW * 1000,
+        NewUserSession {
+            refresh_jti: uuid::Uuid::new_v4().to_string(),
+            signing_key_id: "pre1-role-test".into(),
+            idle_expires_at: (NOW + 3600) * 1000,
+            absolute_expires_at: (NOW + 7200) * 1000,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .id
+}
+fn input(id: i64, revision: i64, credential_revision: i64) -> UserSecurityMutationInput {
+    UserSecurityMutationInput {
+        user_id: id,
+        expected: ExpectedUserRevisions {
+            revision,
+            credential_revision,
+        },
+        new_epoch: uuid::Uuid::new_v4().to_string(),
+        now_ms: (NOW + 10) * 1000,
+    }
+}
+async fn totp(db: &TestDatabase, id: i64) {
+    let (cipher, nonce) = match db.backend() {
+        DatabaseBackendKind::Sqlite => ("zeroblob(20)", "zeroblob(24)"),
+        DatabaseBackendKind::Postgres => (
+            "decode(repeat('00',20),'hex')",
+            "decode(repeat('00',24),'hex')",
+        ),
+    };
+    db.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_key_fingerprint,last_accepted_step,enabled_at) VALUES({id},{cipher},{nonce},'{}',10,{enabled_at}); INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES({id},'AAAA','{VERIFIER}');", "a".repeat(64), enabled_at=NOW*1000)).await.unwrap();
+}
+async fn management_totp_step_guard(db: &TestDatabase) {
+    use cyder_database::user_auth::UserTotpRepository;
+    current(db).await;
+    let id = create_user(db, "management_totp").await;
+    UserAuthRepository::change_user_role(db, input(id, 0, 1), UserRole::Manager)
+        .await
+        .unwrap();
+    totp(db, id).await;
+    let current = UserAuthRepository::load(db, id).await.unwrap();
+    let record = UserTotpRepository::load_enabled(db, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.last_accepted_step, 10);
+    assert!(
+        !UserTotpRepository::accept_step(db, id, &uuid::Uuid::new_v4().to_string(), 10, 11)
+            .await
+            .unwrap()
+    );
+    assert!(
+        UserTotpRepository::accept_step(db, id, current.credential_epoch(), 10, 11)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !UserTotpRepository::accept_step(db, id, current.credential_epoch(), 10, 11)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !UserTotpRepository::accept_step(db, id, current.credential_epoch(), 10, 12)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        UserTotpRepository::load_enabled(db, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_accepted_step,
+        11
+    );
+    db.execute_batch(format!("UPDATE users SET is_enabled=FALSE,revision=revision+1,updated_at=updated_at+1,credential_epoch='{}' WHERE id={id}",uuid::Uuid::new_v4())).await.unwrap();
+    assert!(
+        UserTotpRepository::load_enabled(db, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !UserTotpRepository::accept_step(db, id, current.credential_epoch(), 11, 12)
+            .await
+            .unwrap()
+    );
+}
+fn assets(db: &TestDatabase) -> std::collections::BTreeMap<String, (Vec<String>, Vec<String>)> {
+    let mut g = fixture::snapshot(db);
+    g.remove("users");
+    g.remove("user_auth_session");
+    g
+}
+async fn constraints(db: &TestDatabase) {
+    current(db).await;
+    let id = create_user(db, "role_constraints").await;
+    for sql in [
+        "UPDATE users SET is_enabled=FALSE WHERE role='admin'".into(),
+        "DELETE FROM users WHERE role='admin'".into(),
+        "UPDATE users SET role='user',revision=revision+1,credential_revision=credential_revision+1,credential_epoch='018fa7d8-6a00-7c9a-8f7e-111111111111' WHERE role='admin'".into(),
+        format!("UPDATE users SET role='manager' WHERE id={id}"),
+        format!("UPDATE users SET role='manager',revision=revision+1,credential_revision=credential_revision+1 WHERE id={id}"),
+        format!("UPDATE users SET role='manager',revision=revision+1,credential_epoch='018fa7d8-6a00-7c9a-8f7e-111111111111' WHERE id={id}"),
+        format!("UPDATE users SET role='manager',credential_revision=credential_revision+1,credential_epoch='018fa7d8-6a00-7c9a-8f7e-111111111111' WHERE id={id}"),
+        format!("UPDATE users SET role='owner' WHERE id={id}"),
+        format!("UPDATE users SET username='renamed' WHERE id={id}"),
+        format!("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(990000,'extra_admin','Admin',TRUE,0,{NOW},{NOW},'admin','{VERIFIER}','018fa7d8-6a00-7c9a-8f7e-111111111111',1)"),
+    ] {
+        let before=fixture::snapshot(db);assert!(db.execute_batch(sql.clone()).await.is_err(),"must reject {sql}");assert_eq!(fixture::snapshot(db),before);
+    }
+    let promoted = UserAuthRepository::change_user_role(db, input(id, 0, 1), UserRole::Manager)
+        .await
+        .unwrap();
+    assert_eq!(promoted.role, UserRole::Manager);
+    assert!(
+        db.execute_batch(format!("UPDATE users SET is_enabled=FALSE WHERE id={id}"))
+            .await
+            .is_err()
+    );
+    totp(db, id).await; // manager TOTP; ordinary enabled User also owns TOTP.
+    let other = create_user(db, "totp_user").await;
+    totp(db, other).await;
+    let disabled = create_user(db, "disabled_totp").await;
+    UserAuthRepository::disable_user(
+        db,
+        disabled,
+        0,
+        uuid::Uuid::new_v4().to_string(),
+        (NOW + 10) * 1000,
+    )
+    .await
+    .unwrap();
+    let (cipher, nonce) = match db.backend() {
+        DatabaseBackendKind::Sqlite => ("zeroblob(20)", "zeroblob(24)"),
+        DatabaseBackendKind::Postgres => (
+            "decode(repeat('00',20),'hex')",
+            "decode(repeat('00',24),'hex')",
+        ),
+    };
+    assert!(db.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_key_fingerprint,last_accepted_step,enabled_at) VALUES({disabled},{cipher},{nonce},'{}',10,{enabled_at})","a".repeat(64), enabled_at=NOW*1000)).await.is_err());
+    assert!(
+        db.execute_batch(format!(
+            "UPDATE user_totp SET user_id={other} WHERE user_id={id}"
+        ))
+        .await
+        .is_err()
+    );
+    let reset = UserAuthRepository::reset_user_password(
+        db,
+        id,
+        2,
+        VERIFIER.into(),
+        uuid::Uuid::new_v4().to_string(),
+        (NOW + 10) * 1000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset, 3);
+    assert_eq!(
+        rows(
+            db,
+            &format!("SELECT CAST(COUNT(*) AS TEXT) AS value FROM user_totp WHERE user_id={id}")
+        ),
+        ["1"]
+    );
+    UserAuthRepository::disable_user(
+        db,
+        id,
+        1,
+        uuid::Uuid::new_v4().to_string(),
+        (NOW + 10) * 1000,
+    )
+    .await
+    .unwrap();
+}
+async fn commands(db: &TestDatabase) {
+    current(db).await;
+    let id = create_user(db, "role_commands").await;
+    let first_session = session(db, id).await;
+    session(db, id).await;
+    let key = UserKeyRepository::issue(
+        db,
+        CreateUserKeyInput {
+            user_id: id,
+            name: "role key".into(),
+            description: None,
+            is_enabled: true,
+            expires_at: None,
+            created_at: NOW * 1000,
+        },
+        &ApiKeyIssuance::new(
+            db.runtime().id_generator().generate_id(),
+            "cyder-role-synthetic-key",
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    db.execute_batch(format!("INSERT INTO user_group(id,name,description,default_action,is_enabled,revision,created_at,updated_at) VALUES(990001,'role group',NULL,'ALLOW',TRUE,0,{NOW},{NOW}); INSERT INTO user_group_member(user_id,group_id) VALUES({id},990001);")).await.unwrap();
+    totp(db, id).await;
+    let retained = assets(db);
+    let old = UserAuthRepository::load(db, id).await.unwrap();
+    let result = UserAuthRepository::change_user_role(db, input(id, 0, 1), UserRole::Manager)
+        .await
+        .unwrap();
+    assert!(result.changed);
+    assert_eq!(
+        result.replaced_credential_epoch(),
+        Some(old.credential_epoch())
+    );
+    assert!(!format!("{result:?}").contains(old.credential_epoch()));
+    assert_eq!(result.revoked_sessions, 2);
+    assert_eq!((result.revision, result.credential_revision), (1, 2));
+    assert_eq!(assets(db), retained);
+    let promoted = UserAuthRepository::load(db, id).await.unwrap();
+    assert_eq!(promoted.role(), UserRole::Manager);
+    assert_eq!(promoted.password_verifier(), old.password_verifier());
+    assert_ne!(promoted.credential_epoch(), old.credential_epoch());
+    assert_eq!(
+        rows(
+            db,
+            &format!(
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM user_auth_session WHERE user_id={id} AND revoked_at IS NOT NULL"
+            )
+        ),
+        ["2"]
+    );
+    assert!(
+        UserSessionRepository::get_owned(db, id, first_session)
+            .await
+            .unwrap()
+            .unwrap()
+            .revoked_at
+            .is_some()
+    );
+    assert_eq!(
+        rows(
+            db,
+            &format!(
+                "SELECT CAST(user_id AS TEXT) AS value FROM api_key WHERE id={}",
+                key.id
+            )
+        ),
+        [id.to_string()]
+    );
+    let active = session(db, id).await;
+    let before = fixture::snapshot(db);
+    let noop = UserAuthRepository::change_user_role(db, input(id, 1, 2), UserRole::Manager)
+        .await
+        .unwrap();
+    assert!(!noop.changed);
+    assert_eq!(noop.replaced_credential_epoch(), None);
+    assert_eq!(noop.revoked_sessions, 0);
+    assert_eq!(fixture::snapshot(db), before);
+    assert!(matches!(
+        UserAuthRepository::change_user_role(db, input(id, 0, 2), UserRole::Manager).await,
+        Err(UserAuthRepositoryError::UserRevisionConflict)
+    ));
+    assert!(matches!(
+        UserAuthRepository::change_user_role(db, input(id, 1, 1), UserRole::Manager).await,
+        Err(UserAuthRepositoryError::CredentialRevisionConflict)
+    ));
+    assert!(matches!(
+        UserAuthRepository::change_user_role(db, input(id, 1, 2), UserRole::Admin).await,
+        Err(UserAuthRepositoryError::AdministratorTarget)
+    ));
+    assert_eq!(fixture::snapshot(db), before);
+    for fail in [
+        UserSecurityFailurePoint::AfterUser,
+        UserSecurityFailurePoint::AfterSessionRevocation,
+    ] {
+        assert!(
+            UserAuthRepository::change_user_role_with_failure(
+                db,
+                input(id, 1, 2),
+                UserRole::User,
+                fail
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(fixture::snapshot(db), before);
+    }
+    let demoted = UserAuthRepository::change_user_role(db, input(id, 1, 2), UserRole::User)
+        .await
+        .unwrap();
+    assert_eq!((demoted.revision, demoted.credential_revision), (2, 3));
+    assert_eq!(assets(db), retained);
+    assert!(
+        UserSessionRepository::get_owned(db, id, active)
+            .await
+            .unwrap()
+            .unwrap()
+            .revoked_at
+            .is_some()
+    );
+}
+async fn clear_totp(db: &TestDatabase) {
+    current(db).await;
+    let id = create_user(db, "totp_clear").await;
+    session(db, id).await;
+    totp(db, id).await;
+    let before = fixture::snapshot(db);
+    for fail in [
+        UserSecurityFailurePoint::AfterUser,
+        UserSecurityFailurePoint::AfterTotpDelete,
+        UserSecurityFailurePoint::AfterSessionRevocation,
+    ] {
+        assert!(
+            UserAuthRepository::clear_user_totp_with_failure(db, input(id, 0, 1), fail)
+                .await
+                .is_err()
+        );
+        assert_eq!(fixture::snapshot(db), before);
+    }
+    assert!(matches!(
+        UserAuthRepository::clear_user_totp(db, input(id, 1, 1)).await,
+        Err(UserAuthRepositoryError::UserRevisionConflict)
+    ));
+    assert!(matches!(
+        UserAuthRepository::clear_user_totp(db, input(id, 0, 2)).await,
+        Err(UserAuthRepositoryError::CredentialRevisionConflict)
+    ));
+    assert_eq!(fixture::snapshot(db), before);
+    let old_epoch = UserAuthRepository::load(db, id)
+        .await
+        .unwrap()
+        .credential_epoch()
+        .to_owned();
+    let cleared = UserAuthRepository::clear_user_totp(db, input(id, 0, 1))
+        .await
+        .unwrap();
+    assert!(cleared.changed);
+    assert_eq!(
+        cleared.replaced_credential_epoch(),
+        Some(old_epoch.as_str())
+    );
+    assert_eq!(cleared.revoked_sessions, 1);
+    assert_eq!((cleared.revision, cleared.credential_revision), (1, 2));
+    for table in ["user_totp", "user_totp_recovery_code"] {
+        assert_eq!(
+            rows(
+                db,
+                &format!("SELECT CAST(COUNT(*) AS TEXT) AS value FROM {table} WHERE user_id={id}")
+            ),
+            ["0"]
+        );
+    }
+    session(db, id).await;
+    let before = fixture::snapshot(db);
+    assert!(
+        !UserAuthRepository::clear_user_totp(db, input(id, 1, 2))
+            .await
+            .unwrap()
+            .changed
+    );
+    assert_eq!(fixture::snapshot(db), before);
+    let admin = rows(
+        db,
+        "SELECT CAST(id AS TEXT) AS value FROM users WHERE role='admin'",
+    )[0]
+    .parse()
+    .unwrap();
+    assert!(matches!(
+        UserAuthRepository::clear_user_totp(db, input(admin, 0, 1)).await,
+        Err(UserAuthRepositoryError::AdministratorTarget)
+    ));
+    assert_eq!(fixture::snapshot(db), before);
+}
+async fn races(db: &TestDatabase) {
+    current(db).await;
+    for order in 0..3 {
+        let id = create_user(db, &format!("race_{order}")).await;
+        session(db, id).await;
+        totp(db, id).await;
+        let (a, b, c) = tokio::join!(
+            UserAuthRepository::change_user_role(db, input(id, 0, 1), UserRole::Manager),
+            UserAuthRepository::clear_user_totp(db, input(id, 0, 1)),
+            UserAuthRepository::reset_user_password(
+                db,
+                id,
+                1,
+                VERIFIER.into(),
+                uuid::Uuid::new_v4().to_string(),
+                (NOW + 10) * 1000
+            ),
+        );
+        assert_eq!(
+            usize::from(a.is_ok()) + usize::from(b.is_ok()) + usize::from(c.is_ok()),
+            1
+        );
+        for error in [a.err(), b.err(), c.err()].into_iter().flatten() {
+            assert!(
+                matches!(
+                    error,
+                    UserAuthRepositoryError::UserRevisionConflict
+                        | UserAuthRepositoryError::CredentialRevisionConflict
+                ),
+                "explicit conflict: {error}"
+            );
+        }
+        assert_eq!(
+            UserAuthRepository::load(db, id)
+                .await
+                .unwrap()
+                .credential_revision(),
+            2
+        );
+        assert_eq!(
+            rows(
+                db,
+                &format!(
+                    "SELECT CAST(COUNT(*) AS TEXT) AS value FROM user_auth_session WHERE user_id={id} AND revoked_at IS NULL"
+                )
+            ),
+            ["0"]
+        );
+    }
+}
+#[tokio::test]
+async fn sqlite_role_constraints() {
+    let mut resource = crate::bootstrap::Fixture::new(false);
+    let db = resource.repository().await;
+    constraints(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+#[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
+async fn postgres17_role_constraints() {
+    let mut resource = crate::bootstrap::Fixture::new(true);
+    let db = resource.repository().await;
+    constraints(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+async fn sqlite_role_commands_preserve_assets_and_noop() {
+    let mut resource = crate::bootstrap::Fixture::new(false);
+    let db = resource.repository().await;
+    commands(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+#[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
+async fn postgres17_role_commands_preserve_assets_and_noop() {
+    let mut resource = crate::bootstrap::Fixture::new(true);
+    let db = resource.repository().await;
+    commands(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+async fn sqlite_clear_totp_is_atomic_and_versioned() {
+    let mut resource = crate::bootstrap::Fixture::new(false);
+    let db = resource.repository().await;
+    clear_totp(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+#[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
+async fn postgres17_clear_totp_is_atomic_and_versioned() {
+    let mut resource = crate::bootstrap::Fixture::new(true);
+    let db = resource.repository().await;
+    clear_totp(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+async fn sqlite_role_password_totp_concurrency_has_one_winner() {
+    let mut resource = crate::bootstrap::Fixture::new(false);
+    let db = resource.repository().await;
+    races(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+#[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
+async fn postgres17_role_password_totp_concurrency_has_one_winner() {
+    let mut resource = crate::bootstrap::Fixture::new(true);
+    let db = resource.repository().await;
+    races(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+async fn sqlite_management_totp_step_guard() {
+    let mut resource = crate::bootstrap::Fixture::new(false);
+    let db = resource.repository().await;
+    management_totp_step_guard(&db).await;
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+#[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
+async fn postgres17_management_totp_step_guard() {
+    let mut resource = crate::bootstrap::Fixture::new(true);
+    let db = resource.repository().await;
+    management_totp_step_guard(&db).await;
+    db.runtime().close_and_drain().await;
+}

@@ -1,161 +1,74 @@
-# Cyder Frontend Development Guide
+# Frontend development
 
-This frontend is the single-administrator management console for the Cyder LLM
-gateway. It is an operator console, not a multi-tenant SaaS application. New
-work should prioritize gateway health, request troubleshooting, provider
-runtime visibility, API key governance, cost visibility, diagnostics, and manager
-session safety.
+The Vue console serves the unique admin, fixed managers and ordinary Users. Management operations follow the closed backend permission matrix. Every identity has the same current-User-only Home, Records, Statistics, Models, Keys, Sensitive content and Profile. Keep management authority and personal data ownership separate. See [identity and permissions](../docs/user-foundation.md).
 
-## Stack
+## Stack and organization
 
-- Vue 3 with Composition API
-- TypeScript
-- Vite
-- Pinia
-- Vue Router
-- Tailwind CSS 4
-- reka-ui primitives
-- lucide-vue-next icons
-- vue-i18n
+Use Vue 3 Composition API, TypeScript, Vite, Pinia, Vue Router, Tailwind CSS 4, reka-ui, lucide-vue-next and vue-i18n.
 
-## Page-First Structure
-
-The frontend uses pages + feature first organization. A routed page is the
-default business boundary. Page-private state, components, and types stay under
-that page directory.
-
-New or refactored pages should use this shape:
+Routed pages are composition roots for layout, component wiring, events and workflow composables. Page-private components, state and types stay together:
 
 ```text
 front/src/pages/<page>/
   <PageName>Page.vue
-  composables/
-    use<Page><Feature>.ts
+  composables/use<Page><Workflow>.ts
   components/
   types.ts
 ```
 
-Rules:
+Organize by business workflow. Avoid mechanical `state/query/viewModel/format` layers. Existing top-level routed files keep their actual route ownership; new page work uses the page directory. Pinia is for state shared across pages, not a second page-state layer.
 
-- The routed SFC is the composition root for layout, component wiring, event
-  binding, and connecting composables to the template.
-- Page logic is organized by user workflow or business capability in `useXxx`
-  composables, for example `useDashboardOperations`, `useApiKeyGovernance`, or
-  `useProviderRuntimeFilters`.
-- Do not create mechanical horizontal layers such as `state.ts`, `query.ts`,
-  `viewModel.ts`, or `format.ts` as the default page structure.
-- Do not split code by generic data/view/logic folders. Split by page and
-  feature ownership.
-- Each page directory owns a `types.ts` file for page-local display types,
-  composable return types, component props, and emit contracts.
-- Pinia stores are only for state shared across pages. Single-page state belongs
-  in page composables.
+Reuse `front/src/components/ui` before creating controls. Shared visual components belong in `components` only when reused or generic; they receive remote actions through props/events. Page-private controls live in their page. Request Patch, pricing and reasoning use their existing shared feature components.
 
-Top-level `front/src/pages/*.vue` files are legacy migration targets. New routed
-work should prefer `front/src/pages/<page>/<PageName>Page.vue`.
+Pure cross-page helpers belong in `front/src/utils`; page-private formatting stays with its workflow. Use explicit locale/timezone and shared money/date/number helpers. New API DTOs belong in the owning service or `services/types`, not global store types.
 
-## Components
+## Layout and interaction
 
-Use shared UI primitives before introducing ad hoc controls:
+Follow the [console conventions](../docs/frontend-console-conventions.md): minimal light black/white/gray, shared ConsoleShell, high useful density and mobile-first behavior. Admin and personal shells share layout rules; login and standalone settings have their independent shells.
 
-- `front/src/components/ui`
-- `Button`, `Input`, `Select`, `Dialog`, `Table`, `Checkbox`, `Card`, `Badge`,
-  `Pagination`, `Popover`, and `Toast`
+Use one clear scroll owner per long view. Keep titles, filters and required context visible; tables scroll in their content region, retain horizontal overflow for real columns, and use existing mobile card/list projections. Avoid nested body/table vertical scrollbars. Long dialogs have bounded content and stable actions; preserve focus, keyboard and dismissal behavior.
 
-Component ownership rules:
+Use `cn` and Tailwind utilities. Introduce `class-variance-authority` variants only for a reused variant contract. Do not add decorative dashboard elements or expose implementation details in user flows. Troubleshooting should show actual state, scope and safe failure context near the affected block.
 
-- Page-private components must live in `front/src/pages/<page>/components/`.
-- Cross-page visual components can live in `front/src/components/` only when
-  they are reused by multiple pages or are truly generic layout/control pieces.
-- Shared components must not call manager APIs directly. Remote actions should
-  be passed through props, emits, or page composables.
-- Request patch and reasoning UI that is shared between Provider and Model
-  belongs in dedicated shared component folders such as
-  `front/src/components/request-patch/` and `front/src/components/reasoning/`.
+Translations use existing namespaces and dynamic-key registration. Add both languages and check dynamic selector/error/status paths. Visible copy describes current behavior, without internal schema numbers or implementation stages.
 
-## Services And DTOs
+## HTTP, authentication and state
 
-`front/src/services/` owns manager API clients, auth/session behavior, and HTTP
-client setup.
+All API clients use `front/src/services/http.ts`. Keep `/api/me/*` methods in self services and `/api/admin/*` methods in management services. Do not grow a generic global API object or add ad hoc fetch wrappers.
 
-Expected service shape:
+Backend permissions authorize real operations. UI visibility is a matching affordance, not authorization. Manager must not load admin-only User details, Key options or financial/account governance. Group membership uses its safe selector; diagnostics read the admin-selected consumer identity without offering a manager replacement selector.
 
-```text
-front/src/services/
-  http.ts
-  auth.ts
-  authTokens.ts
-  dashboard.ts
-  providers.ts
-  models.ts
-  apiKeys.ts
-  records.ts
-  providerRuntime.ts
-  cost.ts
-  requestPatch.ts
-  types/
+Account switch/logout cancels pending requests, invalidates generations, clears personal/shared session snapshots and closes one-time Secret displays. Plaintext Keys, credentials, passwords and TOTP material never enter browser persistence. Preserve real User/Key IDs, credential generations, CAS revisions and short-lived proof purposes; do not infer identity from a username or cached role alone.
+
+Each workflow owns loading, partial failure, stale response suppression, cancellation and retry. A response for an older identity, input serial or configuration generation cannot overwrite current state. Provider allowance is manual, session-only and separately scoped from generation. Unknown/failed/not-subscribed/unlimited states do not become zero.
+
+Business reads happen on entry, changed filters/page, successful save or an explicit supported refresh/retry. Do not add polling on idle, focus or visibility. Personal blocks recover interrupted work under the current identity, preserving completed blocks and their explicit independent snapshots. Diagnostic queue/results stay in memory and use the existing cancellation confirmation; a missing receipt does not prove no charge.
+
+## Data contracts
+
+Money and large counts use exact decimal strings. Picos are `10^-12`; display rounding is separate from arithmetic. Do not parse financial values through JavaScript Number, recompute saved FX/prices or infer unknown money from zero. Price adjustment input uses exact `factor_permille` semantics, 1000=one, with at most three multiplier decimals.
+
+Management statistics keep Request/Component views, separate original currencies and saved USD, and independent time/block results. Personal statistics expose only the current User's whole-request wallet participation and safe explanations. Query completeness, usage/pricing/settlement knowledge and posted zero are separate facts. Current model labels do not replace saved immutable identities.
+
+Request Patch uses ordinary create/update/reenable/delete, current inheritance, Explain and Registry. Submit current valid state with its real revision; do not add mutation-preview tickets, fingerprints or impact-confirmation flows. Sensitive preview and diagnostic preview remain their separate current features.
+
+Record detail reads saved primary/tool/Artifact/transform facts. The browser Artifact analysis worker has its own bounded CPU/memory/time and safe copy/export rules; normal raw download remains a distinct flow. An absent sensitive summary is not proof that protection ran. See [Artifacts](../docs/request-payload-artifacts.md) and [sensitive content](../docs/sensitive-content.md).
+
+## Verification
+
+```bash
+npm --prefix front ci
+npm --prefix front run i18n:check
+npm --prefix front test
+npm --prefix front run build
+npm --prefix front run security:check
+node front/tests/browser/console.mjs
 ```
 
-Rules:
+Build includes TypeScript validation. Run security checks after build because they inspect `dist/index.html`. Pure state/route/view-model tests use the current `front/tests/*.test.mjs` Node style. UI interaction changes use the native browser driver and real current-base fixture; do not introduce another test framework or resurrect historical fixtures.
 
-- New business APIs must not be added to `front/src/services/request.ts`.
-- Do not grow the global `Api` object. Add or use the domain service that owns
-  the manager API area.
-- New API DTOs must not be added to `front/src/store/types.ts`.
-- API contracts should live in a matching service file or in
-  `front/src/services/types/<domain>.ts`.
-- Stores may import service DTOs, but stores should not become the DTO
-  ownership layer.
+The browser suite owns Chrome, bounded fixture subprocesses and cleanup. Each global YAML configuration runs in an independent process. Keep production assets fixed while a browser run is active. External resources must be dedicated and actually available; a skipped/zero-selected case does not establish coverage.
 
-## Utils
+The [benchmark contract](../benchmarks/contract.md) defines 28 frontend scenarios across two viewports and four pages. The unified runner builds production assets and measures actual navigation/actions through required reads and stable DOM, with preparation/login separate. DOM completion is not screen paint; cross-document processing counter deltas remain unavailable. Check runs are separate from formal samples, with no historical comparison or performance threshold.
 
-`front/src/utils/` is the home for pure, cross-page utilities.
-
-Expected utility shape:
-
-```text
-front/src/utils/
-  cn.ts
-  datetime.ts
-  money.ts
-  error.ts
-  clipboard.ts
-  sse.ts
-```
-
-Rules:
-
-- New global utilities must go under `front/src/utils/`.
-- `front/src/lib/*` must not grow with new pure utility code.
-- Page-private formatting stays in the owning page composable. Only utilities
-  reused across pages belong in `utils`.
-- Date, number, and money formatting should use explicit locale inputs instead
-  of relying on implicit runtime defaults.
-
-## Store Boundary
-
-Pinia is reserved for cross-page state such as authentication, shared provider
-data, shared model data, or shared API key data. Do not add page-only state to
-`front/src/store/`.
-
-When a page needs complex state:
-
-1. Put reactive state, computed values, watchers, query synchronization, and
-   actions in a page composable.
-2. Export pure helpers from that composable or a page-local helper only when
-   they need focused tests.
-3. Keep the routed SFC focused on layout and interaction wiring.
-
-## UI Direction
-
-The console should stay practical and operations-focused:
-
-- Light, minimal black/white/gray visual system
-- Dense but readable admin layouts
-- Mobile-first responsive behavior
-- Local horizontal scrolling only where tables need it
-- Popovers for secondary explanations and diagnostics detail
-- Icons from `lucide-vue-next` for icon buttons where possible
-
-Do not introduce RBAC, teams, workspaces, tenant portals, or end-user billing
-screens unless explicitly requested.
+See [backend architecture](../docs/backend-architecture.md), [OpenAPI](../docs/openapi/), [statistics](../docs/home-usage-accounting.md), [performance observations](../docs/performance-logs.md) and [connection examples](../docs/connection-examples.md).

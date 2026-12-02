@@ -1,0 +1,10 @@
+{
+  "missing": {},
+  "null": {"usage": {"input_tokens": null}},
+  "negative": {"usage": {"input_tokens": -1}},
+  "fractional": {"usage": {"input_tokens": 1.5}},
+  "overflow": {"usage": {"input_tokens": 18446744073709551616}},
+  "component_over_total": {"usage": {"input_tokens": 10, "output_tokens": 8, "total_tokens": 12}},
+  "alias_conflict": {"usage": {"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 4}, "prompt_cache_hit_tokens": 3, "prompt_cache_miss_tokens": 6}},
+  "literal_duplicate": {"usage": {"input_tokens": 7, "input_tokens": 8}}
+}

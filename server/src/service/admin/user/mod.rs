@@ -1,0 +1,1677 @@
+//! Manager commands for Current29 Users, wallets, plans and subordinate Keys.
+
+use std::sync::Arc;
+
+use cyder_database::user::UserSnapshot;
+use cyder_database::{
+    api_key::{ApiKeyIssuance, ApiKeyRepository, generate_api_key_secret},
+    error::PersistenceError,
+    runtime::DatabaseRuntime,
+    user::{
+        CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository, UserKeySnapshot, UserRepository,
+        UserRepositoryError, UserSearch, UserWalletAdjustmentInput, UserWalletRepository,
+    },
+};
+use cyder_domain::{
+    cost::MoneyOutputError,
+    credit::{
+        AccountCurrency, CreditAdjustmentOperation, ManagerAmountMicros, parse_credit_operation_id,
+    },
+    user::UserUpdateDraft,
+};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    config::DownstreamSecretMode,
+    service::{
+        catalog::CatalogService,
+        runtime::user_governance::{UserGovernanceService, UserPolicyUpdateError},
+        secret_encryption::{
+            EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
+        },
+        user_keys::{KeyCommandSource, UserKeyCommandError, UserKeyCommandService},
+    },
+};
+
+use super::await_cancellation_safe;
+#[cfg(test)]
+use cyder_domain::credit::CreditReplenishmentPlanPayload;
+#[cfg(test)]
+mod key_contract_tests;
+mod plan;
+mod record;
+#[cfg(test)]
+mod record_tests;
+use crate::service::operation_audit::{
+    CommittedChanges, OperationAuditService, ResultFailure, ResultRecord, VerifiedOperationActor,
+};
+use cyder_domain::operation_audit::records::{FailureReason, OperationKind, UnknownReason};
+pub use plan::{SaveUserPlanRequest, UserPlanView};
+
+#[derive(Clone, Copy, Debug)]
+pub enum UserSavedResource {
+    Wallet,
+    Plan,
+    Key,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum UserSavedFailure {
+    ResultRead,
+    Publication,
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum UserAdminError {
+    #[error("the authorized operation does not permit this User command")]
+    PermissionDenied,
+    #[error(transparent)]
+    Plan(#[from] cyder_database::credit_replenishment::PlanRepositoryError),
+    #[error("User {user_id} revision {revision} saved; read back current state")]
+    SavedUser {
+        user_id: i64,
+        revision: i64,
+        failure: UserSavedFailure,
+    },
+    #[error("User {user_id} {resource:?} revision {revision} saved; read back current state")]
+    SavedCommand {
+        user_id: i64,
+        resource: UserSavedResource,
+        id: Option<i64>,
+        revision: i64,
+        failure: UserSavedFailure,
+    },
+    #[error(transparent)]
+    Credential(#[from] crate::service::auth::CredentialMutationError),
+    #[error(transparent)]
+    AuthRepository(#[from] cyder_database::user_auth::UserAuthRepositoryError),
+    #[error(transparent)]
+    Repository(#[from] UserRepositoryError),
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+    #[error(transparent)]
+    Policy(#[from] UserPolicyUpdateError),
+    #[error(transparent)]
+    Money(#[from] MoneyOutputError),
+    #[error("invalid User command: {0}")]
+    InvalidInput(String),
+    #[error("User mutation task failed before publishing its state")]
+    MutationTask,
+    #[cfg(test)]
+    #[error("User {user_id} committed but runtime policy publication failed: {cause}")]
+    CommittedButUnpublished { user_id: i64, cause: String },
+    #[error("failed to protect API Key credential")]
+    SecretProtection,
+    #[error("API Key credential cannot be revealed")]
+    SecretUnavailable,
+    #[error(transparent)]
+    KeyPolicy(#[from] cyder_database::user_key_policy::UserKeyPolicyRepositoryError),
+}
+
+impl From<UserKeyCommandError> for UserAdminError {
+    fn from(error: UserKeyCommandError) -> Self {
+        match error {
+            UserKeyCommandError::PermissionDenied => Self::PermissionDenied,
+            UserKeyCommandError::Repository(error) => Self::Repository(error),
+            UserKeyCommandError::Policy(error) => Self::KeyPolicy(error),
+            UserKeyCommandError::Persistence(error) => Self::Persistence(error),
+            UserKeyCommandError::CommittedButUnpublished {
+                user_id,
+                key_id,
+                revision,
+                ..
+            } => Self::SavedCommand {
+                user_id,
+                resource: UserSavedResource::Key,
+                id: Some(key_id),
+                revision,
+                failure: UserSavedFailure::Publication,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub nickname: String,
+    pub currency_code: AccountCurrency,
+    pub opening_balance_micros: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateUserRequest {
+    pub expected_revision: i64,
+    pub expected_policy_revision: i64,
+    pub nickname: String,
+    pub is_enabled: bool,
+    pub rate_limit_rpm: Option<i32>,
+    pub max_concurrent_requests: Option<i32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustUserWalletRequest {
+    pub operation_id: String,
+    pub operation: CreditAdjustmentOperation,
+    pub amount_micros: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateUserKeyRequest {
+    pub name: String,
+    pub description: Option<String>,
+    pub is_enabled: bool,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateUserKeyRequest {
+    pub expected_revision: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub is_enabled: bool,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UserWalletView {
+    pub user_id: i64,
+    pub currency_code: AccountCurrency,
+    pub revision: i64,
+    pub updated_at: i64,
+    pub available_amount_picos: String,
+    pub consumed_amount_picos: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UserWalletAdjustmentView {
+    pub operation_id: String,
+    pub created: bool,
+    pub applied_delta_picos: String,
+    pub resulting_available_amount_picos: String,
+    pub wallet: UserWalletView,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UserView {
+    pub id: i64,
+    pub username: String,
+    pub nickname: String,
+    pub is_enabled: bool,
+    pub role: cyder_domain::user::UserRole,
+    pub credential_revision: i64,
+    pub rate_limit_rpm: Option<i32>,
+    pub max_concurrent_requests: Option<i32>,
+    pub revision: i64,
+    pub policy_revision: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub wallet: UserWalletView,
+}
+
+impl UserView {
+    fn from_snapshot(snapshot: UserSnapshot) -> Result<Self, UserAdminError> {
+        let state = snapshot.user.state();
+        let wallet = snapshot.wallet;
+        if wallet.user_id() != state.id {
+            return Err(UserRepositoryError::Inconsistent.into());
+        }
+        Ok(Self {
+            id: state.id,
+            username: state.username,
+            nickname: state.nickname,
+            is_enabled: state.is_enabled,
+            role: state.role,
+            credential_revision: snapshot.credential_revision,
+            rate_limit_rpm: snapshot.admission_policy.governance().rate_limit_rpm(),
+            max_concurrent_requests: snapshot
+                .admission_policy
+                .governance()
+                .max_concurrent_requests(),
+            revision: state.revision,
+            policy_revision: snapshot.admission_policy.revision(),
+            created_at: state.created_at,
+            updated_at: state.updated_at,
+            wallet: UserWalletView {
+                user_id: wallet.user_id(),
+                currency_code: wallet.currency(),
+                revision: wallet.revision(),
+                updated_at: wallet.updated_at(),
+                available_amount_picos: wallet.amounts().available().to_string(),
+                consumed_amount_picos: wallet.amounts().consumed().to_string(),
+            },
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct UserCreatedResponse {
+    pub user: UserView,
+    pub password: String,
+}
+
+#[derive(Serialize)]
+pub struct UserPasswordResetResponse {
+    pub user_id: i64,
+    pub credential_revision: i64,
+    pub password: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UserPage {
+    pub items: Vec<UserView>,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UserKeyView {
+    pub id: i64,
+    pub user_id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub revision: i64,
+    pub credential_id: i64,
+    pub key_mask: String,
+    pub is_enabled: bool,
+    pub expires_at: Option<i64>,
+    pub can_reveal: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UserKeyPage {
+    pub items: Vec<UserKeyView>,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UserKeyDetail {
+    pub key: UserKeyView,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UserKeyIssued {
+    pub key: UserKeyView,
+    pub api_key: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct UserAdminService {
+    database: Arc<DatabaseRuntime>,
+    operation_records: Arc<OperationAuditService>,
+    record: Option<CommittedChanges>,
+    catalog: Arc<CatalogService>,
+    governance: Arc<UserGovernanceService>,
+    secret_encryption: Arc<SecretEncryptionService>,
+    timezone: chrono_tz::Tz,
+    auth: Arc<crate::service::auth::AuthService>,
+}
+
+impl UserAdminService {
+    pub(crate) async fn mutate_user_security(
+        &self,
+        actor: &crate::service::operation_audit::VerifiedOperationActor,
+        access_token: &str,
+        approval_ticket: uuid::Uuid,
+        user_id: i64,
+        expected: cyder_domain::user::ExpectedUserRevisions,
+        command: crate::service::auth::UserSecurityCommand,
+    ) -> Result<
+        crate::service::auth::UserSecurityResponse,
+        crate::service::auth::UserSecurityMutationError,
+    > {
+        self.auth
+            .mutate_user_security_audited(
+                actor,
+                access_token,
+                approval_ticket,
+                user_id,
+                expected,
+                command,
+            )
+            .await
+    }
+
+    pub fn default_currency(&self) -> AccountCurrency {
+        self.auth.default_currency()
+    }
+
+    pub async fn reset_login_user_password(
+        &self,
+        actor: &crate::service::operation_audit::VerifiedOperationActor,
+        user_id: i64,
+        expected_credential_revision: i64,
+    ) -> Result<UserPasswordResetResponse, UserAdminError> {
+        let issued = self
+            .auth
+            .reset_user_password_audited(
+                actor,
+                crate::service::auth::ResetUserPassword {
+                    user_id,
+                    expected_credential_revision,
+                },
+            )
+            .await?;
+        Ok(UserPasswordResetResponse {
+            user_id: issued.user_id,
+            credential_revision: issued.credential_revision,
+            password: issued.password.expose().to_owned(),
+        })
+    }
+
+    pub async fn create_login_user(
+        &self,
+        actor: &VerifiedOperationActor,
+        request: crate::service::auth::CreateLoginUser,
+    ) -> Result<UserCreatedResponse, UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::UserManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        let actor = actor.clone();
+        self.recorded(
+            &actor.clone(),
+            OperationKind::UserCreate,
+            None,
+            move |service| async move {
+                let auth = (*service.auth)
+                    .clone()
+                    .with_committed_changes(service.record.clone());
+                let issued = auth.create_user_audited(&actor, request).await?;
+                let user = service.get_user(issued.user_id).await.map_err(|_| {
+                    UserAdminError::SavedUser {
+                        user_id: issued.user_id,
+                        revision: 0,
+                        failure: UserSavedFailure::ResultRead,
+                    }
+                })?;
+                Ok(UserCreatedResponse {
+                    user,
+                    password: issued.password.expose().to_owned(),
+                })
+            },
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test(
+        database: Arc<DatabaseRuntime>,
+        catalog: Arc<CatalogService>,
+        governance: Arc<UserGovernanceService>,
+        secret_encryption: Arc<SecretEncryptionService>,
+        timezone: chrono_tz::Tz,
+    ) -> Self {
+        let auth = Arc::new(crate::service::auth::AuthService::new(
+            Arc::clone(&database),
+            AccountCurrency::Usd,
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+            b"native-user-test-jwt-root-secret-at-least-32-bytes",
+            Arc::clone(&secret_encryption),
+        ));
+        Self::new(
+            database,
+            catalog,
+            governance,
+            secret_encryption,
+            timezone,
+            auth,
+        )
+    }
+
+    pub fn new(
+        database: Arc<DatabaseRuntime>,
+        catalog: Arc<CatalogService>,
+        governance: Arc<UserGovernanceService>,
+        secret_encryption: Arc<SecretEncryptionService>,
+        timezone: chrono_tz::Tz,
+        auth: Arc<crate::service::auth::AuthService>,
+    ) -> Self {
+        let operation_records = Arc::new(OperationAuditService::new(Arc::clone(&database)));
+        Self {
+            database,
+            operation_records,
+            record: None,
+            catalog,
+            governance,
+            secret_encryption,
+            timezone,
+            auth,
+        }
+    }
+
+    pub(crate) fn with_operation_records(
+        mut self,
+        operation_records: Arc<OperationAuditService>,
+    ) -> Self {
+        self.operation_records = operation_records;
+        self
+    }
+
+    async fn recorded<T, F, Fut>(
+        &self,
+        actor: &VerifiedOperationActor,
+        kind: OperationKind,
+        target_id: Option<i64>,
+        operation: F,
+    ) -> Result<T, UserAdminError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, UserAdminError>> + Send + 'static,
+    {
+        let record = ResultRecord::new(Arc::clone(&self.operation_records), actor, kind, target_id);
+        let mut service = self.clone();
+        service.record = Some(record.committed.clone());
+        await_cancellation_safe(async move {
+            let result = operation(service).await;
+            record
+                .finish(result.as_ref().err().map(record::failure))
+                .await;
+            result
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    fn key_view(&self, key: UserKeySnapshot) -> UserKeyView {
+        UserKeyView {
+            id: key.id,
+            user_id: key.user_id,
+            name: key.name,
+            description: key.description,
+            revision: key.revision,
+            credential_id: key.credential_id,
+            key_mask: key.key_mask,
+            is_enabled: key.is_enabled,
+            expires_at: key.expires_at,
+            can_reveal: self.secret_encryption.can_reveal(
+                key.secret_tuple_complete,
+                key.secret_key_fingerprint.as_deref(),
+            ),
+        }
+    }
+
+    fn key_commands(&self) -> UserKeyCommandService {
+        UserKeyCommandService::new(Arc::clone(&self.database), Arc::clone(&self.catalog))
+            .with_committed_changes(self.record.clone())
+    }
+
+    #[cfg(test)]
+    pub async fn create_user(
+        &self,
+        request: CreateUserRequest,
+    ) -> Result<UserView, UserAdminError> {
+        let service = self.clone();
+        await_cancellation_safe(async move { service.create_user_owned(request).await })
+            .await
+            .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    #[cfg(test)]
+    async fn create_user_owned(
+        &self,
+        request: CreateUserRequest,
+    ) -> Result<UserView, UserAdminError> {
+        let issued = self
+            .auth
+            .create_user(crate::service::auth::CreateLoginUser {
+                username: request.username,
+                nickname: request.nickname,
+                currency: Some(request.currency_code),
+                opening_balance_micros: request.opening_balance_micros,
+            })
+            .await?;
+        let snapshot = UserRepository::get(&self.database, issued.user_id).await?;
+        self.governance
+            .reconcile_user(snapshot.user.id())
+            .await
+            .map_err(|error| UserAdminError::CommittedButUnpublished {
+                user_id: snapshot.user.id(),
+                cause: error.to_string(),
+            })?;
+        UserView::from_snapshot(snapshot)
+    }
+
+    pub async fn get_user(&self, user_id: i64) -> Result<UserView, UserAdminError> {
+        UserView::from_snapshot(UserRepository::get(&self.database, user_id).await?)
+    }
+
+    #[cfg(test)]
+    pub async fn adjust_wallet(
+        &self,
+        user_id: i64,
+        request: AdjustUserWalletRequest,
+    ) -> Result<UserWalletAdjustmentView, UserAdminError> {
+        let service = self.clone();
+        await_cancellation_safe(async move { service.adjust_wallet_owned(user_id, request).await })
+            .await
+            .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    pub(crate) async fn adjust_wallet_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        request: AdjustUserWalletRequest,
+    ) -> Result<UserWalletAdjustmentView, UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::WalletManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        self.recorded(
+            &actor,
+            OperationKind::UserWalletAdjust,
+            Some(user_id),
+            move |service| async move { service.adjust_wallet_owned(user_id, request).await },
+        )
+        .await
+    }
+
+    async fn adjust_wallet_owned(
+        &self,
+        user_id: i64,
+        request: AdjustUserWalletRequest,
+    ) -> Result<UserWalletAdjustmentView, UserAdminError> {
+        let amount = ManagerAmountMicros::try_new(request.amount_micros)
+            .map_err(|error| UserAdminError::InvalidInput(error.to_string()))?;
+        let operation_id = parse_credit_operation_id(&request.operation_id)
+            .map_err(|error| UserAdminError::InvalidInput(error.to_string()))?;
+        UserRepository::get(&self.database, user_id).await?;
+        let input = UserWalletAdjustmentInput {
+            user_id,
+            operation_id,
+            operation: request.operation,
+            amount,
+            reason: request.reason,
+            created_at: chrono::Utc::now().timestamp_millis().max(0),
+        };
+        let result = UserWalletRepository::adjust(&self.database, input).await?;
+        if let Some(record) = &self.record {
+            if result.created {
+                record.applied(Some(user_id), || Ok(cyder_domain::operation_audit::records::Changes {
+                    financial: vec![cyder_domain::operation_audit::records::FinancialReference::WalletAdjustment {
+                        adjustment_receipt_id: result.receipt.input().operation_id(),
+                        transaction_id: result.transaction_id.map(cyder_domain::operation_audit::records::EntityId::new).transpose()?,
+                    }], ..Default::default()
+                }));
+            } else {
+                record.noop();
+            }
+        }
+        let saved = |failure| UserAdminError::SavedCommand {
+            user_id,
+            resource: UserSavedResource::Wallet,
+            id: None,
+            revision: result.receipt.balance_revision(),
+            failure,
+        };
+        let account = UserRepository::get(&self.database, user_id)
+            .await
+            .map_err(|_| saved(UserSavedFailure::ResultRead))?;
+        let wallet = UserView::from_snapshot(account)
+            .map_err(|_| saved(UserSavedFailure::ResultRead))?
+            .wallet;
+        Ok(UserWalletAdjustmentView {
+            operation_id: result.receipt.input().operation_id().to_string(),
+            created: result.created,
+            applied_delta_picos: result.applied_delta_picos.to_string(),
+            resulting_available_amount_picos: result
+                .receipt
+                .resulting_available_amount_picos()
+                .to_string(),
+            wallet,
+        })
+    }
+
+    #[cfg(test)]
+    pub async fn replace_plan(
+        &self,
+        user_id: i64,
+        expected_revision: i64,
+        payload: CreditReplenishmentPlanPayload,
+    ) -> Result<UserPlanView, UserAdminError> {
+        use cyder_database::credit_replenishment::{PlanRepository, PlanSave};
+        let prior = PlanRepository::get(&self.database, user_id).await?;
+        let rules = cyder_domain::credit::wallet::CreditPlanInput {
+            mode: payload.mode,
+            interval: payload.interval,
+            grant_amount_micros: payload.grant_amount_micros,
+            cap_amount_micros: payload.cap_amount_micros,
+            target_amount_micros: payload.target_amount_micros,
+        }
+        .validate(self.timezone)
+        .map_err(cyder_database::credit_replenishment::PlanRepositoryError::from)?;
+        let write = PlanRepository::save(
+            &self.database,
+            PlanSave {
+                user_id,
+                expected_revision: prior.as_ref().map(|_| expected_revision),
+                initial_enabled: prior.is_none().then_some(true),
+                rules,
+                now: chrono::Utc::now().timestamp_millis(),
+            },
+        )
+        .await?;
+        Ok(write.snapshot.into())
+    }
+
+    pub async fn search_users(&self, search: UserSearch) -> Result<UserPage, UserAdminError> {
+        let page = UserRepository::search(&self.database, search).await?;
+        Ok(UserPage {
+            items: page
+                .users
+                .into_iter()
+                .map(UserView::from_snapshot)
+                .collect::<Result<_, _>>()?,
+            total: page.total,
+        })
+    }
+
+    #[cfg(test)]
+    pub async fn update_user(
+        &self,
+        user_id: i64,
+        request: UpdateUserRequest,
+    ) -> Result<UserView, UserAdminError> {
+        let service = self.clone();
+        await_cancellation_safe(async move { service.update_user_owned(user_id, request).await })
+            .await
+            .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    pub(crate) async fn update_user_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        user_id: i64,
+        request: UpdateUserRequest,
+    ) -> Result<UserView, UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::UserManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::UserUpdate,
+            Some(user_id),
+            move |service| async move { service.update_user_owned(user_id, request).await },
+        )
+        .await
+    }
+
+    async fn update_user_owned(
+        &self,
+        user_id: i64,
+        request: UpdateUserRequest,
+    ) -> Result<UserView, UserAdminError> {
+        let previous = UserRepository::get(&self.database, user_id).await?;
+        let expected_revision = request.expected_revision;
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        let draft = UserUpdateDraft {
+            nickname: request.nickname,
+            is_enabled: request.is_enabled,
+            rate_limit_rpm: request.rate_limit_rpm,
+            max_concurrent_requests: request.max_concurrent_requests,
+            expected_policy_revision: request.expected_policy_revision,
+        };
+        previous
+            .user
+            .plan_update(expected_revision, now, draft.identity())
+            .map_err(|error| {
+                if error == cyder_domain::user::UserError::RevisionConflict {
+                    UserRepositoryError::RevisionConflict
+                } else {
+                    UserRepositoryError::InvalidUser(error)
+                }
+            })?;
+        let updated = self
+            .governance
+            .update_user(user_id, expected_revision, now, draft)
+            .await;
+        let updated = match updated {
+            Ok(result) => result,
+            Err(UserPolicyUpdateError::CommittedButUnpublished {
+                revision,
+                committed,
+                ..
+            }) => {
+                self.capture_user_update(&previous, &committed);
+                return Err(UserAdminError::SavedUser {
+                    user_id,
+                    revision: revision.user_revision(),
+                    failure: UserSavedFailure::Publication,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.capture_user_update(&previous, &updated);
+        let revision = updated.user.revision();
+        self.get_user(user_id)
+            .await
+            .map_err(|_| UserAdminError::SavedUser {
+                user_id,
+                revision,
+                failure: UserSavedFailure::ResultRead,
+            })
+    }
+
+    fn capture_user_update(
+        &self,
+        before: &cyder_database::user::UserSnapshot,
+        after: &cyder_database::user::UserUpdateResult,
+    ) {
+        if let Some(record) = &self.record {
+            if after.changed {
+                record.applied(Some(after.user.id()), || record::user_update(before, after));
+            } else {
+                record.noop();
+            }
+        }
+    }
+
+    pub async fn list_keys(
+        &self,
+        user_id: i64,
+        limit: i64,
+        offset: i64,
+    ) -> Result<UserKeyPage, UserAdminError> {
+        UserRepository::get(&self.database, user_id).await?;
+        let page = UserKeyRepository::list_for_user(&self.database, user_id, limit, offset).await?;
+        Ok(UserKeyPage {
+            items: page
+                .keys
+                .into_iter()
+                .map(|key| self.key_view(key))
+                .collect(),
+            total: page.total,
+        })
+    }
+
+    pub async fn get_key(&self, user_id: i64, key_id: i64) -> Result<UserKeyView, UserAdminError> {
+        Ok(self.key_view(UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?))
+    }
+
+    pub async fn get_key_detail(
+        &self,
+        user_id: i64,
+        key_id: i64,
+    ) -> Result<UserKeyDetail, UserAdminError> {
+        let key = self.get_key(user_id, key_id).await?;
+        Ok(UserKeyDetail { key })
+    }
+
+    #[cfg(test)]
+    pub async fn update_key(
+        &self,
+        user_id: i64,
+        key_id: i64,
+        request: UpdateUserKeyRequest,
+    ) -> Result<UserKeyDetail, UserAdminError> {
+        self.update_key_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            request,
+        )
+        .await
+    }
+
+    pub(crate) async fn update_key_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+        request: UpdateUserKeyRequest,
+    ) -> Result<UserKeyDetail, UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::UserManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        let source = KeyCommandSource::Management {
+            actor: actor.clone(),
+            kind: OperationKind::UserKeyUpdate,
+        };
+        self.recorded(
+            &actor,
+            OperationKind::UserKeyUpdate,
+            Some(key_id),
+            move |service| async move {
+                service
+                    .update_key_with_source(source, user_id, key_id, request)
+                    .await
+            },
+        )
+        .await
+    }
+
+    async fn update_key_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        request: UpdateUserKeyRequest,
+    ) -> Result<UserKeyDetail, UserAdminError> {
+        let service = self.clone();
+        self.run_key_command(async move {
+            service
+                .update_key_owned(source, user_id, key_id, request)
+                .await
+        })
+        .await
+    }
+
+    async fn update_key_owned(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        request: UpdateUserKeyRequest,
+    ) -> Result<UserKeyDetail, UserAdminError> {
+        let key = self
+            .key_commands()
+            .update_metadata_with_source(
+                source,
+                user_id,
+                key_id,
+                UpdateUserKeyInput {
+                    expected_revision: request.expected_revision,
+                    name: request.name,
+                    description: request.description,
+                    is_enabled: request.is_enabled,
+                    expires_at: request.expires_at,
+                    updated_at: chrono::Utc::now().timestamp_millis().max(0),
+                },
+            )
+            .await?;
+        Ok(UserKeyDetail {
+            key: self.key_view(key),
+        })
+    }
+
+    #[cfg(test)]
+    pub async fn issue_key(
+        &self,
+        user_id: i64,
+        request: CreateUserKeyRequest,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.issue_key_with_source(KeyCommandSource::HistoricalFixture, user_id, request)
+            .await
+    }
+
+    pub(crate) async fn issue_key_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        request: CreateUserKeyRequest,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::UserManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        let source = KeyCommandSource::Management {
+            actor: actor.clone(),
+            kind: OperationKind::UserKeyCreate,
+        };
+        self.recorded(
+            &actor,
+            OperationKind::UserKeyCreate,
+            None,
+            move |service| async move {
+                service
+                    .issue_key_with_source(source, user_id, request)
+                    .await
+            },
+        )
+        .await
+    }
+
+    async fn issue_key_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        request: CreateUserKeyRequest,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        let service = self.clone();
+        self.run_key_command(async move { service.issue_key_owned(source, user_id, request).await })
+            .await
+    }
+
+    async fn issue_key_owned(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        request: CreateUserKeyRequest,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        let secret = SensitiveSecret::new(generate_api_key_secret());
+        let id = crate::service::id_generator::generate_id();
+        let encrypted = if self.secret_encryption.downstream_mode() == DownstreamSecretMode::OneTime
+        {
+            None
+        } else {
+            Some(
+                self.secret_encryption
+                    .encrypt_current(SecretDomain::DownstreamApiKey(id), &secret)
+                    .map_err(|_| UserAdminError::SecretProtection)?,
+            )
+        };
+        let issuance = ApiKeyIssuance::new(
+            id,
+            secret.expose(),
+            encrypted.as_ref().map(EncryptedSecret::to_stored_envelope),
+        );
+        let key = self
+            .key_commands()
+            .issue_with_source(
+                source,
+                CreateUserKeyInput {
+                    user_id,
+                    name: request.name,
+                    description: request.description,
+                    is_enabled: request.is_enabled,
+                    expires_at: request.expires_at,
+                    created_at: chrono::Utc::now().timestamp_millis().max(0),
+                },
+                &issuance,
+            )
+            .await?;
+        Ok(UserKeyIssued {
+            key: self.key_view(key),
+            api_key: secret.to_unprotected_string(),
+        })
+    }
+
+    #[cfg(test)]
+    pub async fn revoke_key(
+        &self,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<(), UserAdminError> {
+        self.revoke_key_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            expected_revision,
+        )
+        .await
+    }
+
+    pub(crate) async fn revoke_key_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<(), UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::UserManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        let source = KeyCommandSource::Management {
+            actor: actor.clone(),
+            kind: OperationKind::UserKeyRevoke,
+        };
+        self.recorded(
+            &actor,
+            OperationKind::UserKeyRevoke,
+            Some(key_id),
+            move |service| async move {
+                service
+                    .revoke_key_with_source(source, user_id, key_id, expected_revision)
+                    .await
+            },
+        )
+        .await
+    }
+
+    async fn revoke_key_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<(), UserAdminError> {
+        let service = self.clone();
+        self.run_key_command(async move {
+            service
+                .revoke_key_owned(source, user_id, key_id, expected_revision)
+                .await
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub async fn rotate_key(
+        &self,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.rotate_key_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            expected_revision,
+        )
+        .await
+    }
+
+    pub(crate) async fn rotate_key_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::UserManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        let source = KeyCommandSource::Management {
+            actor: actor.clone(),
+            kind: OperationKind::UserKeyRotate,
+        };
+        self.recorded(
+            &actor,
+            OperationKind::UserKeyRotate,
+            Some(key_id),
+            move |service| async move {
+                service
+                    .rotate_key_with_source(source, user_id, key_id, expected_revision)
+                    .await
+            },
+        )
+        .await
+    }
+
+    async fn rotate_key_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.replace_key_secret_with_source(
+            source,
+            user_id,
+            key_id,
+            expected_revision,
+            generate_api_key_secret(),
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub async fn replace_key_secret(
+        &self,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        api_key: String,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.replace_key_secret_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            expected_revision,
+            api_key,
+        )
+        .await
+    }
+
+    pub(crate) async fn replace_key_secret_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        api_key: String,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::UserManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        let source = KeyCommandSource::Management {
+            actor: actor.clone(),
+            kind: OperationKind::UserKeySecretReplace,
+        };
+        self.recorded(
+            &actor,
+            OperationKind::UserKeySecretReplace,
+            Some(key_id),
+            move |service| async move {
+                service
+                    .replace_key_secret_with_source(
+                        source,
+                        user_id,
+                        key_id,
+                        expected_revision,
+                        api_key,
+                    )
+                    .await
+            },
+        )
+        .await
+    }
+
+    async fn replace_key_secret_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        api_key: String,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        let service = self.clone();
+        self.run_key_command(async move {
+            service
+                .replace_key_secret_owned(
+                    source,
+                    user_id,
+                    key_id,
+                    expected_revision,
+                    SensitiveSecret::new(api_key),
+                )
+                .await
+        })
+        .await
+    }
+
+    async fn replace_key_secret_owned(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        secret: SensitiveSecret,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        if secret.expose().is_empty() {
+            return Err(UserAdminError::InvalidInput(
+                "API Key secret must not be empty".into(),
+            ));
+        }
+        let credential_id = crate::service::id_generator::generate_id();
+        let encrypted = if self.secret_encryption.downstream_mode() == DownstreamSecretMode::OneTime
+        {
+            None
+        } else {
+            Some(
+                self.secret_encryption
+                    .encrypt_current(SecretDomain::DownstreamApiKey(key_id), &secret)
+                    .map_err(|_| UserAdminError::SecretProtection)?,
+            )
+        };
+        let issuance = ApiKeyIssuance::new(
+            credential_id,
+            secret.expose(),
+            encrypted.as_ref().map(EncryptedSecret::to_stored_envelope),
+        );
+        let key = self
+            .key_commands()
+            .replace_credential_with_source(
+                source,
+                user_id,
+                key_id,
+                expected_revision,
+                &issuance,
+                chrono::Utc::now().timestamp_millis().max(0),
+            )
+            .await?;
+        Ok(UserKeyIssued {
+            key: self.key_view(key),
+            api_key: secret.to_unprotected_string(),
+        })
+    }
+
+    #[cfg(test)]
+    pub async fn reveal_key(
+        &self,
+        user_id: i64,
+        key_id: i64,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.reveal_key_owned(user_id, key_id).await
+    }
+
+    pub(crate) async fn reveal_key_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        if actor.permission() != cyder_domain::user::UserOperation::UserManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        let record = ResultRecord::new(
+            Arc::clone(&self.operation_records),
+            actor,
+            OperationKind::UserKeyReveal,
+            Some(key_id),
+        );
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            let result = service.reveal_key_owned(user_id, key_id).await;
+            let failure = result.as_ref().err().map(|error| match error {
+                UserAdminError::Repository(UserRepositoryError::NotFound(_)) => {
+                    ResultFailure::Failed(FailureReason::NotFound)
+                }
+                UserAdminError::SecretUnavailable => {
+                    ResultFailure::Failed(FailureReason::ExecutionFailed)
+                }
+                _ => ResultFailure::Unknown(UnknownReason::ResultUnavailable),
+            });
+            record.finish_reveal(failure).await;
+            result
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    async fn reveal_key_owned(
+        &self,
+        user_id: i64,
+        key_id: i64,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        let key = UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?;
+        let view = self.key_view(key);
+        if !view.can_reveal {
+            return Err(UserAdminError::SecretUnavailable);
+        }
+        let stored = ApiKeyRepository::get_stored_secret(&self.database, key_id).await?;
+        let encrypted = EncryptedSecret::from_stored_envelope(stored.envelope)
+            .map_err(|_| UserAdminError::SecretUnavailable)?;
+        let secret = self
+            .secret_encryption
+            .decrypt_current(SecretDomain::DownstreamApiKey(key_id), &encrypted)
+            .map_err(|_| UserAdminError::SecretUnavailable)?;
+        Ok(UserKeyIssued {
+            key: view,
+            api_key: secret.to_unprotected_string(),
+        })
+    }
+
+    async fn run_key_command<T, F>(&self, future: F) -> Result<T, UserAdminError>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T, UserAdminError>> + Send + 'static,
+    {
+        await_cancellation_safe(future)
+            .await
+            .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    async fn revoke_key_owned(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<(), UserAdminError> {
+        self.key_commands()
+            .revoke_with_source(
+                source,
+                user_id,
+                key_id,
+                expected_revision,
+                chrono::Utc::now().timestamp_millis().max(0),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+    use crate::config::SecretEncryptionConfig;
+
+    use cyder_database::TestDatabase;
+    use cyder_domain::credit::{CreditReplenishmentInterval, CreditReplenishmentMode};
+    use std::sync::Arc;
+
+    #[test]
+    fn user_payloads_reject_retired_key_wallet_and_username_mutations() {
+        assert!(serde_json::from_value::<CreateUserRequest>(serde_json::json!({
+            "username":"alice","nickname":"Alice","currency_code":"USD","opening_balance_micros":0,
+            "credit_account":{}
+        })).is_err());
+        assert!(
+            serde_json::from_value::<UpdateUserRequest>(serde_json::json!({
+                "expected_revision":0,"nickname":"Alice","is_enabled":true,
+                "rate_limit_rpm":null,"max_concurrent_requests":null,"username":"other"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CreateUserKeyRequest>(serde_json::json!({
+                "name":"key","is_enabled":true,
+                "rate_limit_rpm":10
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CreateUserKeyRequest>(serde_json::json!({
+                "name":"key","is_enabled":true,"default_action":"ALLOW"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<UpdateUserKeyRequest>(serde_json::json!({
+                "expected_revision":1,"name":"key","is_enabled":true,"acl_rules":[]
+            }))
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn user_foundation_manager_owner_creates_users_and_shared_keys() {
+        let database = TestDatabase::new_sqlite_default("native-user-admin.sqlite").await;
+        let runtime = database.runtime();
+        let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
+        let catalog_for_test = Arc::clone(&catalog);
+        let governance = Arc::new(UserGovernanceService::new_memory(Arc::clone(&runtime)));
+        let secrets = Arc::new(SecretEncryptionService::from_config(
+            &SecretEncryptionConfig::default(),
+        ));
+        let service =
+            UserAdminService::new_for_test(runtime, catalog, governance, secrets, chrono_tz::UTC);
+        let created = service
+            .create_user(CreateUserRequest {
+                username: "new_manager_user".into(),
+                nickname: "New Manager User".into(),
+                currency_code: AccountCurrency::Usd,
+                opening_balance_micros: 250,
+            })
+            .await
+            .unwrap();
+        assert_eq!(created.wallet.available_amount_picos, "250000000");
+        assert_eq!(
+            service.get_user(created.id).await.unwrap().username,
+            created.username
+        );
+        let page = service
+            .search_users(UserSearch {
+                name: Some("new_manager".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        let plan = service
+            .replace_plan(
+                created.id,
+                0,
+                CreditReplenishmentPlanPayload {
+                    mode: CreditReplenishmentMode::FixedGrant,
+                    interval: CreditReplenishmentInterval::Daily,
+                    grant_amount_micros: Some(10),
+                    cap_amount_micros: Some(1_000),
+                    target_amount_micros: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(plan.enabled);
+        assert_eq!(
+            service.get_plan(created.id).await.unwrap().unwrap().user_id,
+            created.id
+        );
+        let operation = AdjustUserWalletRequest {
+            operation_id: "018f4f52-b6a1-7b5d-b5a1-010203040699".into(),
+            operation: CreditAdjustmentOperation::Add,
+            amount_micros: 5,
+            reason: "User wallet adjustment".into(),
+        };
+        let first_adjustment = service
+            .adjust_wallet(created.id, operation.clone())
+            .await
+            .unwrap();
+        assert!(first_adjustment.created);
+        assert_eq!(first_adjustment.applied_delta_picos, "5000000");
+        assert!(
+            !service
+                .adjust_wallet(created.id, operation.clone())
+                .await
+                .unwrap()
+                .created
+        );
+        let other_user = service
+            .create_user(CreateUserRequest {
+                username: "other_wallet_owner".into(),
+                nickname: "Other".into(),
+                currency_code: AccountCurrency::Usd,
+                opening_balance_micros: 0,
+            })
+            .await
+            .unwrap()
+            .id;
+        assert!(service.adjust_wallet(other_user, operation).await.is_err());
+        let balance_after_enable = service
+            .get_user(created.id)
+            .await
+            .unwrap()
+            .wallet
+            .available_amount_picos;
+        let disabled = service
+            .update_user(
+                created.id,
+                UpdateUserRequest {
+                    expected_policy_revision: created.policy_revision,
+                    expected_revision: created.revision,
+                    nickname: "Changed Nickname".into(),
+                    is_enabled: false,
+                    rate_limit_rpm: Some(3),
+                    max_concurrent_requests: Some(2),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!disabled.is_enabled);
+        let enabled = service
+            .update_user(
+                created.id,
+                UpdateUserRequest {
+                    expected_policy_revision: disabled.policy_revision,
+                    expected_revision: disabled.revision,
+                    nickname: disabled.nickname.clone(),
+                    is_enabled: true,
+                    rate_limit_rpm: Some(3),
+                    max_concurrent_requests: Some(2),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(enabled.is_enabled);
+        assert_eq!(enabled.wallet.available_amount_picos, balance_after_enable);
+        let first = service
+            .issue_key(
+                created.id,
+                CreateUserKeyRequest {
+                    name: "first".into(),
+                    description: None,
+                    is_enabled: true,
+                    expires_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        let second = service
+            .issue_key(
+                created.id,
+                CreateUserKeyRequest {
+                    name: "second".into(),
+                    description: None,
+                    is_enabled: true,
+                    expires_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_ne!(first.api_key, second.api_key);
+        assert_eq!(first.key.user_id, created.id);
+        let keys = service.list_keys(created.id, 10, 0).await.unwrap();
+        assert_eq!(keys.total, 2);
+        assert!(keys.items.iter().any(|key| key.id == first.key.id));
+        assert!(service.get_key(created.id + 1, first.key.id).await.is_err());
+        let updated = service
+            .update_key(
+                created.id,
+                first.key.id,
+                UpdateUserKeyRequest {
+                    expected_revision: first.key.revision,
+                    name: "first_changed".into(),
+                    description: Some("managed under User".into()),
+                    is_enabled: true,
+                    expires_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.key.name, "first_changed");
+        assert!(
+            cyder_database::user_group::UserGroupRepository::membership(&database, created.id)
+                .await
+                .unwrap()
+                .group_ids
+                .is_empty(),
+            "Key metadata does not grant model access"
+        );
+        assert_eq!(updated.key.revision, first.key.revision + 1);
+        assert_eq!(
+            catalog_for_test.drain_api_key_snapshot_fence_order_for_test(),
+            [first.key.id]
+        );
+        let key_hash = ApiKeyRepository::get_by_id(&database, first.key.id)
+            .await
+            .unwrap()
+            .api_key_hash;
+        assert_eq!(
+            catalog_for_test
+                .api_key_snapshot_trust_state_for_test(&key_hash)
+                .await,
+            "trusted"
+        );
+        assert!(matches!(
+            service
+                .update_key(
+                    created.id,
+                    first.key.id,
+                    UpdateUserKeyRequest {
+                        expected_revision: first.key.revision,
+                        name: "stale_update".into(),
+                        description: None,
+                        is_enabled: true,
+                        expires_at: None,
+                    },
+                )
+                .await,
+            Err(UserAdminError::Repository(
+                UserRepositoryError::RevisionConflict
+            ))
+        ));
+        assert!(
+            catalog_for_test
+                .drain_api_key_snapshot_fence_order_for_test()
+                .is_empty(),
+            "stale revision is rejected before a publication fence starts"
+        );
+        assert_eq!(
+            catalog_for_test
+                .api_key_snapshot_trust_state_for_test(&key_hash)
+                .await,
+            "trusted"
+        );
+        let rotated = service
+            .rotate_key(created.id, first.key.id, updated.key.revision)
+            .await
+            .unwrap();
+        assert_ne!(rotated.api_key, first.api_key);
+        assert_eq!(rotated.key.revision, updated.key.revision + 1);
+        assert!(
+            service
+                .rotate_key(created.id + 1, first.key.id, rotated.key.revision)
+                .await
+                .is_err()
+        );
+        service
+            .revoke_key(created.id, first.key.id, rotated.key.revision)
+            .await
+            .unwrap();
+        assert_eq!(service.list_keys(created.id, 10, 0).await.unwrap().total, 1);
+        assert_eq!(
+            service.get_user(created.id).await.unwrap().wallet.user_id,
+            created.id
+        );
+        database.runtime().close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn user_foundation_recoverable_key_reveal_tracks_current_credential() {
+        let database = TestDatabase::new_sqlite_default("native-user-admin.sqlite").await;
+        let runtime = database.runtime();
+        let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
+        let governance = Arc::new(UserGovernanceService::new_memory(Arc::clone(&runtime)));
+        let config: SecretEncryptionConfig = serde_yaml::from_str(
+            "downstream_mode: recoverable\nencryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
+        ).unwrap();
+        let secrets = Arc::new(SecretEncryptionService::from_config(&config));
+        let service =
+            UserAdminService::new_for_test(runtime, catalog, governance, secrets, chrono_tz::UTC);
+        let user = service
+            .create_user(CreateUserRequest {
+                username: "recoverable_user".into(),
+                nickname: "Recoverable".into(),
+                currency_code: AccountCurrency::Usd,
+                opening_balance_micros: 0,
+            })
+            .await
+            .unwrap();
+        let first = service
+            .issue_key(
+                user.id,
+                CreateUserKeyRequest {
+                    name: "recoverable".into(),
+                    description: None,
+                    is_enabled: true,
+                    expires_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        database.execute_batch("CREATE TRIGGER user_secret_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;").await.unwrap();
+        assert!(first.key.can_reveal);
+        assert_eq!(
+            service
+                .reveal_key(user.id, first.key.id)
+                .await
+                .unwrap()
+                .api_key,
+            first.api_key
+        );
+        assert!(service.reveal_key(user.id + 1, first.key.id).await.is_err());
+        let rotated = service
+            .rotate_key(user.id, first.key.id, first.key.revision)
+            .await
+            .unwrap();
+        assert!(rotated.key.can_reveal);
+        assert_ne!(rotated.api_key, first.api_key);
+        assert_eq!(
+            service
+                .reveal_key(user.id, first.key.id)
+                .await
+                .unwrap()
+                .api_key,
+            rotated.api_key
+        );
+        let stored = cyder_database::test_support::fresh::rows(
+            &database,
+            &format!(
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM api_key_credential WHERE api_key_id={} AND revoked_at IS NOT NULL",
+                first.key.id,
+            ),
+        );
+        assert_eq!(stored, vec!["1"]);
+        database.runtime().close_and_drain().await;
+    }
+}
+
+#[cfg(test)]
+mod audit_tests;

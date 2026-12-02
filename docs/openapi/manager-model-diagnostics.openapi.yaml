@@ -1,0 +1,276 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager Model Diagnostics API
+  version: 1.0.0-pre.2
+  description: >-
+    Stateless preview/prepare and single-case execution for admin/manager model diagnostics.
+    Prepared credentials are process-local, short-lived, manager-bound, and never accept a free-form
+    URL, secret, request body, or client-authored execution target.
+    All endpoints require a Manager Access Bearer token through the shared Manager API guard;
+    a session Cookie alone cannot authorize a request. X-Cyder-Auth, Origin, and
+    Sec-Fetch-Site are not required. Browser UI/API access remains same-origin with no CORS
+    permission. The separate /api/auth browser boundary requires those browser headers.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin and manager to read settings and plan/execute diagnostics. Only admin may update settings. Ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
+paths:
+  /api/admin/model-diagnostics/settings:
+    get:
+      operationId: getModelDiagnosticSettings
+      x-cyder-roles: [admin, manager]
+      responses:
+        "200": { $ref: "#/components/responses/DiagnosticSettingsSuccess" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateModelDiagnosticSettings
+      x-cyder-roles: [admin]
+      description: >-
+        The system_setting diagnostic.consumer_key_id selector and actual revision
+        share their business transaction. The value is a positive Key ID or null;
+        step30 initializes null/revision0 and requires admin reselection.
+        Accepted repeated selections still increment revision. A selected change
+        attempts one independent best-effort result after business completion.
+        Logging cannot block the command or change its result. HTTP cancellation
+        does not cancel the existing command owner.
+        HTTP 503/code 1236 MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE
+        includes committed=true and resource {type: DIAGNOSTIC_SETTINGS, revision}.
+        Read current settings before another command; do not replay the saved write.
+      x-cyder-committed-readback-error:
+        code: 1236
+        symbol: MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE
+        committed: true
+        resource: { type: DIAGNOSTIC_SETTINGS, revision: non-negative saved revision }
+        consumer: read current settings; do not replay the saved write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, default_api_key_id]
+              properties:
+                expected_revision: { type: integer, format: int64, minimum: 0 }
+                default_api_key_id: { type: [integer, "null"], format: int64, minimum: 1 }
+      responses:
+        "200": { $ref: "#/components/responses/DiagnosticSettingsSuccess" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/admin/provider/{provider_id}/diagnostics/plan:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    post:
+      operationId: planModelDiagnostics
+      description: >-
+        Admin and manager use only the administrator-selected downstream Key and its User for authorization, admission, evidence, and wallet debit. Request parameters cannot override that identity. PREVIEW is read-only and does not advance provider credential rotation. PREPARE requires the
+        exact preview_fingerprint and returns one opaque execution credential per executable case.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/DiagnosticPlanSuccess" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/admin/provider/{provider_id}/diagnostics/execute:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    post:
+      operationId: executeModelDiagnosticCase
+      description: >-
+        Executes exactly one prepared case. The fourth simultaneous case is rejected immediately
+        with MODEL_DIAGNOSTIC_BUSY; no server-side queue, job, polling, or retry is created.
+        Plans, proofs, queues, assertions and results are ephemeral; no database,
+        Redis or browser-persistence diagnostic state is created or recovered.
+        Formal execution creates no management operation record or audit barrier.
+        Each actual call follows normal request/financial ownership with
+        request_source ADMIN_DIAGNOSTIC. Closing results, leaving or connection
+        failure stops queued and cancels in-flight work; collapsing preview does
+        not cancel. Accepted remote work or charges cannot be undone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [execution_credential]
+              properties:
+                execution_credential: { type: string, minLength: 1, maxLength: 8192 }
+      responses:
+        "200": { $ref: "#/components/responses/DiagnosticExecutionSuccess" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    managerAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ProviderId:
+      name: provider_id
+      in: path
+      required: true
+      schema: { type: integer, format: int64, minimum: 1 }
+  schemas:
+    PlanRequest:
+      type: object
+      additionalProperties: false
+      required: [intent, entry_kind]
+      properties:
+        intent: { type: string, enum: [PREVIEW, PREPARE] }
+        entry_kind: { type: string, enum: [MODEL_QUICK, ALL_MODELS, CREDENTIAL_QUICK, ALL_CREDENTIALS, MODEL_ADVANCED] }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        provider_credential_id: { type: integer, format: int64, minimum: 1 }
+        reference_model_id: { type: integer, format: int64, minimum: 1 }
+        host_model_id: { type: integer, format: int64, minimum: 1 }
+        api_ids:
+          type: array
+          uniqueItems: true
+          maxItems: 32
+          items: { type: string }
+        case_ids:
+          type: array
+          uniqueItems: true
+          maxItems: 14
+          items: { type: string }
+        preview_fingerprint: { type: string, pattern: "^[0-9a-f]{64}$" }
+    DiagnosticApiKeyReference:
+      type: object
+      additionalProperties: false
+      required: [id, revision, name, key_mask]
+      properties:
+        id: { type: integer, format: int64 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        name: { type: string }
+        key_mask: { type: string }
+    DiagnosticSettings:
+      type: object
+      additionalProperties: false
+      required: [default_api_key_id, default_api_key, availability, revision, updated_at]
+      properties:
+        default_api_key_id: { type: [integer, "null"], format: int64 }
+        default_api_key: { anyOf: [{ $ref: "#/components/schemas/DiagnosticApiKeyReference" }, { type: "null" }] }
+        availability: { type: string, enum: [UNCONFIGURED, AVAILABLE, DISABLED, EXPIRED, MISSING] }
+        revision: { type: integer, format: int64, minimum: 0 }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+    ChannelApiIdentity:
+      type: object
+      additionalProperties: false
+      required: [channel_type, api_id]
+      properties:
+        channel_type: { type: string }
+        api_id: { type: string }
+    DiagnosticPlanConsumer:
+      type: object
+      additionalProperties: false
+      required: [api_key_id, name, key_mask]
+      properties:
+        api_key_id: { type: integer, format: int64 }
+        name: { type: string }
+        key_mask: { type: string }
+    DiagnosticPlanItem:
+      type: object
+      additionalProperties: false
+      required: [case_id, model_id, model_version_id, model_name, provider_credential_id, api, executable, max_requests, involved_images]
+      properties:
+        case_id: { $ref: "#/components/schemas/DiagnosticCaseId" }
+        model_id: { type: integer, format: int64 }
+        model_version_id: { type: integer, format: int64 }
+        model_name: { type: string }
+        hosted_tool_model_id: { type: integer, format: int64 }
+        hosted_tool_model_version_id: { type: integer, format: int64 }
+        provider_credential_id: { type: [integer, "null"], format: int64 }
+        api: { $ref: "#/components/schemas/ChannelApiIdentity" }
+        executable: { type: boolean }
+        exclusion_reason: { type: string }
+        max_requests: { type: integer, minimum: 0, maximum: 2 }
+        involved_images: { type: integer, minimum: 0, maximum: 2 }
+        execution_credential: { type: string, maxLength: 8192 }
+    DiagnosticPlan:
+      type: object
+      additionalProperties: false
+      required: [intent, entry_kind, provider_id, provider_version_id, fingerprint, max_requests, involved_images, consumer, items]
+      properties:
+        intent: { type: string, enum: [PREVIEW, PREPARE] }
+        entry_kind: { type: string, enum: [MODEL_QUICK, ALL_MODELS, CREDENTIAL_QUICK, ALL_CREDENTIALS, MODEL_ADVANCED] }
+        provider_id: { type: integer, format: int64 }
+        provider_version_id: { type: integer, format: int64 }
+        fingerprint: { type: string, pattern: "^[0-9a-f]{64}$" }
+        max_requests: { type: integer, minimum: 0 }
+        involved_images: { type: integer, minimum: 0 }
+        consumer: { $ref: "#/components/schemas/DiagnosticPlanConsumer" }
+        items: { type: array, maxItems: 512, items: { $ref: "#/components/schemas/DiagnosticPlanItem" } }
+    DiagnosticCaseId:
+      type: string
+      enum: [CONVERSATION_TEXT_NON_STREAMING, CONVERSATION_TEXT_STREAMING, CONVERSATION_TOOL_NON_STREAMING, CONVERSATION_TOOL_STREAMING, CONVERSATION_MULTI_TURN, CONVERSATION_VISION, CONVERSATION_REASONING, EMBEDDING_BASIC, RERANK_BASIC, COUNT_TOKENS_BASIC, IMAGE_GENERATION, IMAGE_EDIT, CONVERSATION_IMAGE_OUTPUT, HOSTED_IMAGE_TOOL]
+    DiagnosticKnownCost:
+      type: object
+      additionalProperties: false
+      required: [currency, amount_picos]
+      properties:
+        currency: { type: string }
+        amount_picos: { type: string, pattern: "^[0-9]+$" }
+    DiagnosticCaseExecution:
+      type: object
+      additionalProperties: false
+      required: [status, assertion_status, request_ids, request_statuses, persistence_statuses, billing_confirmed, known_costs, unknown_cost_request_count, component_count, input_tokens, output_tokens, elapsed_ms]
+      properties:
+        status: { type: string, enum: [PENDING, RUNNING, SUCCEEDED, FAILED, INTERRUPTED, NOT_EXECUTED, NOT_APPLICABLE] }
+        assertion_status: { type: string, enum: [NOT_EVALUATED, PASSED, FAILED] }
+        request_ids: { type: array, items: { type: string, format: uuid } }
+        request_statuses: { type: array, items: { type: string, enum: [SUCCESS, ERROR, CANCELLED] } }
+        persistence_statuses: { type: array, items: { type: string, enum: [INSERTED, ALREADY_PERSISTED, FAILED, UNAVAILABLE] } }
+        billing_confirmed: { type: boolean, description: True only when every request completion receipt confirms inserted or already-persisted evidence. }
+        known_costs: { type: array, items: { $ref: "#/components/schemas/DiagnosticKnownCost" } }
+        unknown_cost_request_count: { type: integer, minimum: 0 }
+        component_count: { type: integer, minimum: 0 }
+        input_tokens: { type: [integer, "null"], minimum: 0 }
+        output_tokens: { type: [integer, "null"], minimum: 0 }
+        elapsed_ms: { type: integer, minimum: 0 }
+        error: { type: [string, "null"] }
+        failure_code: { type: [string, "null"] }
+    DiagnosticExecutionResponse:
+      type: object
+      additionalProperties: false
+      required: [case_id, result]
+      properties:
+        case_id: { $ref: "#/components/schemas/DiagnosticCaseId" }
+        result: { $ref: "#/components/schemas/DiagnosticCaseExecution" }
+  responses:
+    DiagnosticSettingsSuccess:
+      description: Current diagnostic consumer setting.
+      content: { application/json: { schema: { type: object, required: [code, data], properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/DiagnosticSettings" } } } } }
+    DiagnosticPlanSuccess:
+      description: Stateless diagnostic preview or prepared single-case credentials.
+      content: { application/json: { schema: { type: object, required: [code, data], properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/DiagnosticPlan" } } } } }
+    DiagnosticExecutionSuccess:
+      description: One completed, failed, interrupted, or asserted diagnostic case.
+      content: { application/json: { schema: { type: object, required: [code, data], properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/DiagnosticExecutionResponse" } } } } }
+    Error:
+      description: Typed Manager error response.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg]
+            properties:
+              code: { type: integer }
+              symbol: { type: string }
+              msg: { type: string }
+              committed: { type: boolean, const: true }
+              resource:
+                type: object
+                additionalProperties: false
+                required: [type, revision]
+                properties:
+                  type: { type: string, const: DIAGNOSTIC_SETTINGS }
+                  revision: { type: integer, format: int64, minimum: 0 }

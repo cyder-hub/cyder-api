@@ -24,35 +24,50 @@ test("legacy custom fields and global Request Patch products are absent", async 
   assert.equal(routerSource.includes("custom_fields"), false);
   assert.equal(navSource.includes("/custom_fields"), false);
   assert.match(providerEditSource, /ProviderRequestPatchPanel/);
-  assert.match(providerEditSource, /@request-patch/);
+  assert.doesNotMatch(providerEditSource, /ProviderSourceList|source_id|sources/);
+  assert.match(modelEditSource, /ModelRequestPatchPanel/);
   assert.equal(providerEditSource.includes("ReasoningConfigPanel"), false);
   assert.equal(modelEditSource.includes("ReasoningConfigPanel"), false);
   assert.equal(providerEditSource.includes("RuntimeFeatureConfigPanel"), false);
   assert.equal(modelEditSource.includes("RuntimeFeatureConfigPanel"), false);
 });
 
-test("Source and Model Request Patch services expose only aggregate Variant routes", async () => {
-  const [serviceSource, typesSource, managerSource, modelPanelSource, overviewSource] = await Promise.all([
+test("Provider and Model Request Patch services expose contract-scoped governed mutations", async () => {
+  const [serviceSource, typesSource, managerSource, modelPanelSource] = await Promise.all([
     readSource("src/services/requestPatch.ts"),
     readSource("src/services/types/requestPatch.ts"),
     readSource("src/components/request-patch/RequestPatchVariantManager.vue"),
     readSource("src/pages/model-edit/components/ModelRequestPatchPanel.vue"),
-    readSource("src/pages/model-edit/components/PatchVariantOverview.vue"),
   ]);
 
-  assert.match(serviceSource, /listSourceRequestPatchVariants/);
-  assert.match(serviceSource, /listModelSourceRequestPatchVariants/);
-  assert.match(serviceSource, /previewModelSourceRequestPatchVariant/);
+  assert.match(serviceSource, /listProviderRequestPatchVariants/);
+  assert.match(serviceSource, /listModelRequestPatchVariants/);
+  for (const scope of ["Provider", "Model"]) for (const action of ["create", "replace", "delete"]) assert.ok(serviceSource.includes(`${action}${scope}RequestPatchVariant`));
+  assert.doesNotMatch(serviceSource, /\/preview|\/apply|MutationPreview|MutationApply/);
+  assert.match(serviceSource, /providerBase\(providerId\)\}\/explain/);
+  assert.doesNotMatch(serviceSource, /sources|request_patch/);
   assert.equal(serviceSource.includes("reasoning_config"), false);
-  assert.equal(serviceSource.includes("/provider/\${providerId}/request_patch"), false);
-  assert.match(typesSource, /source_id: number;/);
+  assert.match(typesSource, /provider_id: number;/);
+  assert.match(typesSource, /request_contract: ApiRequestContractId;/);
+  assert.match(typesSource, /current_version_id: number;/);
+  assert.match(typesSource, /current_suffix: string \| null;/);
+  assert.match(typesSource, /revision: number;/);
+  assert.match(typesSource, /version_id: number;/);
+  assert.match(typesSource, /ordinal: number;/);
+  assert.doesNotMatch(typesSource, /expected_revision|source_id|SourceBase|SourceSuffix/);
+  assert.doesNotMatch(typesSource, /source_rule_id: number|effective_rule_id: number/);
   assert.match(typesSource, /export interface RequestPatchVariantInput/);
+  assert.doesNotMatch(typesSource, /contract_version|state_fingerprint|MutationPreview|MutationApply/);
   assert.equal(typesSource.includes("RequestPatchScopeKind"), false);
   assert.match(managerSource, /RequestPatchVariantEditor/);
-  assert.match(modelPanelSource, /addModelSuffix/);
-  assert.match(modelPanelSource, /:require-suffix="editingRequiresSuffix"/);
-  assert.match(modelPanelSource, /:on-delete="requestDelete"/);
-  assert.match(overviewSource, /onDelete\(state\.source\.id, modelVariant\)/);
+  assert.match(managerSource, /supportedContracts/);
+  assert.match(managerSource, /applicability_violations/);
+  assert.match(managerSource, /reenableVariant/);
+  assert.match(managerSource, /deleteConfiguration/);
+  assert.match(managerSource, /md:|sm:|lg:/);
+  assert.doesNotMatch(managerSource, /sourceId|source_id|UpstreamSource/);
+  assert.match(modelPanelSource, /RequestPatchVariantManager/);
+  assert.match(modelPanelSource, /:model-id="modelId"/);
 });
 
 test("reasoning and runtime repair configuration modules are removed", async () => {

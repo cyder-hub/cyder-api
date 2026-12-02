@@ -1,0 +1,15 @@
+{
+  "_fixture": "synthetic /images response whose format could not be determined; media_type is omitted on purpose and must not be guessed as image/png",
+  "_source": "https://openrouter.ai/docs/api/api-reference/images/generate-an-image (media_type 'May be omitted if the format could not be determined')",
+  "created": 1748372420,
+  "data": [
+    { "b64_json": "AAECAwQFBgcICQ==" },
+    { "b64_json": "AAECAwQFBgcICQ==", "media_type": "image/webp" }
+  ],
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 100,
+    "total_tokens": 100,
+    "cost": 0.001
+  }
+}

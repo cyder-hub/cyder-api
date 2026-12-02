@@ -1,10 +1,8 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { confirm, toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import * as providerRuntimeService from "@/services/providerRuntime";
-import * as providerService from "@/services/providers";
 import { useProviderStore } from "@/store/providerStore";
 import type { ProviderRuntimeLevel, ProviderSummaryItem } from "@/services/types";
 import type { ProviderRuntimeLevelMap, ProviderSummaryCard } from "../types";
@@ -19,7 +17,6 @@ export function useProviderList() {
   const providerRuntimeLevelMap = ref<ProviderRuntimeLevelMap>({});
 
   const providers = computed(() => store.providers);
-
   const summaryCards = computed<ProviderSummaryCard[]>(() => {
     const total = store.providers.length;
     const enabled = store.providers.filter((item) => item.is_enabled).length;
@@ -62,7 +59,6 @@ export function useProviderList() {
     try {
       const { items: runtimeItems } = await providerRuntimeService.getProviderRuntimeSnapshot({
         window: "1h",
-        only_enabled: false,
       });
       providerRuntimeLevelMap.value = aggregateProviderRuntimeLevels(runtimeItems);
     } catch (err) {
@@ -75,25 +71,14 @@ export function useProviderList() {
     isLoading.value = true;
     error.value = null;
     try {
-      await store.fetchProviders();
-      await loadRuntimeLevels();
+      await Promise.all([
+        store.fetchProviders(),
+        loadRuntimeLevels(),
+      ]);
     } catch (err: unknown) {
       error.value = normalizeError(err, t("common.unknownError")).message;
     } finally {
       isLoading.value = false;
-    }
-  };
-
-  const deleteProvider = async (provider: ProviderSummaryItem) => {
-    await confirm(t("providerPage.confirmDelete", { name: provider.name }));
-    try {
-      await providerService.deleteProvider(provider.id);
-      toastController.success(t("providerPage.deleteSuccess"));
-      await loadData();
-    } catch (err: unknown) {
-      console.error("Failed to delete provider:", err);
-      const errorMessage = normalizeError(err, t("common.unknownError")).message;
-      toastController.error(t("providerPage.deleteFailed", { error: errorMessage }));
     }
   };
 
@@ -112,6 +97,5 @@ export function useProviderList() {
     providerStateLabel,
     providerStateClass,
     loadData,
-    deleteProvider,
   };
 }

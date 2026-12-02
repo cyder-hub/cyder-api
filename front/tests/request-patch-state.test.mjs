@@ -32,7 +32,7 @@ test("request patch rule editor parses and normalizes JSON values", () => {
   assert.equal(
     buildRequestPatchRuleInput({
       placement: "HEADER",
-      target: "authorization",
+      target: "x-custom",
       operation: "REMOVE",
       value_json_text: "ignored",
       description: "",
@@ -41,9 +41,10 @@ test("request patch rule editor parses and normalizes JSON values", () => {
   );
 });
 
-test("whole Variant payload includes source identity, metadata, and all Rules", () => {
+test("whole Variant payload includes Provider/request-contract scope and all Rules", () => {
   const result = buildRequestPatchVariantPayload({
-    source_id: 101,
+    provider_id: 101,
+    request_contract: "RESPONSES",
     model_id: 42,
     suffix: "reasoning",
     enabled: true,
@@ -68,7 +69,8 @@ test("whole Variant payload includes source identity, metadata, and all Rules", 
 
   assert.equal(result.error, null);
   assert.deepEqual(result.payload, {
-    source_id: 101,
+    provider_id: 101,
+    request_contract: "RESPONSES",
     model_id: 42,
     suffix: "reasoning",
     enabled: true,
@@ -95,7 +97,8 @@ test("whole Variant payload includes source identity, metadata, and all Rules", 
 test("request patch editor rejects missing and invalid SET values", () => {
   assert.equal(
     buildRequestPatchVariantPayload({
-      source_id: 101,
+      provider_id: 101,
+      request_contract: "RESPONSES",
       model_id: null,
       suffix: null,
       enabled: true,

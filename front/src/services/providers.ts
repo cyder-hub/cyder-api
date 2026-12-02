@@ -1,151 +1,146 @@
 import { request } from "./http";
+import { approvalRequestConfig } from "./managerReauth";
 import type {
-  ProviderApiKeyReveal,
-  ProviderApiKeySummary,
+  ProviderCredentialReveal,
+  ProviderCredentialSummary,
   ProviderBase,
+  ChannelDefinition,
+  ChannelConfig,
+  ChannelSwitchPreview,
   ProviderBootstrapPayload,
   ProviderBootstrapResponse,
+  ProviderBalanceBatchResult,
   ProviderCheckPayload,
   ProviderCheckResponse,
   ProviderCreatePayload,
-  ProviderKeyPayload,
-  ProviderKeyReplacePayload,
-  ProviderKeyUpdatePayload,
+  ProviderCredentialCreatePayload,
+  ProviderCredentialUpdatePayload,
   ProviderListItem,
-  SourceImpactAction,
-  SourceImpactReport,
   ProviderSummaryItem,
   ProviderUpdatePayload,
-  UpstreamSource,
-  UpstreamSourcePayload,
-  UpstreamSourceUpdatePayload,
+  ModelDiscoveryResponse,
+  ImportModelsResponse,
 } from "./types";
 
 export function getProviderDetailList(): Promise<ProviderListItem[]> {
-  return request("/ai/manager/api/provider/detail/list");
+  return request("/api/admin/provider/detail/list");
 }
 
-export function getProviderSummaryList(): Promise<ProviderSummaryItem[]> {
-  return request.get("/ai/manager/api/provider/summary/list");
+export function getProviderSummaryList(signal?: AbortSignal): Promise<ProviderSummaryItem[]> {
+  return request.get("/api/admin/provider/summary/list", { signal });
+}
+
+export function getChannelDefinitions(signal?: AbortSignal): Promise<ChannelDefinition[]> {
+  return request.get("/api/admin/provider/channel-definitions", { signal });
+}
+
+
+
+export function queryProviderBalances(
+  providerId: number | null = null,
+  signal?: AbortSignal,
+): Promise<ProviderBalanceBatchResult> {
+  return request.post(
+    "/api/admin/provider/balances/query",
+    providerId === null ? {} : { provider_id: providerId },
+    signal ? { signal } : undefined,
+  );
 }
 
 export function bootstrapProvider(
   payload: ProviderBootstrapPayload,
 ): Promise<ProviderBootstrapResponse> {
-  return request.post("/ai/manager/api/provider/bootstrap", payload);
+  return request.post("/api/admin/provider/bootstrap", payload);
 }
 
 export function createProvider(payload: ProviderCreatePayload): Promise<ProviderBase> {
-  return request.post("/ai/manager/api/provider", payload);
+  return request.post("/api/admin/provider", payload);
 }
 
 export function updateProvider(
   id: number | string,
   payload: ProviderUpdatePayload,
 ): Promise<ProviderBase> {
-  return request.put(`/ai/manager/api/provider/${id}`, payload);
+  return request.put(`/api/admin/provider/${id}`, payload);
 }
 
 export function deleteProvider(id: number | string): Promise<void> {
-  return request.delete(`/ai/manager/api/provider/${id}`);
+  return request.delete(`/api/admin/provider/${id}`);
 }
 
 export function getProviderDetail(
   id: number | string,
+  signal?: AbortSignal,
 ): Promise<ProviderListItem> {
-  return request.get(`/ai/manager/api/provider/${id}/detail`);
+  return request.get(`/api/admin/provider/${id}/detail`, signal ? { signal } : undefined);
 }
 
-export function createProviderSource(
-  providerId: number | string,
-  payload: UpstreamSourcePayload,
-): Promise<UpstreamSource> {
-  return request.post(`/ai/manager/api/provider/${providerId}/sources`, payload);
+export function readProviderModelDirectory(id: number | string, credentialId: number | null, signal?: AbortSignal): Promise<ModelDiscoveryResponse> {
+  return request.post(`/api/admin/provider/${id}/model-discovery`, { credential_id: credentialId }, signal ? { signal } : undefined);
 }
 
-export function updateProviderSource(
+export function importProviderModels(id: number | string, revision: number, upstreamIds: string[], signal?: AbortSignal): Promise<ImportModelsResponse> {
+  return request.post(`/api/admin/provider/${id}/models/import`, { expected_provider_revision: revision, upstream_ids: upstreamIds }, signal ? { signal } : undefined);
+}
+
+export function previewProviderChannelSwitch(
   providerId: number | string,
-  sourceId: number | string,
-  payload: UpstreamSourceUpdatePayload,
-): Promise<UpstreamSource> {
-  return request.put(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}`,
-    payload,
+  targetChannelConfig: ChannelConfig,
+): Promise<ChannelSwitchPreview> {
+  return request.post(
+    `/api/admin/provider/${providerId}/channel-switch/preview`,
+    { target_channel_config: targetChannelConfig },
   );
 }
 
-export function deleteProviderSource(
-  providerId: number | string,
-  sourceId: number | string,
+export function createProviderCredential(
+  id: number | string,
+  payload: ProviderCredentialCreatePayload,
+): Promise<ProviderCredentialSummary> {
+  return request.post(`/api/admin/provider/${id}/credentials`, payload);
+}
+
+export function getProviderCredentials(id: number | string, signal?: AbortSignal): Promise<ProviderCredentialSummary[]> {
+  return request.get(`/api/admin/provider/${id}/credentials`, { signal });
+}
+
+export function updateProviderCredential(
+  id: number | string,
+  credentialId: number | string,
+  payload: ProviderCredentialUpdatePayload,
+): Promise<ProviderCredentialSummary> {
+  return request.put(`/api/admin/provider/${id}/credentials/${credentialId}`, payload);
+}
+
+export function revealProviderCredential(
+  id: number | string,
+  credentialId: number | string,
+  approvalTicket: string,
+): Promise<ProviderCredentialReveal> {
+  return request.post(
+    `/api/admin/provider/${id}/credentials/${credentialId}/reveal`,
+    undefined,
+    approvalRequestConfig(approvalTicket),
+  );
+}
+
+export function deleteProviderCredential(
+  id: number | string,
+  credentialId: number | string,
+  expectedRevision: number,
 ): Promise<void> {
   return request.delete(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}`,
-  );
-}
-
-export function previewProviderSourceImpact(
-  providerId: number | string,
-  sourceId: number | string,
-  action: SourceImpactAction,
-): Promise<SourceImpactReport> {
-  return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/model-impact`,
-    { action },
-  );
-}
-
-export function createProviderKey(
-  id: number | string,
-  payload: ProviderKeyPayload,
-): Promise<ProviderApiKeySummary> {
-  return request.post(`/ai/manager/api/provider/${id}/provider_keys`, payload);
-}
-
-export function getProviderKeys(id: number | string): Promise<ProviderApiKeySummary[]> {
-  return request.get(`/ai/manager/api/provider/${id}/provider_keys`);
-}
-
-export function updateProviderKey(
-  id: number | string,
-  keyId: number | string,
-  payload: ProviderKeyUpdatePayload,
-): Promise<ProviderApiKeySummary> {
-  return request.put(`/ai/manager/api/provider/${id}/provider_keys/${keyId}`, payload);
-}
-
-export function replaceProviderKey(
-  id: number | string,
-  keyId: number | string,
-  payload: ProviderKeyReplacePayload,
-): Promise<ProviderApiKeySummary> {
-  return request.post(`/ai/manager/api/provider/${id}/provider_keys/${keyId}/replace`, payload);
-}
-
-export function revealProviderKey(
-  id: number | string,
-  keyId: number | string,
-): Promise<ProviderApiKeyReveal> {
-  return request.post(
-    `/ai/manager/api/provider/${id}/provider_keys/${keyId}/reveal`,
-  );
-}
-
-export function deleteProviderKey(
-  id: number | string,
-  keyId: number | string,
-): Promise<void> {
-  return request.delete(
-    `/ai/manager/api/provider/${id}/provider_keys/${keyId}`,
+    `/api/admin/provider/${id}/credentials/${credentialId}`,
+    { data: { expected_revision: expectedRevision } },
   );
 }
 
 export function checkProviderConnection(
   providerId: number | string,
-  sourceId: number | string,
-  payload?: ProviderCheckPayload,
+  payload: ProviderCheckPayload,
 ): Promise<ProviderCheckResponse> {
   return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/check`,
-    payload || {},
+    `/api/admin/provider/${providerId}/check`,
+    payload,
   );
 }

@@ -15,7 +15,7 @@ const props = withDefaults(
   }>(),
   {
     help: "",
-    helpLabel: "Page help",
+    helpLabel: "",
     class: "",
     titleClass: "",
     actionsClass: "",
@@ -24,47 +24,19 @@ const props = withDefaults(
 </script>
 
 <template>
-  <header
-    :class="
-      cn(
-        'flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between',
-        props.class,
-      )
-    "
+  <div
+    v-if="$slots.actions || $slots.help || props.help"
+    :class="cn('flex min-w-0 flex-wrap items-center justify-end gap-2', props.class, props.actionsClass)"
+    data-page-toolbar
   >
-    <div class="min-w-0">
-      <div class="flex min-w-0 items-center gap-1.5">
-        <h1
-          :class="
-            cn(
-              'min-w-0 text-lg font-semibold text-gray-900 tracking-tight sm:text-xl',
-              props.titleClass,
-            )
-          "
-        >
-          {{ props.title }}
-        </h1>
-        <HelpHint v-if="$slots.help" :label="props.helpLabel">
-          <slot name="help" />
-        </HelpHint>
-        <HelpHint
-          v-else-if="props.help"
-          :label="props.helpLabel"
-          :content="props.help"
-        />
-      </div>
-      <slot name="meta" />
-    </div>
-    <div
-      v-if="$slots.actions"
-      :class="
-        cn(
-          'flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center',
-          props.actionsClass,
-        )
-      "
-    >
-      <slot name="actions" />
-    </div>
-  </header>
+    <HelpHint v-if="$slots.help" :label="props.helpLabel || props.title">
+      <slot name="help" />
+    </HelpHint>
+    <HelpHint
+      v-else-if="props.help"
+      :label="props.helpLabel || props.title"
+      :content="props.help"
+    />
+    <slot name="actions" />
+  </div>
 </template>

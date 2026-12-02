@@ -4,7 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const MANAGER_UI_PREFIX = "/ai/manager/ui/";
+const APP_PREFIX = "/app/";
 
 export class WebSecurityBuildError extends Error {
   constructor(message) {
@@ -26,12 +26,39 @@ function attributes(source) {
   return result;
 }
 
-function requireManagerAssetUrl(value, description, source) {
-  if (!value.startsWith(MANAGER_UI_PREFIX)) {
+function requireAppAssetUrl(value, description, source) {
+  if (!value.startsWith(APP_PREFIX)) {
     throw new WebSecurityBuildError(
-      `${source}: ${description} must start with ${MANAGER_UI_PREFIX}`,
+      `${source}: ${description} must start with ${APP_PREFIX}`,
     );
   }
+}
+
+const MODULE_WORKER_PATTERN =
+  /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*(["'`])([^"'`]+)\1\s*,\s*(?:(["'`])\3\s*\+\s*)?import\.meta\.url\s*\)\s*,\s*\{[^}]*\btype\s*:\s*(["'`])module\4[^}]*\}\s*\)/g;
+
+export function moduleWorkerAssetUrls(
+  javascript,
+  source = "dist/assets/unknown.js",
+) {
+  const workerStarts = [...javascript.matchAll(/new\s+Worker\s*\(/g)].length;
+  const urls = [...javascript.matchAll(MODULE_WORKER_PATTERN)].map(
+    (match) => match[2],
+  );
+  if (urls.length !== workerStarts) {
+    throw new WebSecurityBuildError(
+      `${source}: every Worker must be a static module Worker asset`,
+    );
+  }
+  for (const url of urls) {
+    requireAppAssetUrl(url, "module Worker URL", source);
+    if (!/^\/app\/assets\/[A-Za-z0-9_./-]+\.js$/.test(url)) {
+      throw new WebSecurityBuildError(
+        `${source}: module Worker URL must be a fingerprinted application JavaScript asset`,
+      );
+    }
+  }
+  return urls;
 }
 
 export function validateBuiltHtml(html, source = "dist/index.html") {
@@ -58,7 +85,7 @@ export function validateBuiltHtml(html, source = "dist/index.html") {
     if (match[2].trim() !== "") {
       throw new WebSecurityBuildError(`${source}: inline script body is forbidden`);
     }
-    requireManagerAssetUrl(src, "script src", source);
+    requireAppAssetUrl(src, "script src", source);
   }
 
   for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
@@ -76,7 +103,7 @@ export function validateBuiltHtml(html, source = "dist/index.html") {
         `${source}: ${rel.join(" ")} link is missing href`,
       );
     }
-    requireManagerAssetUrl(href, `${rel.join(" ")} href`, source);
+    requireAppAssetUrl(href, `${rel.join(" ")} href`, source);
   }
 }
 
@@ -84,12 +111,16 @@ export function validateBuiltJavaScript(
   javascript,
   source = "dist/assets/unknown.js",
 ) {
+  if (javascript.includes("vite-plugin-css-injected-by-js")) {
+    throw new WebSecurityBuildError(`${source}: runtime-injected dependency stylesheets are forbidden`);
+  }
   if (/\beval\s*\(/.test(javascript)) {
     throw new WebSecurityBuildError(`${source}: eval() is forbidden`);
   }
   if (/\bnew\s+Function\b/.test(javascript)) {
     throw new WebSecurityBuildError(`${source}: new Function is forbidden`);
   }
+  return moduleWorkerAssetUrls(javascript, source);
 }
 
 async function collectJavaScript(directory) {
@@ -123,11 +154,30 @@ export async function checkWebSecurityBuild(
   } catch {
     throw new WebSecurityBuildError("dist directory is missing or unreadable");
   }
+  const builtAssetUrls = new Set(
+    javascriptFiles.map(
+      (path) =>
+        `${APP_PREFIX}${relative(distDirectory, path).split("\\").join("/")}`,
+    ),
+  );
+  const workerAssetUrls = [];
   for (const path of javascriptFiles) {
-    validateBuiltJavaScript(
+    workerAssetUrls.push(...validateBuiltJavaScript(
       await readFile(path, "utf8"),
       `dist/${relative(distDirectory, path).split("\\").join("/")}`,
+    ));
+  }
+  if (workerAssetUrls.length === 0) {
+    throw new WebSecurityBuildError(
+      "dist does not contain a same-origin module Worker reference",
     );
+  }
+  for (const workerAssetUrl of workerAssetUrls) {
+    if (!builtAssetUrls.has(workerAssetUrl)) {
+      throw new WebSecurityBuildError(
+        `module Worker asset is missing: ${workerAssetUrl}`,
+      );
+    }
   }
 }
 

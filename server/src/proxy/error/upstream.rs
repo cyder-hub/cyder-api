@@ -118,6 +118,20 @@ impl UpstreamErrorPayload {
         self.status
     }
 
+    /// Manager diagnostics may display the captured provider message. Normal
+    /// operator logs deliberately continue to use body-free summaries.
+    pub(crate) fn diagnostic_message(&self) -> Option<&str> {
+        match &self.body {
+            UpstreamErrorBody::Json { body } => body
+                .pointer("/error/message")
+                .or_else(|| body.get("message"))
+                .or_else(|| body.get("error"))
+                .and_then(Value::as_str),
+            UpstreamErrorBody::Text { body_text } => Some(body_text),
+            UpstreamErrorBody::Base64 { .. } => None,
+        }
+    }
+
     pub(crate) const fn truncated(&self) -> bool {
         self.truncated
     }

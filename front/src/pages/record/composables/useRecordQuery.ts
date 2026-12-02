@@ -1,352 +1,383 @@
-import { reactive, ref } from "vue";
-import type { LocationQuery, Router, RouteLocationNormalizedLoaded } from "vue-router";
-import type { RecordListParams } from "../../../services/types";
-import type { RecordFilters } from "../types";
-import {
-  RECORD_DETAIL_TABS,
-  type RecordDetailTab,
-} from "./useRecordDetail.ts";
+import { adminTimeForRange } from "../../../utils/operationsStatisticsPresentation.ts";
+import { REQUEST_ERROR_CODES, REQUEST_TRANSFORM_STATUSES } from "../../../services/types/records.ts";
+import type { LocationQuery, LocationQueryRaw, RouteLocationRaw } from "vue-router";
+import type {
+  ChannelApiId,
+  ChannelType,
+  DownstreamProtocol,
+  RequestOperation,
+  RequestRecordListParams,
+  RequestRecordStatus,
+  ResponseVisibility,
+} from "../../../services/types/index.ts";
+import type { PayloadAnalysisMode } from "../payload-analysis/contracts";
+import { OPERATIONS_VIEWS, OPERATIONS_GROUPINGS, OPERATIONS_GROUP_KINDS, OPERATIONS_TRAFFIC_SOURCES, OPERATIONS_RESPONSE_MODES, OPERATIONS_FAILURE_CATEGORIES } from "../../../services/types/operationsStatistics.ts";
+import type {
+  RecordFilters,
+  RequestedModelNamespaceFilter,
+  RequestedModelVariantFilter,
+} from "../types";
 
-export const DEFAULT_RECORD_PAGE = 1;
-export const FALLBACK_RECORD_PAGE_SIZE = 10;
-
+export const DEFAULT_RECORD_LIMIT = 50;
 export const DEFAULT_RECORD_FILTERS: RecordFilters = {
-  api_key_id: 0,
-  provider_id: 0,
-  source_id: 0,
-  model_id: 0,
+  money_metric: "VALUATION", has_pricing_adjustment: "ALL",
+  view: "ALL", grouping: "ALL", group_kind: "ALL", group_id: "", primary_model_id: "",
+  response_mode: "ALL", source: "ALL", failure_category: "ALL",
+  request_source: "ALL",
+  request_transform_status: "ALL",
+  response_transform_status: "ALL",
+  request_id: "",
+  client_request_id: "",
+  user_id: "",
+  api_key_id: "",
+  provider_id: "",
+  model_id: "",
+  channel_type: "ALL",
+  api_id: "ALL",
+  provider_credential_id: "",
+  logical_model_id: "",
+  requested_model_namespace: "ALL",
+  requested_model_variant: "ALL",
+  operation: "ALL",
   status: "ALL",
   downstream_protocol: "ALL",
-  final_error_code: "",
-  latency_ms_min: "",
-  latency_ms_max: "",
-  total_tokens_min: "",
-  total_tokens_max: "",
-  estimated_cost_nanos_min: "",
-  estimated_cost_nanos_max: "",
-  start_time: "",
-  end_time: "",
-  search: "",
+  visibility: "ALL",
+  error_code: "ALL",
+  received_at_from: "",
+  received_at_to: "",
+  total_duration_ms_min: "",
+  total_duration_ms_max: "",
 };
-
-export const VALID_RECORD_STATUSES = new Set([
-  "ALL",
-  "SUCCESS",
-  "PENDING",
-  "ERROR",
-  "CANCELLED",
-]);
-
-export const VALID_DOWNSTREAM_PROTOCOLS = new Set([
-  "ALL",
-  "OPENAI",
-  "RESPONSES",
-  "ANTHROPIC",
-  "GEMINI",
-]);
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
+  "api_key_id", "money_metric", "request_transform_status", "response_transform_status",
+  "has_pricing_adjustment",
+  "view", "grouping", "group_kind", "group_id", "primary_model_id", "response_mode", "source", "failure_category",
+  "request_id",
+  "client_request_id",
+  "requested_model_namespace",
+  "requested_model_variant",
+  "channel_type",
+  "api_id",
+  "provider_credential_id",
+  "operation",
   "downstream_protocol",
-  "final_error_code",
-  "latency_ms_min",
-  "latency_ms_max",
-  "total_tokens_min",
-  "total_tokens_max",
-  "estimated_cost_nanos_min",
-  "estimated_cost_nanos_max",
-  "start_time",
-  "end_time",
+  "visibility",
+  "error_code",
+  "total_duration_ms_min",
+  "total_duration_ms_max",
 ];
 
-const validDetailTabs = new Set(RECORD_DETAIL_TABS.map((tab) => tab.value));
+export const RECORD_TABS = ["overview", "diagnostics", "payload"] as const;
+export type RecordTab = (typeof RECORD_TABS)[number];
+export const PAYLOAD_ROUTE_STAGES = [
+  "downstream_request",
+  "upstream_request",
+  "upstream_response",
+  "downstream_response",
+] as const;
+export type PayloadRouteStage = (typeof PAYLOAD_ROUTE_STAGES)[number];
+export const DEFAULT_PAYLOAD_ROUTE_STAGE: PayloadRouteStage = "downstream_request";
+export const PAYLOAD_ROUTE_MODES = ["inspect", "compare", "search", "events"] as const satisfies readonly PayloadAnalysisMode[];
+export const DEFAULT_PAYLOAD_ROUTE_MODE: PayloadAnalysisMode = "inspect";
 
-export type RecordQueryEntityValidators = {
-  hasProviderId?: (id: number) => boolean;
-  hasSourceId?: (id: number) => boolean;
-  hasApiKeyId?: (id: number) => boolean;
-  hasModelId?: (id: number) => boolean;
+const OPERATIONS = new Set<RequestOperation>([
+  "CONVERSATION", "IMAGE_GENERATION", "IMAGE_EDIT", "EMBEDDING", "RERANK", "COUNT_TOKENS",
+]);
+const STATUSES = new Set<RequestRecordStatus>(["SUCCESS", "ERROR", "CANCELLED"]);
+const REQUEST_SOURCES = new Set<"STANDARD" | "ADMIN_DIAGNOSTIC">(["STANDARD", "ADMIN_DIAGNOSTIC"]);
+const PROTOCOLS = new Set<DownstreamProtocol>(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]);
+const CHANNEL_TYPES = new Set<ChannelType>([
+  "OPENAI", "ANTHROPIC", "GEMINI", "DEEPSEEK", "CLINEPASS", "CLIPROXYAPI", "SILICONFLOW", "VERTEX_AI",
+  "OPENROUTER", "OPENCODE_ZEN", "XAI", "NEW_API", "OPENCODE_GO", "COMMAND_CODE", "OLLAMA_CLOUD",
+  "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE",
+]);
+const CHANNEL_API_IDS = new Set<ChannelApiId>([
+  "responses", "chat_completions", "images_generations", "images_edits", "embeddings",
+  "messages", "generate_content", "count_tokens", "openai_chat", "openai_embeddings", "rerank",
+]);
+const REQUESTED_MODEL_NAMESPACES = new Set<RequestedModelNamespaceFilter>(["DIRECT", "LOGICAL"]);
+const REQUESTED_MODEL_VARIANTS = new Set<RequestedModelVariantFilter>(["BASE", "SUFFIX"]);
+const VISIBILITIES = new Set<ResponseVisibility>(["not_visible", "headers_committed", "body_started", "unknown"]);
+export const RECORD_ERROR_CODES = REQUEST_ERROR_CODES;
+const ERROR_CODES = new Set<string>(RECORD_ERROR_CODES);
+
+const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
+  money_metric: "money_metric", has_pricing_adjustment: "has_pricing_adjustment",
+  view: "view", grouping: "grouping", group_kind: "group_kind", group_id: "group_id", primary_model_id: "primary_model_id",
+  response_mode: "response_mode", source: "source", failure_category: "failure_category",
+  request_source: "request_source",
+  request_transform_status: "request_transform_status",
+  response_transform_status: "response_transform_status",
+  request_id: "filter_request_id",
+  client_request_id: "client_request_id",
+  user_id: "user_id",
+  api_key_id: "api_key_id",
+  provider_id: "provider_id",
+  model_id: "model_id",
+  channel_type: "channel_type",
+  api_id: "api_id",
+  provider_credential_id: "provider_credential_id",
+  logical_model_id: "logical_model_id",
+  requested_model_namespace: "requested_model_namespace",
+  requested_model_variant: "requested_model_variant",
+  operation: "operation",
+  status: "status",
+  downstream_protocol: "downstream_protocol",
+  visibility: "visibility",
+  error_code: "error_code",
+  received_at_from: "received_at_from",
+  received_at_to: "received_at_to",
+  total_duration_ms_min: "total_duration_ms_min",
+  total_duration_ms_max: "total_duration_ms_max",
 };
+export const RECORD_LIST_ROUTE_KEYS = [
+  ...Object.values(ROUTE_FILTER_KEYS),
+  "cursor",
+  "limit",
+] as const;
 
-export const getSingleRecordQueryValue = (value: LocationQuery[string]) => {
-  if (Array.isArray(value)) return value[0];
-  return value;
+const single = (value: LocationQuery[string]) => {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === "string" ? raw : "";
 };
-
-export const parsePositiveIntRecordQuery = (
-  value: LocationQuery[string],
-  fallback: number,
-) => {
-  const raw = getSingleRecordQueryValue(value);
-  if (raw == null || raw === "") return fallback;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+const enumValue = <T extends string>(raw: string, allowed: Set<T>): T | "ALL" =>
+  allowed.has(raw as T) ? raw as T : "ALL";
+const nonNegativeNumberString = (raw: string) => {
+  const value = Number(raw);
+  return raw && Number.isFinite(value) && value >= 0 ? raw : "";
 };
-
-export const parseNullablePositiveIntRecordQuery = (
-  value: LocationQuery[string],
-) => {
-  const parsed = parsePositiveIntRecordQuery(value, 0);
-  return parsed > 0 ? parsed : null;
+const INT64_MAX_DECIMAL = "9223372036854775807";
+const nonNegativeInt64String = (raw: string) => {
+  if (!/^\d+$/.test(raw)) return "";
+  const normalized = raw.replace(/^0+(?=\d)/, "");
+  return normalized.length < INT64_MAX_DECIMAL.length ||
+    (normalized.length === INT64_MAX_DECIMAL.length && normalized <= INT64_MAX_DECIMAL)
+    ? raw
+    : "";
 };
+const historicalKeyId = (raw: string) =>
+  /^[1-9]\d*$/.test(raw) && nonNegativeInt64String(raw) ? raw : "";
+const recordTabs = new Set<string>(RECORD_TABS);
+const payloadStages = new Set<string>(PAYLOAD_ROUTE_STAGES);
+const payloadModes = new Set<string>(PAYLOAD_ROUTE_MODES);
 
-export const parseStringRecordQuery = (
-  value: LocationQuery[string],
-  fallback = "",
-) => {
-  const raw = getSingleRecordQueryValue(value);
-  return typeof raw === "string" ? raw : fallback;
-};
-
-export const parseRecordStatusQuery = (value: LocationQuery[string]) => {
-  const raw = getSingleRecordQueryValue(value);
-  return raw && VALID_RECORD_STATUSES.has(raw) ? raw : DEFAULT_RECORD_FILTERS.status;
-};
-
-export const parseDownstreamProtocolQuery = (value: LocationQuery[string]) => {
-  const raw = getSingleRecordQueryValue(value);
-  return raw && VALID_DOWNSTREAM_PROTOCOLS.has(raw)
-    ? (raw as RecordFilters["downstream_protocol"])
-    : DEFAULT_RECORD_FILTERS.downstream_protocol;
-};
-
-export const parseRecordDetailTabQuery = (
-  value: LocationQuery[string],
-): RecordDetailTab => {
-  const raw = getSingleRecordQueryValue(value);
-  return raw && validDetailTabs.has(raw as RecordDetailTab)
-    ? (raw as RecordDetailTab)
-    : "overview";
-};
-
-export const getStoredRecordPageSize = (
-  storage: Pick<Storage, "getItem"> | null | undefined = globalThis.localStorage,
-) =>
-  Number(storage?.getItem("pageSize")) || FALLBACK_RECORD_PAGE_SIZE;
-
-const acceptsEntityId = (
-  id: number,
-  validate: ((id: number) => boolean) | undefined,
-) => id > 0 && (validate ? validate(id) : true);
-
-export const parseRecordQueryState = (
-  query: LocationQuery,
-  fallbackPageSize = FALLBACK_RECORD_PAGE_SIZE,
-  validators: RecordQueryEntityValidators = {},
-) => {
-  const providerId = parsePositiveIntRecordQuery(
-    query.provider_id,
-    DEFAULT_RECORD_FILTERS.provider_id,
-  );
-  const apiKeyId = parsePositiveIntRecordQuery(
-    query.api_key_id,
-    DEFAULT_RECORD_FILTERS.api_key_id,
-  );
-  const sourceId = parsePositiveIntRecordQuery(
-    query.source_id,
-    DEFAULT_RECORD_FILTERS.source_id,
-  );
-  const modelId = parsePositiveIntRecordQuery(
-    query.model_id,
-    DEFAULT_RECORD_FILTERS.model_id,
-  );
-
-  const filters: RecordFilters = {
-    api_key_id: acceptsEntityId(apiKeyId, validators.hasApiKeyId) ? apiKeyId : 0,
-    provider_id: acceptsEntityId(providerId, validators.hasProviderId)
-      ? providerId
-      : 0,
-    source_id: acceptsEntityId(sourceId, validators.hasSourceId) ? sourceId : 0,
-    model_id: acceptsEntityId(modelId, validators.hasModelId) ? modelId : 0,
-    status: parseRecordStatusQuery(query.status),
-    downstream_protocol: parseDownstreamProtocolQuery(query.downstream_protocol),
-    final_error_code: parseStringRecordQuery(query.final_error_code),
-    latency_ms_min: parseStringRecordQuery(query.latency_ms_min),
-    latency_ms_max: parseStringRecordQuery(query.latency_ms_max),
-    total_tokens_min: parseStringRecordQuery(query.total_tokens_min),
-    total_tokens_max: parseStringRecordQuery(query.total_tokens_max),
-    estimated_cost_nanos_min: parseStringRecordQuery(
-      query.estimated_cost_nanos_min,
-    ),
-    estimated_cost_nanos_max: parseStringRecordQuery(
-      query.estimated_cost_nanos_max,
-    ),
-    start_time: parseStringRecordQuery(query.start_time),
-    end_time: parseStringRecordQuery(query.end_time),
-    search: parseStringRecordQuery(query.search),
-  };
-
-  return {
-    page: parsePositiveIntRecordQuery(query.page, DEFAULT_RECORD_PAGE),
-    pageSize: parsePositiveIntRecordQuery(query.page_size, fallbackPageSize),
-    filters,
-    recordId: parseNullablePositiveIntRecordQuery(query.record_id),
-    tab: parseRecordDetailTabQuery(query.tab),
-    hasAdvancedFilters: RECORD_ADVANCED_FILTER_KEYS.some(
-      (key) => filters[key] !== DEFAULT_RECORD_FILTERS[key],
-    ),
-  };
-};
-
-export const buildRecordQueryFromState = (state: {
-  page: number;
-  pageSize: number;
+export interface ParsedRecordRouteState {
   filters: RecordFilters;
-  recordId?: number | null;
-  tab?: RecordDetailTab;
-}) => {
-  const query: Record<string, string> = {};
+  cursor: string;
+  limit: number;
+  selectedRequestId: string;
+  recordTab: RecordTab;
+  invalidRecordTab: boolean;
+  payloadStage: PayloadRouteStage;
+  payloadMode: PayloadAnalysisMode;
+  invalidPayloadParams: boolean;
+}
 
-  if (state.page !== DEFAULT_RECORD_PAGE) query.page = String(state.page);
-  if (state.pageSize !== FALLBACK_RECORD_PAGE_SIZE) {
-    query.page_size = String(state.pageSize);
-  }
-
-  (Object.keys(DEFAULT_RECORD_FILTERS) as Array<keyof RecordFilters>).forEach(
-    (key) => {
-      const value = state.filters[key];
-      if (value !== DEFAULT_RECORD_FILTERS[key]) {
-        query[key] = String(value);
-      }
+export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteState {
+  const text = (key: keyof RecordFilters) => single(query[ROUTE_FILTER_KEYS[key]]);
+  const selectedRequestId = single(query.request_id).trim();
+  const rawTab = single(query.record_tab);
+  const rawStage = single(query.payload_stage);
+  const rawMode = single(query.payload_mode);
+  const rawLimit = Number(single(query.limit));
+  const tabValid = recordTabs.has(rawTab);
+  const stageValid = payloadStages.has(rawStage);
+  const modeValid = payloadModes.has(rawMode);
+  const mode = selectedRequestId && modeValid ? rawMode as PayloadAnalysisMode : DEFAULT_PAYLOAD_ROUTE_MODE;
+  let stage = selectedRequestId && stageValid ? rawStage as PayloadRouteStage : DEFAULT_PAYLOAD_ROUTE_STAGE;
+  if (mode === "events" && stage !== "upstream_response" && stage !== "downstream_response") stage = "upstream_response";
+  return {
+    filters: {
+      money_metric: text("money_metric") === "COST" || text("money_metric") === "WALLET_DEBIT" ? text("money_metric") as RecordFilters["money_metric"] : "VALUATION",
+      has_pricing_adjustment: text("has_pricing_adjustment") === "true" || text("has_pricing_adjustment") === "false" ? text("has_pricing_adjustment") as RecordFilters["has_pricing_adjustment"] : "ALL",      view: enumValue(text("view"), new Set(OPERATIONS_VIEWS)),
+      grouping: enumValue(text("grouping"), new Set(OPERATIONS_GROUPINGS)),
+      group_kind: enumValue(text("group_kind"), new Set(OPERATIONS_GROUP_KINDS)),
+      group_id: historicalKeyId(text("group_id")), primary_model_id: historicalKeyId(text("primary_model_id")),
+      response_mode: enumValue(text("response_mode"), new Set(OPERATIONS_RESPONSE_MODES)),
+      source: enumValue(text("source"), new Set(OPERATIONS_TRAFFIC_SOURCES)),
+      failure_category: enumValue(text("failure_category"), new Set(OPERATIONS_FAILURE_CATEGORIES)),
+      request_source: enumValue(text("request_source"), REQUEST_SOURCES),
+      request_transform_status: enumValue(text("request_transform_status"), new Set(REQUEST_TRANSFORM_STATUSES)),
+      response_transform_status: enumValue(text("response_transform_status"), new Set(REQUEST_TRANSFORM_STATUSES)),
+      request_id: text("request_id").trim(),
+      client_request_id: text("client_request_id").trim(),
+      user_id: historicalKeyId(text("user_id")),
+      api_key_id: historicalKeyId(text("api_key_id")),
+      provider_id: historicalKeyId(text("provider_id")),
+      model_id: historicalKeyId(text("model_id")),
+      channel_type: enumValue(text("channel_type"), CHANNEL_TYPES),
+      api_id: enumValue(text("api_id"), CHANNEL_API_IDS),
+      provider_credential_id: historicalKeyId(text("provider_credential_id")),
+      logical_model_id: historicalKeyId(text("logical_model_id")),
+      requested_model_namespace: enumValue(text("requested_model_namespace"), REQUESTED_MODEL_NAMESPACES),
+      requested_model_variant: enumValue(text("requested_model_variant"), REQUESTED_MODEL_VARIANTS),
+      operation: enumValue(text("operation"), OPERATIONS),
+      status: enumValue(text("status"), STATUSES),
+      downstream_protocol: enumValue(text("downstream_protocol"), PROTOCOLS),
+      visibility: enumValue(text("visibility"), VISIBILITIES),
+      error_code: ERROR_CODES.has(text("error_code")) ? text("error_code") as RecordFilters["error_code"] : "ALL",
+      received_at_from: text("received_at_from"),
+      received_at_to: text("received_at_to"),
+      total_duration_ms_min: nonNegativeNumberString(text("total_duration_ms_min")),
+      total_duration_ms_max: nonNegativeNumberString(text("total_duration_ms_max")),
     },
-  );
+    cursor: single(query.cursor),
+    limit: Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 100 ? rawLimit : DEFAULT_RECORD_LIMIT,
+    selectedRequestId,
+    recordTab: selectedRequestId && tabValid ? rawTab as RecordTab : "overview",
+    invalidRecordTab: rawTab !== "" && (!selectedRequestId || !tabValid),
+    payloadStage: stage,
+    payloadMode: mode,
+    invalidPayloadParams: Boolean(
+      (rawStage && (!selectedRequestId || !stageValid)) ||
+      (rawMode && (!selectedRequestId || !modeValid)),
+    ),
+  };
+}
 
-  if (state.recordId != null) {
-    query.record_id = String(state.recordId);
-    if (state.tab && state.tab !== "overview") {
-      query.tab = state.tab;
-    }
-  }
-
-  return query;
+const numericParam = (value: string) => {
+  const parsed = Number(value);
+  return value !== "" && Number.isFinite(parsed) ? parsed : undefined;
 };
-
-export const isSameRecordQuery = (
-  currentQuery: LocationQuery,
-  nextQuery: Record<string, string>,
-) => {
-  const currentEntries = Object.entries(currentQuery)
-    .map(([key, value]) => [key, getSingleRecordQueryValue(value) ?? ""])
-    .filter(([, value]) => value !== "")
-    .sort(([left], [right]) => left.localeCompare(right));
-  const nextEntries = Object.entries(nextQuery).sort(([left], [right]) =>
-    left.localeCompare(right),
-  );
-
-  if (currentEntries.length !== nextEntries.length) return false;
-  return currentEntries.every(([key, value], index) => {
-    const [nextKey, nextValue] = nextEntries[index];
-    return key === nextKey && value === nextValue;
-  });
+const identityParam = (value: string) => {
+  const exact = historicalKeyId(value);
+  return exact ? (Number.isSafeInteger(Number(exact)) ? Number(exact) : exact) : undefined;
 };
-
-const numberRecordParam = (value: string) => {
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
-};
-
-const timestampRecordParam = (value: string) => {
+const timestampParam = (value: string) => {
   if (!value) return undefined;
+  const numeric = Number(value);
+  if (Number.isFinite(numeric) && numeric >= 0) return numeric;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 };
+const selected = <T extends string>(value: T | "ALL") => value === "ALL" ? undefined : value;
 
-export const buildRecordListParams = (
-  page: number,
-  pageSize: number,
-  filters: RecordFilters,
-): RecordListParams => ({
-  page,
-  page_size: pageSize,
-  api_key_id: filters.api_key_id || undefined,
-  provider_id: filters.provider_id || undefined,
-  source_id: filters.source_id || undefined,
-  model_id: filters.model_id || undefined,
-  status: filters.status === "ALL" ? undefined : filters.status,
-  downstream_protocol:
-    filters.downstream_protocol === "ALL" ? undefined : filters.downstream_protocol,
-  final_error_code: filters.final_error_code.trim() || undefined,
-  latency_ms_min: numberRecordParam(filters.latency_ms_min),
-  latency_ms_max: numberRecordParam(filters.latency_ms_max),
-  total_tokens_min: numberRecordParam(filters.total_tokens_min),
-  total_tokens_max: numberRecordParam(filters.total_tokens_max),
-  estimated_cost_nanos_min: numberRecordParam(filters.estimated_cost_nanos_min),
-  estimated_cost_nanos_max: numberRecordParam(filters.estimated_cost_nanos_max),
-  start_time: timestampRecordParam(filters.start_time),
-  end_time: timestampRecordParam(filters.end_time),
-  search: filters.search || undefined,
-});
-
-export function useRecordQuery(options: {
-  route: RouteLocationNormalizedLoaded;
-  router: Router;
-  validators?: RecordQueryEntityValidators;
-}) {
-  const pageSizeStorage = globalThis.localStorage;
-  const currentPage = ref(DEFAULT_RECORD_PAGE);
-  const pageSize = ref(getStoredRecordPageSize(pageSizeStorage));
-  const searchInput = ref("");
-  const filters = reactive<RecordFilters>({ ...DEFAULT_RECORD_FILTERS });
-  const isAdvancedFilterOpen = ref(false);
-  const selectedRecordId = ref<number | null>(null);
-  const selectedTab = ref<RecordDetailTab>("overview");
-
-  const applyQueryToState = (query: LocationQuery) => {
-    const parsed = parseRecordQueryState(
-      query,
-      getStoredRecordPageSize(pageSizeStorage),
-      options.validators ?? {},
-    );
-    currentPage.value = parsed.page;
-    pageSize.value = parsed.pageSize;
-    pageSizeStorage?.setItem("pageSize", String(pageSize.value));
-    Object.assign(filters, parsed.filters);
-    searchInput.value = filters.search;
-    selectedRecordId.value = parsed.recordId;
-    selectedTab.value = parsed.tab;
-    if (parsed.hasAdvancedFilters) {
-      isAdvancedFilterOpen.value = true;
-    }
-  };
-
-  const buildQueryFromState = () =>
-    buildRecordQueryFromState({
-      page: currentPage.value,
-      pageSize: pageSize.value,
-      filters,
-      recordId: selectedRecordId.value,
-      tab: selectedTab.value,
-    });
-
-  const syncRouteWithState = async () => {
-    const nextQuery = buildQueryFromState();
-    if (isSameRecordQuery(options.route.query, nextQuery)) {
-      return false;
-    }
-    await options.router.replace({ query: nextQuery });
-    return true;
-  };
-
-  const params = () => buildRecordListParams(currentPage.value, pageSize.value, filters);
-
-  const clearDetailSelection = () => {
-    selectedRecordId.value = null;
-    selectedTab.value = "overview";
-  };
-
+/** Shared historical identities; extra record-only predicates are outside this selector contract. */
+export function buildOperationsHistoryScope(filters:RecordFilters,context:import('../../../services/types/adminStatistics').AdminContext):import('../../../services/types/adminStatistics').AdminReadInput {
+  const from=timestampParam(filters.received_at_from),to=timestampParam(filters.received_at_to);
   return {
-    currentPage,
-    pageSize,
-    searchInput,
-    filters,
-    isAdvancedFilterOpen,
-    selectedRecordId,
-    selectedTab,
-    applyQueryToState,
-    buildQueryFromState,
-    syncRouteWithState,
-    buildListParams: params,
-    clearDetailSelection,
+    time:from!==undefined&&to!==undefined?adminTimeForRange({start_ms:Math.floor(from/1000)*1000,end_ms:Math.floor(to/1000)*1000},context.timezone):{kind:'PRESET',preset:'LAST_THIRTY_DAYS'},
+    as_of_ms:context.server_time_ms,
+    view:filters.view==='ALL'?'REQUEST':filters.view,
+    filters:{user_id:filters.user_id||undefined,api_key_id:filters.api_key_id||undefined,provider_id:filters.provider_id||undefined,
+      physical_model_id:filters.model_id||undefined,primary_model_id:filters.primary_model_id||undefined,logical_model_id:filters.logical_model_id||undefined,
+      channel_api:selected(filters.api_id),protocol:selected(filters.downstream_protocol),operation:selected(filters.operation),status:selected(filters.status),
+      response_mode:selected(filters.response_mode),source:selected(filters.source),failure_category:selected(filters.failure_category)},
   };
 }
+
+export const formatRecordDatetimeLocalValue = (value: string) => {
+  if (!value) return "";
+  const timestamp = Number(value);
+  if (!Number.isFinite(timestamp) || timestamp < 0) return value;
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return value;
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  const formatted = localDate.toISOString();
+  return formatted.startsWith("+") || formatted.startsWith("-") ? value : formatted.slice(0, 23);
+};
+
+export function buildRecordListParams(
+  filters: RecordFilters,
+  _cursor = "",
+  limit = DEFAULT_RECORD_LIMIT,
+  page = 1,
+  snapshotAt?: number | null,
+): RequestRecordListParams {
+  return {
+    money_metric: filters.money_metric,
+    has_pricing_adjustment: filters.has_pricing_adjustment === "ALL" ? undefined : filters.has_pricing_adjustment === "true",
+    view: selected(filters.view), grouping: selected(filters.grouping), group_kind: selected(filters.group_kind),
+    group_id: historicalKeyId(filters.group_id) || undefined, primary_model_id: historicalKeyId(filters.primary_model_id) || undefined,
+    response_mode: selected(filters.response_mode), source: selected(filters.source), failure_category: selected(filters.failure_category),
+    request_source: selected(filters.request_source),
+    request_transform_status: selected(filters.request_transform_status),
+    response_transform_status: selected(filters.response_transform_status),
+    request_id: filters.request_id || undefined,
+    client_request_id: filters.client_request_id || undefined,
+    user_id: identityParam(filters.user_id),
+    api_key_id: historicalKeyId(filters.api_key_id) || undefined,
+    provider_id: identityParam(filters.provider_id),
+    model_id: identityParam(filters.model_id),
+    channel_type: selected(filters.channel_type),
+    api_id: selected(filters.api_id),
+    provider_credential_id: identityParam(filters.provider_credential_id),
+    logical_model_id: identityParam(filters.logical_model_id),
+    requested_model_namespace: selected(filters.requested_model_namespace),
+    requested_model_variant: selected(filters.requested_model_variant),
+    operation: selected(filters.operation),
+    status: selected(filters.status),
+    downstream_protocol: selected(filters.downstream_protocol),
+    visibility: selected(filters.visibility),
+    error_code: filters.error_code === "ALL" ? undefined : filters.error_code,
+    received_at_from: timestampParam(filters.received_at_from),
+    received_at_to: timestampParam(filters.received_at_to),
+    total_duration_ms_min: numericParam(filters.total_duration_ms_min),
+    total_duration_ms_max: numericParam(filters.total_duration_ms_max),
+    page,
+    page_size: limit,
+    snapshot_at: snapshotAt ?? undefined,
+  };
+}
+
+export const recordFilterSignature = (filters: RecordFilters, cursor = "", limit = DEFAULT_RECORD_LIMIT) =>
+  JSON.stringify(buildRecordListParams(filters, cursor, limit));
+
+export function mergeRecordFiltersIntoQuery(
+  current: LocationQuery,
+  filters: RecordFilters,
+  cursor = "",
+  limit = DEFAULT_RECORD_LIMIT,
+): LocationQueryRaw {
+  const next: LocationQueryRaw = { ...current };
+  for (const key of RECORD_LIST_ROUTE_KEYS) delete next[key];
+  for (const [filterKey, routeKey] of Object.entries(ROUTE_FILTER_KEYS) as Array<[keyof RecordFilters, string]>) {
+    const value = filters[filterKey];
+    if (value === "" || value === "ALL") continue;
+    if (filterKey === "received_at_from" || filterKey === "received_at_to") {
+      const timestamp = timestampParam(value);
+      if (timestamp !== undefined) next[routeKey] = String(timestamp);
+    } else {
+      next[routeKey] = value;
+    }
+  }
+  if (cursor) next.cursor = cursor;
+  if (limit !== DEFAULT_RECORD_LIMIT) next.limit = String(limit);
+  return next;
+}
+
+export const recordListRouteMatches = (
+  query: LocationQuery,
+  filters: RecordFilters,
+  cursor = "",
+  limit = DEFAULT_RECORD_LIMIT,
+) => {
+  const parsed = parseRecordRouteState(query);
+  return recordFilterSignature(parsed.filters, parsed.cursor, parsed.limit) ===
+    recordFilterSignature(filters, cursor, limit);
+};
+
+export function buildOpenRecordLocation(query: LocationQuery, requestId: string, state: Record<string, unknown>): RouteLocationRaw {
+  const next: LocationQueryRaw = { ...query, request_id: requestId, record_tab: "overview" };
+  delete next.payload_stage;
+  delete next.payload_mode;
+  return { query: next, state: { ...state, requestRecordDrawerFromList: true } };
+}
+
+export function buildClosedRecordQuery(query: LocationQuery): LocationQueryRaw {
+  const next: LocationQueryRaw = { ...query };
+  delete next.request_id;
+  delete next.record_tab;
+  delete next.payload_stage;
+  delete next.payload_mode;
+  return next;
+}
+
+export const buildRecordTabQuery = (query: LocationQuery, tab: RecordTab): LocationQueryRaw => ({ ...query, record_tab: tab });
+export const buildPayloadAnalysisQuery = (
+  query: LocationQuery,
+  stage: PayloadRouteStage,
+  mode: PayloadAnalysisMode,
+): LocationQueryRaw => ({ ...query, payload_stage: stage, payload_mode: mode });
+export const recordTabRequiresDiagnostics = (tab: RecordTab) => tab === "diagnostics";

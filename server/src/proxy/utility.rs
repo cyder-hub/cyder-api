@@ -13,63 +13,38 @@ use super::{
         route_resolver::ExecutionPlan,
     },
 };
-use crate::{
-    schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol},
-    service::{
-        app_state::AppState, cache::types::CacheApiKey, upstream_profile::UpstreamOperation,
+use {
+    crate::service::{app_state::AppState, cache::types::CacheApiKey},
+    cyder_domain::{
+        channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
+        enums::{DownstreamProtocol, RequestOperation},
     },
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UtilityProtocol {
-    OpenaiCompatible,
-    GeminiCompatible,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::proxy) enum UtilityResponseKind {
     Embeddings,
     Rerank,
     GeminiCountTokens,
-    Passthrough,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct UtilityOperation {
-    pub name: String,
+    pub request_operation: RequestOperation,
     pub downstream_protocol: DownstreamProtocol,
-    pub protocol: UtilityProtocol,
-    pub downstream_path: String,
 }
 
 impl UtilityOperation {
-    pub(crate) fn required_model_kind(&self) -> ModelKind {
-        match self.upstream_operation() {
-            Some(UpstreamOperation::Embeddings) => ModelKind::Embedding,
-            Some(UpstreamOperation::Rerank) => ModelKind::Rerank,
-            Some(UpstreamOperation::ChatCompletions) | None => ModelKind::Chat,
-        }
-    }
-
-    pub(crate) fn upstream_operation(&self) -> Option<UpstreamOperation> {
-        if self.protocol != UtilityProtocol::OpenaiCompatible {
-            return None;
-        }
-        match self.downstream_path.as_str() {
-            "embeddings" => Some(UpstreamOperation::Embeddings),
-            "rerank" => Some(UpstreamOperation::Rerank),
-            _ => None,
-        }
-    }
-
     pub(in crate::proxy) fn response_kind(&self) -> UtilityResponseKind {
-        match (self.protocol, self.downstream_path.as_str()) {
-            (UtilityProtocol::OpenaiCompatible, "embeddings") => UtilityResponseKind::Embeddings,
-            (UtilityProtocol::OpenaiCompatible, "rerank") => UtilityResponseKind::Rerank,
-            (UtilityProtocol::GeminiCompatible, "countTokens") => {
-                UtilityResponseKind::GeminiCountTokens
+        match self.request_operation {
+            RequestOperation::Embedding => UtilityResponseKind::Embeddings,
+            RequestOperation::Rerank => UtilityResponseKind::Rerank,
+            RequestOperation::CountTokens => UtilityResponseKind::GeminiCountTokens,
+            RequestOperation::Conversation
+            | RequestOperation::ImageGeneration
+            | RequestOperation::ImageEdit => {
+                unreachable!("registered utility operation must use a utility request operation")
             }
-            _ => UtilityResponseKind::Passthrough,
         }
     }
 }
@@ -80,50 +55,8 @@ pub(super) struct UtilityExecutionInput {
     pub operation: UtilityOperation,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
-    pub client_ip_addr: Option<String>,
     pub request_context: Arc<ProxyRequestContext>,
     pub parsed_request: ParsedProxyRequest,
-}
-
-pub(super) fn validate_utility_target(
-    operation: &UtilityOperation,
-    upstream_protocol: UpstreamProtocol,
-    profile_type: UpstreamProfileType,
-) -> Result<(), ProxyError> {
-    match (operation.protocol, upstream_protocol, profile_type) {
-        (UtilityProtocol::OpenaiCompatible, UpstreamProtocol::Openai, _) => Ok(()),
-        (
-            UtilityProtocol::GeminiCompatible,
-            UpstreamProtocol::Gemini,
-            UpstreamProfileType::Gemini | UpstreamProfileType::Vertex,
-        ) => Ok(()),
-        (UtilityProtocol::OpenaiCompatible, _, _) => {
-            let message = format!(
-                "'{}' is only supported for OpenAI-compatible providers.",
-                operation.name
-            );
-            Err(ProxyError::gateway(
-                ProxyErrorCode::UnsupportedCapabilityError,
-                ExecutionStage::Capability,
-                ResponseVisibility::NotVisible,
-                Some(message.clone()),
-                message,
-            ))
-        }
-        (UtilityProtocol::GeminiCompatible, _, _) => {
-            let message = format!(
-                "Action '{}' is only supported for Gemini-compatible providers.",
-                operation.name
-            );
-            Err(ProxyError::gateway(
-                ProxyErrorCode::UnsupportedCapabilityError,
-                ExecutionStage::Capability,
-                ResponseVisibility::NotVisible,
-                Some(message.clone()),
-                message,
-            ))
-        }
-    }
 }
 
 const MAX_COUNT_TOKENS_MODALITY_DETAILS: usize = 32;
@@ -351,6 +284,8 @@ pub(in crate::proxy) fn observe_gemini_count_tokens_response(
 }
 
 const MAX_EMBEDDING_INPUT_ARRAY_LENGTH: usize = 2_048;
+const MAX_SILICONFLOW_TEXT_INPUT_ARRAY_LENGTH: usize = 32;
+const MAX_SILICONFLOW_RERANK_DOCUMENTS: usize = 2_048;
 
 fn invalid_embedding_request(path: &'static str, reason: &'static str) -> ProxyError {
     let message = format!("Invalid embeddings request at {path}: {reason}.");
@@ -403,7 +338,7 @@ fn validate_openai_embedding_input(input: &Value) -> bool {
 
 pub(super) fn validate_embeddings_request(
     data: &Value,
-    profile_type: UpstreamProfileType,
+    api: ChannelApiIdentity,
 ) -> Result<(), ProxyError> {
     let object = data
         .as_object()
@@ -422,8 +357,8 @@ pub(super) fn validate_embeddings_request(
         .get("input")
         .ok_or_else(|| invalid_embedding_request("/input", "input is required"))?;
 
-    match profile_type {
-        UpstreamProfileType::Openai => {
+    match (api.channel_type, api.api_id) {
+        (ChannelType::Openai, ChannelApiId::Embeddings) => {
             if !validate_openai_embedding_input(input) {
                 return Err(invalid_embedding_request(
                     "/input",
@@ -450,7 +385,130 @@ pub(super) fn validate_embeddings_request(
                 return Err(invalid_embedding_request("/user", "user must be a string"));
             }
         }
-        UpstreamProfileType::OpenaiCompatible => {
+        (ChannelType::Openrouter, ChannelApiId::Embeddings) => {
+            // The platform's declared text/token contract. Multimodal objects,
+            // heterogeneous arrays, non-integer tokens and `stream` are refused
+            // before dispatch instead of being forwarded or coerced.
+            if !validate_openai_embedding_input(input) {
+                return Err(invalid_embedding_request(
+                    "/input",
+                    "input must be a non-empty string, string array, token array, or token-array array",
+                ));
+            }
+            if let Some(encoding_format) = object.get("encoding_format")
+                && !matches!(encoding_format.as_str(), Some("float" | "base64"))
+            {
+                return Err(invalid_embedding_request(
+                    "/encoding_format",
+                    "encoding_format must be 'float' or 'base64'",
+                ));
+            }
+            if let Some(dimensions) = object.get("dimensions")
+                && !dimensions.as_u64().is_some_and(|dimensions| dimensions > 0)
+            {
+                return Err(invalid_embedding_request(
+                    "/dimensions",
+                    "dimensions must be a positive integer",
+                ));
+            }
+            if object.get("input_type").is_some_and(|input_type| {
+                !input_type
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            }) {
+                return Err(invalid_embedding_request(
+                    "/input_type",
+                    "input_type must be a non-empty string",
+                ));
+            }
+            if object.get("user").is_some_and(|user| !user.is_string()) {
+                return Err(invalid_embedding_request("/user", "user must be a string"));
+            }
+            if object.keys().any(|field| {
+                !matches!(
+                    field.as_str(),
+                    "model" | "input" | "encoding_format" | "dimensions" | "input_type" | "user"
+                )
+            }) {
+                return Err(invalid_embedding_request(
+                    "/<unknown>",
+                    "the field is not part of the OpenRouter text embeddings contract",
+                ));
+            }
+        }
+        (ChannelType::NewApi, ChannelApiId::Embeddings) => {
+            let valid_input = validate_non_empty_embedding_text(input)
+                || input.as_array().is_some_and(|values| {
+                    !values.is_empty()
+                        && values.len() <= MAX_EMBEDDING_INPUT_ARRAY_LENGTH
+                        && values.iter().all(validate_non_empty_embedding_text)
+                });
+            if !valid_input {
+                return Err(invalid_embedding_request(
+                    "/input",
+                    "New API text embeddings require a non-empty string or non-empty string array",
+                ));
+            }
+            if object
+                .get("encoding_format")
+                .is_some_and(|value| !matches!(value.as_str(), Some("float" | "base64")))
+            {
+                return Err(invalid_embedding_request(
+                    "/encoding_format",
+                    "encoding_format must be 'float' or 'base64'",
+                ));
+            }
+            if object
+                .get("dimensions")
+                .is_some_and(|value| !value.as_u64().is_some_and(|dimensions| dimensions > 0))
+            {
+                return Err(invalid_embedding_request(
+                    "/dimensions",
+                    "dimensions must be a positive integer",
+                ));
+            }
+            if object.get("user").is_some_and(|value| !value.is_string()) {
+                return Err(invalid_embedding_request("/user", "user must be a string"));
+            }
+            if object.keys().any(|field| {
+                !matches!(
+                    field.as_str(),
+                    "model"
+                        | "input"
+                        | "encoding_format"
+                        | "dimensions"
+                        | "user"
+                        | "seed"
+                        | "temperature"
+                        | "top_p"
+                        | "frequency_penalty"
+                        | "presence_penalty"
+                )
+            }) {
+                return Err(invalid_embedding_request(
+                    "/<unknown>",
+                    "the field is not part of the New API text embeddings contract",
+                ));
+            }
+            for field in [
+                "seed",
+                "temperature",
+                "top_p",
+                "frequency_penalty",
+                "presence_penalty",
+            ] {
+                if object
+                    .get(field)
+                    .is_some_and(|value| !value.as_f64().is_some_and(f64::is_finite))
+                {
+                    return Err(invalid_embedding_request(
+                        "/<numeric>",
+                        "numeric embedding options must be finite",
+                    ));
+                }
+            }
+        }
+        (ChannelType::OpenaiCompatible, ChannelApiId::Embeddings) => {
             if !validate_openai_embedding_input(input) {
                 return Err(invalid_embedding_request(
                     "/input",
@@ -458,7 +516,48 @@ pub(super) fn validate_embeddings_request(
                 ));
             }
         }
-        UpstreamProfileType::GeminiOpenai => {
+        (ChannelType::Siliconflow, ChannelApiId::Embeddings) => {
+            let valid_input = validate_non_empty_embedding_text(input)
+                || input.as_array().is_some_and(|values| {
+                    !values.is_empty()
+                        && values.len() <= MAX_SILICONFLOW_TEXT_INPUT_ARRAY_LENGTH
+                        && values.iter().all(validate_non_empty_embedding_text)
+                });
+            if !valid_input {
+                return Err(invalid_embedding_request(
+                    "/input",
+                    "SiliconFlow text embeddings require a non-empty string or one to 32 non-empty strings",
+                ));
+            }
+            if let Some(encoding_format) = object.get("encoding_format")
+                && !matches!(encoding_format.as_str(), Some("float" | "base64"))
+            {
+                return Err(invalid_embedding_request(
+                    "/encoding_format",
+                    "encoding_format must be 'float' or 'base64'",
+                ));
+            }
+            if let Some(dimensions) = object.get("dimensions")
+                && !dimensions.as_u64().is_some_and(|value| value > 0)
+            {
+                return Err(invalid_embedding_request(
+                    "/dimensions",
+                    "dimensions must be a positive integer",
+                ));
+            }
+            if object.keys().any(|field| {
+                !matches!(
+                    field.as_str(),
+                    "model" | "input" | "encoding_format" | "dimensions"
+                )
+            }) {
+                return Err(invalid_embedding_request(
+                    "/<unknown>",
+                    "the field is not part of the SiliconFlow text embeddings contract",
+                ));
+            }
+        }
+        (ChannelType::Gemini, ChannelApiId::OpenaiEmbeddings) => {
             if !validate_non_empty_embedding_text(input) {
                 return Err(invalid_embedding_request(
                     "/input",
@@ -485,7 +584,7 @@ pub(super) fn validate_embeddings_request(
             }
         }
         _ => {
-            let message = "The selected Source Profile does not support embeddings.";
+            let message = "The selected Channel API does not support embeddings.";
             return Err(ProxyError::gateway(
                 ProxyErrorCode::UnsupportedCapabilityError,
                 ExecutionStage::Capability,
@@ -501,10 +600,17 @@ pub(super) fn validate_embeddings_request(
 
 pub(super) fn validate_rerank_request(
     data: &Value,
-    profile_type: UpstreamProfileType,
+    api: ChannelApiIdentity,
 ) -> Result<(), ProxyError> {
-    if profile_type != UpstreamProfileType::OpenaiCompatible {
-        let message = "The selected Source Profile does not support rerank.";
+    let compatible =
+        (api.channel_type, api.api_id) == (ChannelType::OpenaiCompatible, ChannelApiId::Rerank);
+    let siliconflow =
+        (api.channel_type, api.api_id) == (ChannelType::Siliconflow, ChannelApiId::Rerank);
+    let openrouter =
+        (api.channel_type, api.api_id) == (ChannelType::Openrouter, ChannelApiId::Rerank);
+    let newapi = (api.channel_type, api.api_id) == (ChannelType::NewApi, ChannelApiId::Rerank);
+    if !compatible && !siliconflow && !openrouter && !newapi {
+        let message = "The selected Channel API does not support rerank.";
         return Err(ProxyError::gateway(
             ProxyErrorCode::UnsupportedCapabilityError,
             ExecutionStage::Capability,
@@ -537,7 +643,398 @@ pub(super) fn validate_rerank_request(
             message,
         ));
     }
+    if openrouter {
+        // Text-only documents: the gateway does not resolve document images or
+        // remote references for rerank.
+        if object.keys().any(|field| {
+            !matches!(
+                field.as_str(),
+                "model" | "query" | "documents" | "top_n" | "return_documents"
+            )
+        }) {
+            return Err(invalid_rerank_request(
+                "/<unknown>",
+                "the field is not part of the OpenRouter text rerank contract",
+            ));
+        }
+        if !object
+            .get("query")
+            .is_some_and(validate_non_empty_embedding_text)
+        {
+            return Err(invalid_rerank_request(
+                "/query",
+                "query must be a non-empty string",
+            ));
+        }
+        let documents = object
+            .get("documents")
+            .ok_or_else(|| invalid_rerank_request("/documents", "documents is required"))?;
+        let valid_documents = documents.as_array().is_some_and(|documents| {
+            !documents.is_empty()
+                && documents.len() <= MAX_SILICONFLOW_RERANK_DOCUMENTS
+                && documents.iter().all(validate_non_empty_embedding_text)
+        });
+        if !valid_documents {
+            return Err(invalid_rerank_request(
+                "/documents",
+                "documents must be a non-empty array of non-empty strings",
+            ));
+        }
+        if object
+            .get("top_n")
+            .is_some_and(|value| !value.is_null() && !value.as_u64().is_some_and(|n| n > 0))
+        {
+            return Err(invalid_rerank_request(
+                "/top_n",
+                "must be a positive integer when present",
+            ));
+        }
+        if object
+            .get("return_documents")
+            .is_some_and(|value| !value.is_null() && !value.is_boolean())
+        {
+            return Err(invalid_rerank_request(
+                "/return_documents",
+                "must be a boolean when present",
+            ));
+        }
+    }
+    if newapi {
+        if object.keys().any(|field| {
+            !matches!(
+                field.as_str(),
+                "model"
+                    | "query"
+                    | "documents"
+                    | "top_n"
+                    | "return_documents"
+                    | "max_chunk_per_doc"
+                    | "overlap_tokens"
+            )
+        }) {
+            return Err(invalid_rerank_request(
+                "/<unknown>",
+                "the field is not part of the New API text rerank contract",
+            ));
+        }
+        if !object
+            .get("query")
+            .is_some_and(validate_non_empty_embedding_text)
+        {
+            return Err(invalid_rerank_request(
+                "/query",
+                "query must be a non-empty string",
+            ));
+        }
+        let documents = object
+            .get("documents")
+            .and_then(Value::as_array)
+            .filter(|documents| {
+                !documents.is_empty() && documents.len() <= MAX_SILICONFLOW_RERANK_DOCUMENTS
+            })
+            .ok_or_else(|| {
+                invalid_rerank_request("/documents", "documents must be a non-empty text array")
+            })?;
+        if !documents.iter().all(validate_non_empty_embedding_text) {
+            return Err(invalid_rerank_request(
+                "/documents",
+                "documents must contain non-empty strings",
+            ));
+        }
+        if object.get("top_n").is_some_and(|value| {
+            !value
+                .as_u64()
+                .is_some_and(|count| count > 0 && count <= documents.len() as u64)
+        }) {
+            return Err(invalid_rerank_request(
+                "/top_n",
+                "top_n must be a positive integer no greater than document count",
+            ));
+        }
+        if object
+            .get("return_documents")
+            .is_some_and(|value| !value.is_boolean())
+        {
+            return Err(invalid_rerank_request(
+                "/return_documents",
+                "return_documents must be a boolean",
+            ));
+        }
+        for (field, path) in [
+            ("max_chunk_per_doc", "/max_chunk_per_doc"),
+            ("overlap_tokens", "/overlap_tokens"),
+        ] {
+            if object
+                .get(field)
+                .is_some_and(|value| value.as_u64().is_none())
+            {
+                return Err(invalid_rerank_request(
+                    path,
+                    "must be a non-negative integer",
+                ));
+            }
+        }
+    }
+    if siliconflow {
+        if object.keys().any(|field| {
+            !matches!(
+                field.as_str(),
+                "model"
+                    | "query"
+                    | "documents"
+                    | "instruction"
+                    | "top_n"
+                    | "return_documents"
+                    | "max_chunks_per_doc"
+                    | "overlap_tokens"
+            )
+        }) {
+            return Err(invalid_rerank_request(
+                "/<unknown>",
+                "the field is not part of the SiliconFlow text rerank contract",
+            ));
+        }
+        if !object
+            .get("query")
+            .is_some_and(validate_non_empty_embedding_text)
+        {
+            return Err(invalid_rerank_request(
+                "/query",
+                "query must be a non-empty string",
+            ));
+        }
+        let documents = object
+            .get("documents")
+            .ok_or_else(|| invalid_rerank_request("/documents", "documents is required"))?;
+        let valid_documents = validate_non_empty_embedding_text(documents)
+            || documents.as_array().is_some_and(|documents| {
+                !documents.is_empty()
+                    && documents.len() <= MAX_SILICONFLOW_RERANK_DOCUMENTS
+                    && documents.iter().all(validate_non_empty_embedding_text)
+            });
+        if !valid_documents {
+            return Err(invalid_rerank_request(
+                "/documents",
+                "documents must be a non-empty string or non-empty string array",
+            ));
+        }
+        if object
+            .get("instruction")
+            .is_some_and(|value| !value.is_null() && !validate_non_empty_embedding_text(value))
+        {
+            return Err(invalid_rerank_request(
+                "/instruction",
+                "instruction must be a non-empty string when present",
+            ));
+        }
+        for (field, path) in [
+            ("top_n", "/top_n"),
+            ("max_chunks_per_doc", "/max_chunks_per_doc"),
+        ] {
+            if object
+                .get(field)
+                .is_some_and(|value| !value.is_null() && !value.as_u64().is_some_and(|n| n > 0))
+            {
+                return Err(invalid_rerank_request(
+                    path,
+                    "must be a positive integer when present",
+                ));
+            }
+        }
+        if object
+            .get("return_documents")
+            .is_some_and(|value| !value.is_null() && !value.is_boolean())
+        {
+            return Err(invalid_rerank_request(
+                "/return_documents",
+                "must be a boolean when present",
+            ));
+        }
+        if object.get("overlap_tokens").is_some_and(|value| {
+            !value.is_null() && !value.as_u64().is_some_and(|tokens| tokens <= 80)
+        }) {
+            return Err(invalid_rerank_request(
+                "/overlap_tokens",
+                "must be an integer from zero through 80",
+            ));
+        }
+    }
     Ok(())
+}
+
+fn invalid_rerank_request(path: &'static str, reason: &'static str) -> ProxyError {
+    let message = format!("Invalid rerank request at {path}: {reason}.");
+    ProxyError::gateway(
+        ProxyErrorCode::InvalidRequestError,
+        ExecutionStage::Parse,
+        ResponseVisibility::NotVisible,
+        Some(message.clone()),
+        message,
+    )
+}
+
+pub(in crate::proxy) fn validate_siliconflow_utility_response(
+    data: &Value,
+    kind: UtilityResponseKind,
+) -> bool {
+    match kind {
+        UtilityResponseKind::Embeddings => {
+            data.get("data")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    !items.is_empty()
+                        && items.iter().all(|item| {
+                            item.get("index").and_then(Value::as_u64).is_some()
+                                && item.get("embedding").is_some_and(|embedding| {
+                                    embedding.as_str().is_some_and(|value| !value.is_empty())
+                                        || embedding.as_array().is_some_and(|values| {
+                                            !values.is_empty()
+                                                && values.iter().all(|value| {
+                                                    value.as_f64().is_some_and(f64::is_finite)
+                                                })
+                                        })
+                                })
+                        })
+                })
+        }
+        UtilityResponseKind::Rerank => {
+            data.get("results")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    !items.is_empty()
+                        && items.iter().all(|item| {
+                            item.get("index").and_then(Value::as_u64).is_some()
+                                && item
+                                    .get("relevance_score")
+                                    .and_then(Value::as_f64)
+                                    .is_some_and(f64::is_finite)
+                                && item.get("document").is_none_or(|document| {
+                                    document.is_null()
+                                        || document.as_object().is_some_and(|document| {
+                                            document.get("text").and_then(Value::as_str).is_some()
+                                        })
+                                })
+                        })
+                })
+        }
+        UtilityResponseKind::GeminiCountTokens => false,
+    }
+}
+
+/// The OpenRouter utility response contract: every delivered embedding and
+/// rerank result must be individually readable. The body is relayed unchanged,
+/// so index correspondence and the original vector encoding survive.
+pub(in crate::proxy) fn validate_openrouter_utility_response(
+    data: &Value,
+    kind: UtilityResponseKind,
+) -> bool {
+    match kind {
+        UtilityResponseKind::Embeddings => {
+            data.get("data")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    !items.is_empty()
+                        && items.iter().enumerate().all(|(position, item)| {
+                            let index = item.get("index").and_then(Value::as_u64);
+                            index.is_some_and(|index| index == position as u64)
+                                && item.get("embedding").is_some_and(|embedding| {
+                                    embedding.as_str().is_some_and(|value| !value.is_empty())
+                                        || embedding.as_array().is_some_and(|values| {
+                                            !values.is_empty()
+                                                && values.iter().all(|value| {
+                                                    value.as_f64().is_some_and(f64::is_finite)
+                                                })
+                                        })
+                                })
+                        })
+                })
+        }
+        UtilityResponseKind::Rerank => {
+            data.get("results")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    let mut seen = std::collections::BTreeSet::new();
+                    items.iter().all(|item| {
+                        let index = item.get("index").and_then(Value::as_u64);
+                        let score = item
+                            .get("relevance_score")
+                            .and_then(Value::as_f64)
+                            .is_some_and(f64::is_finite);
+                        // `document` is only present when the request asked for it.
+                        let document = item.get("document").is_none_or(|document| {
+                            document.is_null()
+                                || document.as_str().is_some_and(|text| !text.is_empty())
+                                || document.as_object().is_some_and(|document| {
+                                    document
+                                        .get("text")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|text| !text.is_empty())
+                                })
+                        });
+                        index.is_some_and(|index| seen.insert(index)) && score && document
+                    })
+                })
+        }
+        UtilityResponseKind::GeminiCountTokens => false,
+    }
+}
+
+/// New API keeps the public index contract even when results arrive out of
+/// order. A missing document in Rerank is valid for `return_documents:false`.
+pub(in crate::proxy) fn validate_newapi_utility_response(
+    data: &Value,
+    kind: UtilityResponseKind,
+) -> bool {
+    match kind {
+        UtilityResponseKind::Embeddings => {
+            let Some(items) = data.get("data").and_then(Value::as_array).filter(|items| {
+                !items.is_empty() && items.len() <= MAX_EMBEDDING_INPUT_ARRAY_LENGTH
+            }) else {
+                return false;
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            items.iter().all(|item| {
+                let index = item.get("index").and_then(Value::as_u64);
+                index.is_some_and(|index| index < items.len() as u64 && seen.insert(index))
+                    && item.get("embedding").is_some_and(|embedding| {
+                        embedding.as_str().is_some_and(|value| !value.is_empty())
+                            || embedding.as_array().is_some_and(|values| {
+                                !values.is_empty()
+                                    && values
+                                        .iter()
+                                        .all(|value| value.as_f64().is_some_and(f64::is_finite))
+                            })
+                    })
+            })
+        }
+        UtilityResponseKind::Rerank => {
+            let Some(items) = data
+                .get("results")
+                .and_then(Value::as_array)
+                .filter(|items| items.len() <= MAX_SILICONFLOW_RERANK_DOCUMENTS)
+            else {
+                return false;
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            items.iter().all(|item| {
+                item.get("index")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|index| seen.insert(index))
+                    && item
+                        .get("relevance_score")
+                        .and_then(Value::as_f64)
+                        .is_some_and(f64::is_finite)
+                    && item.get("document").is_none_or(|document| {
+                        document.is_null()
+                            || document.as_str().is_some_and(|text| !text.is_empty())
+                            || document.as_object().is_some_and(|document| {
+                                document.get("text").and_then(Value::as_str).is_some()
+                            })
+                    })
+            })
+        }
+        UtilityResponseKind::GeminiCountTokens => false,
+    }
 }
 
 pub(super) async fn execute_utility_proxy(
@@ -550,11 +1047,10 @@ pub(super) async fn execute_utility_proxy(
         operation,
         execution_plan,
         original_headers,
-        client_ip_addr,
         request_context,
         parsed_request,
     } = input;
-    let ParsedProxyRequest { data } = parsed_request;
+    let ParsedProxyRequest { data, body: _body } = parsed_request;
 
     execute_utility(
         app_state,
@@ -564,7 +1060,6 @@ pub(super) async fn execute_utility_proxy(
             operation,
             execution_plan,
             original_headers,
-            client_ip_addr,
             request_context,
             data,
         },
@@ -578,63 +1073,21 @@ mod tests {
 
     use super::{
         GeminiCountTokensObservationError, GeminiTokenModality, MAX_EMBEDDING_INPUT_ARRAY_LENGTH,
-        UtilityOperation, UtilityProtocol, observe_gemini_count_tokens_response,
-        validate_embeddings_request, validate_gemini_count_tokens_request, validate_rerank_request,
-        validate_utility_target,
+        observe_gemini_count_tokens_response, validate_embeddings_request,
+        validate_gemini_count_tokens_request, validate_newapi_utility_response,
+        validate_openrouter_utility_response, validate_rerank_request,
+        validate_siliconflow_utility_response,
     };
-    use crate::{
-        proxy::ProxyErrorCode,
-        schema::enum_def::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol},
+    use {
+        crate::proxy::ProxyErrorCode,
+        cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
     };
 
-    #[test]
-    fn validate_utility_target_enforces_openai_compatibility() {
-        let operation = UtilityOperation {
-            name: "embeddings".to_string(),
-            downstream_protocol: DownstreamProtocol::Openai,
-            protocol: UtilityProtocol::OpenaiCompatible,
-            downstream_path: "embeddings".to_string(),
-        };
-
-        assert!(
-            validate_utility_target(
-                &operation,
-                UpstreamProtocol::Openai,
-                UpstreamProfileType::Openai,
-            )
-            .is_ok()
-        );
-        let error = validate_utility_target(
-            &operation,
-            UpstreamProtocol::Gemini,
-            UpstreamProfileType::Gemini,
-        )
-        .unwrap_err();
-        assert_eq!(error.code(), ProxyErrorCode::UnsupportedCapabilityError);
-    }
-
-    #[test]
-    fn validate_utility_target_enforces_gemini_compatibility() {
-        let operation = UtilityOperation {
-            name: "countTokens".to_string(),
-            downstream_protocol: DownstreamProtocol::Gemini,
-            protocol: UtilityProtocol::GeminiCompatible,
-            downstream_path: "countTokens".to_string(),
-        };
-
-        for profile_type in [UpstreamProfileType::Gemini, UpstreamProfileType::Vertex] {
-            assert!(
-                validate_utility_target(&operation, UpstreamProtocol::Gemini, profile_type,)
-                    .is_ok()
-            );
+    const fn api(channel_type: ChannelType, api_id: ChannelApiId) -> ChannelApiIdentity {
+        ChannelApiIdentity {
+            channel_type,
+            api_id,
         }
-        let error = validate_utility_target(
-            &operation,
-            UpstreamProtocol::Openai,
-            UpstreamProfileType::Openai,
-        )
-        .unwrap_err();
-        assert_eq!(error.code(), ProxyErrorCode::UnsupportedCapabilityError);
     }
 
     #[test]
@@ -764,7 +1217,7 @@ mod tests {
                         "user": "operator-client",
                         "vendor_extension": {"enabled": true}
                     }),
-                    UpstreamProfileType::Openai,
+                    api(ChannelType::Openai, ChannelApiId::Embeddings),
                 )
                 .is_ok()
             );
@@ -781,7 +1234,7 @@ mod tests {
             assert!(
                 validate_embeddings_request(
                     &json!({"model": "embedding", "input": invalid}),
-                    UpstreamProfileType::Openai,
+                    api(ChannelType::Openai, ChannelApiId::Embeddings),
                 )
                 .is_err()
             );
@@ -791,7 +1244,7 @@ mod tests {
         assert!(
             validate_embeddings_request(
                 &json!({"model": "embedding", "input": oversized}),
-                UpstreamProfileType::Openai,
+                api(ChannelType::Openai, ChannelApiId::Embeddings),
             )
             .is_err()
         );
@@ -804,8 +1257,11 @@ mod tests {
             json!({"model": "embedding", "input": "hello", "dimensions": 0}),
             json!({"model": "embedding", "input": "hello", "user": 42}),
         ] {
-            let error =
-                validate_embeddings_request(&request, UpstreamProfileType::Openai).unwrap_err();
+            let error = validate_embeddings_request(
+                &request,
+                api(ChannelType::Openai, ChannelApiId::Embeddings),
+            )
+            .unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
         }
     }
@@ -821,7 +1277,7 @@ mod tests {
                     "dimensions": "vendor-default",
                     "vendor_extension": [1, 2, 3]
                 }),
-                UpstreamProfileType::OpenaiCompatible,
+                api(ChannelType::OpenaiCompatible, ChannelApiId::Embeddings),
             )
             .is_ok()
         );
@@ -832,7 +1288,7 @@ mod tests {
         assert!(
             validate_embeddings_request(
                 &json!({"model": "gemini-embedding-001", "input": "hello"}),
-                UpstreamProfileType::GeminiOpenai,
+                api(ChannelType::Gemini, ChannelApiId::OpenaiEmbeddings),
             )
             .is_ok()
         );
@@ -842,7 +1298,11 @@ mod tests {
             json!({"model": "gemini-embedding-001", "input": "hello", "extension": true}),
         ] {
             assert!(
-                validate_embeddings_request(&request, UpstreamProfileType::GeminiOpenai).is_err()
+                validate_embeddings_request(
+                    &request,
+                    api(ChannelType::Gemini, ChannelApiId::OpenaiEmbeddings),
+                )
+                .is_err()
             );
         }
     }
@@ -856,8 +1316,11 @@ mod tests {
             json!({"model": "", "input": "hello"}),
             json!({"model": "embedding"}),
         ] {
-            let error =
-                validate_embeddings_request(&request, UpstreamProfileType::Openai).unwrap_err();
+            let error = validate_embeddings_request(
+                &request,
+                api(ChannelType::Openai, ChannelApiId::Embeddings),
+            )
+            .unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
         }
     }
@@ -870,13 +1333,19 @@ mod tests {
             "documents": "provider-defined",
             "private_extension": {"nested": [true, 42]}
         });
-        assert!(validate_rerank_request(&request, UpstreamProfileType::OpenaiCompatible).is_ok());
-        for profile in [
-            UpstreamProfileType::Openai,
-            UpstreamProfileType::GeminiOpenai,
-            UpstreamProfileType::Gemini,
+        assert!(
+            validate_rerank_request(
+                &request,
+                api(ChannelType::OpenaiCompatible, ChannelApiId::Rerank),
+            )
+            .is_ok()
+        );
+        for unsupported in [
+            api(ChannelType::Openai, ChannelApiId::Embeddings),
+            api(ChannelType::Gemini, ChannelApiId::OpenaiEmbeddings),
+            api(ChannelType::Gemini, ChannelApiId::CountTokens),
         ] {
-            let error = validate_rerank_request(&request, profile).unwrap_err();
+            let error = validate_rerank_request(&request, unsupported).unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::UnsupportedCapabilityError);
         }
     }
@@ -890,9 +1359,357 @@ mod tests {
             json!({"model": ""}),
             json!({"model": 42}),
         ] {
-            let error = validate_rerank_request(&request, UpstreamProfileType::OpenaiCompatible)
-                .unwrap_err();
+            let error = validate_rerank_request(
+                &request,
+                api(ChannelType::OpenaiCompatible, ChannelApiId::Rerank),
+            )
+            .unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
         }
+    }
+
+    #[test]
+    fn siliconflow_embeddings_are_text_only_and_validate_declared_output_controls() {
+        let identity = api(ChannelType::Siliconflow, ChannelApiId::Embeddings);
+        for request in [
+            json!({"model":"future/embedding","input":"hello"}),
+            json!({"model":"future/embedding","input":["hello","world"],"encoding_format":"base64","dimensions":256}),
+        ] {
+            validate_embeddings_request(&request, identity).unwrap();
+        }
+        for request in [
+            json!({"model":"future/embedding","input":[]}),
+            json!({"model":"future/embedding","input":[1,2]}),
+            json!({"model":"future/embedding","input":{"text":"hello"}}),
+            json!({"model":"future/embedding","input":{"image":"https://example.test/i.png"}}),
+            json!({"model":"future/embedding","input":"hello","encoding_format":"hex"}),
+            json!({"model":"future/embedding","input":"hello","dimensions":0}),
+            json!({"model":"future/embedding","input":"hello","stream":true}),
+        ] {
+            let error = validate_embeddings_request(&request, identity).unwrap_err();
+            assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
+        }
+    }
+
+    #[test]
+    fn siliconflow_rerank_is_text_only_and_bounds_all_declared_controls() {
+        let identity = api(ChannelType::Siliconflow, ChannelApiId::Rerank);
+        validate_rerank_request(
+            &json!({
+                "model":"future/reranker",
+                "query":"gateway",
+                "documents":["first","second"],
+                "instruction":"rank for relevance",
+                "top_n":2,
+                "return_documents":true,
+                "max_chunks_per_doc":1024,
+                "overlap_tokens":80
+            }),
+            identity,
+        )
+        .unwrap();
+        for request in [
+            json!({"model":"reranker","query":"","documents":["one"]}),
+            json!({"model":"reranker","query":{"text":"q"},"documents":["one"]}),
+            json!({"model":"reranker","query":"q","documents":[]}),
+            json!({"model":"reranker","query":"q","documents":[{"text":"one"}]}),
+            json!({"model":"reranker","query":"q","documents":[{"image":"url"}]}),
+            json!({"model":"reranker","query":"q","documents":["one"],"instruction":""}),
+            json!({"model":"reranker","query":"q","documents":["one"],"top_n":0}),
+            json!({"model":"reranker","query":"q","documents":["one"],"return_documents":"yes"}),
+            json!({"model":"reranker","query":"q","documents":["one"],"max_chunks_per_doc":0}),
+            json!({"model":"reranker","query":"q","documents":["one"],"overlap_tokens":81}),
+            json!({"model":"reranker","query":"q","documents":["one"],"stream":true}),
+        ] {
+            let error = validate_rerank_request(&request, identity).unwrap_err();
+            assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
+        }
+    }
+
+    #[test]
+    fn openrouter_embeddings_accept_the_four_declared_input_forms() {
+        let api = api(ChannelType::Openrouter, ChannelApiId::Embeddings);
+        for input in [
+            json!("a text"),
+            json!(["first", "second"]),
+            json!([1, 2, 3]),
+            json!([[1, 2], [3, 4]]),
+        ] {
+            assert!(
+                validate_embeddings_request(
+                    &json!({
+                        "model": "m",
+                        "input": input,
+                        "encoding_format": "base64",
+                        "dimensions": 256,
+                        "input_type": "search_query"
+                    }),
+                    api
+                )
+                .is_ok(),
+                "{input} must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn openrouter_embeddings_refuse_unverified_inputs_and_controls() {
+        let api = api(ChannelType::Openrouter, ChannelApiId::Embeddings);
+        for (label, body) in [
+            (
+                "multimodal_object",
+                json!({"model":"m","input":[{"content":[{"type":"text","text":"x"}]}]}),
+            ),
+            (
+                "heterogeneous_array",
+                json!({"model":"m","input":["text", 7]}),
+            ),
+            ("non_integer_token", json!({"model":"m","input":[1.5, 2]})),
+            ("empty_string", json!({"model":"m","input":""})),
+            ("stream", json!({"model":"m","input":"x","stream":true})),
+            (
+                "unknown_field",
+                json!({"model":"m","input":"x","provider":{"only":["p"]}}),
+            ),
+            (
+                "bad_encoding",
+                json!({"model":"m","input":"x","encoding_format":"int8"}),
+            ),
+            (
+                "bad_dimensions",
+                json!({"model":"m","input":"x","dimensions":0}),
+            ),
+            (
+                "bad_input_type",
+                json!({"model":"m","input":"x","input_type":""}),
+            ),
+        ] {
+            assert!(
+                validate_embeddings_request(&body, api).is_err(),
+                "{label} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn openrouter_rerank_is_text_only_and_bounded() {
+        let api = api(ChannelType::Openrouter, ChannelApiId::Rerank);
+        assert!(
+            validate_rerank_request(
+                &json!({
+                    "model": "m",
+                    "query": "what is the capital",
+                    "documents": ["Paris", "Berlin"],
+                    "top_n": 2,
+                    "return_documents": true
+                }),
+                api
+            )
+            .is_ok()
+        );
+        for (label, body) in [
+            (
+                "object_documents",
+                json!({"model":"m","query":"q","documents":[{"text":"x"}]}),
+            ),
+            (
+                "single_string_documents",
+                json!({"model":"m","query":"q","documents":"text"}),
+            ),
+            (
+                "empty_documents",
+                json!({"model":"m","query":"q","documents":[]}),
+            ),
+            (
+                "unknown_field",
+                json!({"model":"m","query":"q","documents":["t"],"instruction":"x"}),
+            ),
+            (
+                "zero_top_n",
+                json!({"model":"m","query":"q","documents":["t"],"top_n":0}),
+            ),
+            (
+                "non_boolean_return_documents",
+                json!({"model":"m","query":"q","documents":["t"],"return_documents":"yes"}),
+            ),
+        ] {
+            assert!(
+                validate_rerank_request(&body, api).is_err(),
+                "{label} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn openrouter_utility_responses_require_ordered_results_and_encoding() {
+        let fixture = |name: &str| -> serde_json::Value {
+            serde_json::from_str(match name {
+                "float" => include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../crates/transform/src/transform/testdata/zen_sources/openrouter-embeddings-response.json"
+                )),
+                "base64" => include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../crates/transform/src/transform/testdata/zen_sources/openrouter-embeddings-base64-response.json"
+                )),
+                _ => include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../crates/transform/src/transform/testdata/zen_sources/openrouter-rerank-response.json"
+                )),
+            })
+            .unwrap()
+        };
+        for response in [fixture("float"), fixture("base64")] {
+            assert!(validate_openrouter_utility_response(
+                &response,
+                super::UtilityResponseKind::Embeddings
+            ));
+        }
+        let rerank = fixture("rerank");
+        assert!(validate_openrouter_utility_response(
+            &rerank,
+            super::UtilityResponseKind::Rerank
+        ));
+        // `search_units` is platform billing metadata and never changes the
+        // shape check.
+        assert_eq!(rerank["usage"]["search_units"], 1);
+        for (label, kind, response) in [
+            (
+                "misordered_index",
+                super::UtilityResponseKind::Embeddings,
+                json!({"data":[{"index":1,"embedding":[0.1]},{"index":0,"embedding":[0.2]}]}),
+            ),
+            (
+                "empty_vectors",
+                super::UtilityResponseKind::Embeddings,
+                json!({"data":[{"index":0,"embedding":[]}]}),
+            ),
+            (
+                "non_numeric_vector",
+                super::UtilityResponseKind::Embeddings,
+                json!({"data":[{"index":0,"embedding":["NaN"]}]}),
+            ),
+            (
+                "duplicate_rerank_index",
+                super::UtilityResponseKind::Rerank,
+                json!({"results":[
+                    {"index":0,"relevance_score":0.9},
+                    {"index":0,"relevance_score":0.5}
+                ]}),
+            ),
+            (
+                "missing_score",
+                super::UtilityResponseKind::Rerank,
+                json!({"results":[{"index":0}]}),
+            ),
+            (
+                "document_without_text",
+                super::UtilityResponseKind::Rerank,
+                json!({"results":[{"index":0,"relevance_score":0.9,"document":{"image":"https://x.invalid/a.png"}}]}),
+            ),
+        ] {
+            assert!(
+                !validate_openrouter_utility_response(&response, kind),
+                "{label} must be refused"
+            );
+        }
+        // A rerank response without documents is valid when the caller did not
+        // ask for them.
+        assert!(validate_openrouter_utility_response(
+            &json!({"results":[{"index":2,"relevance_score":0.5}]}),
+            super::UtilityResponseKind::Rerank
+        ));
+    }
+
+    #[test]
+    fn siliconflow_utility_responses_require_indexed_vectors_or_scores() {
+        assert!(validate_siliconflow_utility_response(
+            &json!({"data":[{"index":0,"embedding":[0.1,-0.2]},{"index":1,"embedding":"ZmFrZQ=="}],"metadata":{"kept":true}}),
+            super::UtilityResponseKind::Embeddings,
+        ));
+        assert!(validate_siliconflow_utility_response(
+            &json!({"results":[{"index":0,"relevance_score":0.9,"document":{"text":"first"}}],"meta":{"kept":true}}),
+            super::UtilityResponseKind::Rerank,
+        ));
+        for (kind, response) in [
+            (
+                super::UtilityResponseKind::Embeddings,
+                json!({"data":[{"index":0,"embedding":[]}]}),
+            ),
+            (
+                super::UtilityResponseKind::Rerank,
+                json!({"results":[{"index":0,"relevance_score":"private"}]}),
+            ),
+        ] {
+            assert!(!validate_siliconflow_utility_response(&response, kind));
+        }
+    }
+
+    #[test]
+    fn newapi_text_utility_validates_original_field_names_and_indices() {
+        let embedding = api(ChannelType::NewApi, ChannelApiId::Embeddings);
+        for input in [json!("text"), json!(["first", "second"])] {
+            assert!(
+                validate_embeddings_request(
+                    &json!({"model":"m","input":input,"dimensions":2,"encoding_format":"float"}),
+                    embedding
+                )
+                .is_ok()
+            );
+        }
+        for input in [
+            json!([1, 2]),
+            json!({"image":"data:image/png;base64,AA=="}),
+            json!(["text", 1]),
+        ] {
+            assert!(
+                validate_embeddings_request(&json!({"model":"m","input":input}), embedding)
+                    .is_err()
+            );
+        }
+        for bad in [
+            json!({"dimensions":0}),
+            json!({"encoding_format":"hex"}),
+            json!({"stream":true}),
+        ] {
+            let mut request = json!({"model":"m","input":"text"});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(validate_embeddings_request(&request, embedding).is_err());
+        }
+        let rerank = api(ChannelType::NewApi, ChannelApiId::Rerank);
+        assert!(validate_rerank_request(&json!({"model":"m","query":"query","documents":["first","second"],"top_n":1,"return_documents":false,"max_chunk_per_doc":0,"overlap_tokens":1000}), rerank).is_ok());
+        for bad in [
+            json!({"max_chunks_per_doc":1}),
+            json!({"max_chunk_per_doc":-1}),
+            json!({"overlap_tokens":"80"}),
+            json!({"top_n":3}),
+            json!({"documents":[{"text":"object"}]}),
+        ] {
+            let mut request = json!({"model":"m","query":"query","documents":["first","second"]});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(validate_rerank_request(&request, rerank).is_err());
+        }
+        assert!(validate_newapi_utility_response(
+            &json!({"data":[{"index":1,"embedding":[0.3,0.4]},{"index":0,"embedding":[0.1,0.2]}]}),
+            super::UtilityResponseKind::Embeddings
+        ));
+        assert!(!validate_newapi_utility_response(
+            &json!({"data":[{"index":1,"embedding":[0.3]},{"index":1,"embedding":[0.1]}]}),
+            super::UtilityResponseKind::Embeddings
+        ));
+        assert!(validate_newapi_utility_response(
+            &json!({"results":[{"index":1,"relevance_score":0.8}]}),
+            super::UtilityResponseKind::Rerank
+        ));
+        assert!(!validate_newapi_utility_response(
+            &json!({"results":[{"index":1,"relevance_score":"bad"}]}),
+            super::UtilityResponseKind::Rerank
+        ));
     }
 }

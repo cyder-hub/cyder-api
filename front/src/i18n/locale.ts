@@ -11,7 +11,7 @@ const INTL_LOCALE_BY_APP_LOCALE: Record<AppLocale, string> = {
 
 function getAppLocaleStorage(): Storage | null {
   try {
-    return globalThis.localStorage ?? null;
+    return typeof window === "undefined" ? null : window.localStorage;
   } catch {
     return null;
   }

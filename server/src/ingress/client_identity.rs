@@ -6,20 +6,20 @@ use std::{
 
 use axum::{
     body::Body,
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, Request},
     http::HeaderMap,
     middleware::Next,
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use ipnet::IpNet;
 
-use crate::{
-    config::ClientIdentityConfig,
-    proxy::{
+use {
+    crate::config::ClientIdentityConfig,
+    crate::proxy::{
         ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode,
         ProxyRequestContext, ResponseVisibility,
     },
-    schema::enum_def::DownstreamProtocol,
+    cyder_domain::enums::DownstreamProtocol,
 };
 
 const FORWARDED: &str = "forwarded";
@@ -248,31 +248,6 @@ impl ClientIdentityResolver {
     }
 }
 
-pub async fn manager_client_identity_middleware(
-    State(resolver): State<Arc<ClientIdentityResolver>>,
-    mut request: Request<Body>,
-    next: Next,
-) -> Response {
-    match resolve_http_request(&resolver, &request, "manager") {
-        Ok(identity) => {
-            request.extensions_mut().insert(identity);
-            next.run(request).await
-        }
-        Err(HttpClientIdentityError::MissingConnectInfo) => {
-            crate::controller::BaseError::InternalServerError(Some(
-                "client identity unavailable".to_string(),
-            ))
-            .into_response()
-        }
-        Err(HttpClientIdentityError::InvalidForwardingMetadata) => {
-            crate::controller::BaseError::ParamInvalid(Some(
-                "invalid client forwarding metadata".to_string(),
-            ))
-            .into_response()
-        }
-    }
-}
-
 pub async fn proxy_client_identity_middleware(
     resolver: Arc<ClientIdentityResolver>,
     downstream_protocol: DownstreamProtocol,
@@ -284,18 +259,20 @@ pub async fn proxy_client_identity_middleware(
             request.extensions_mut().insert(identity);
             next.run(request).await
         }
-        Err(HttpClientIdentityError::MissingConnectInfo) => proxy_client_identity_error_response(
-            &request,
-            downstream_protocol,
-            ProxyError::gateway(
-                ProxyErrorCode::ServerError,
-                ExecutionStage::Receive,
-                ResponseVisibility::NotVisible,
-                None,
-                "client identity unavailable",
-            ),
-        ),
-        Err(HttpClientIdentityError::InvalidForwardingMetadata) => {
+        Err(ClientIdentityRequestError::MissingConnectInfo) => {
+            proxy_client_identity_error_response(
+                &request,
+                downstream_protocol,
+                ProxyError::gateway(
+                    ProxyErrorCode::ServerError,
+                    ExecutionStage::Receive,
+                    ResponseVisibility::NotVisible,
+                    None,
+                    "client identity unavailable",
+                ),
+            )
+        }
+        Err(ClientIdentityRequestError::InvalidForwardingMetadata) => {
             proxy_client_identity_error_response(
                 &request,
                 downstream_protocol,
@@ -320,21 +297,21 @@ fn proxy_client_identity_error_response(
         .extensions()
         .get::<Arc<ProxyRequestContext>>()
         .expect("proxy client identity must run after request identity middleware");
-    ProtocolErrorResponseAdapter::new(downstream_protocol, request_context.request_id.clone())
+    ProtocolErrorResponseAdapter::for_request(downstream_protocol, Arc::clone(request_context))
         .proxy_error_response(error)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HttpClientIdentityError {
+pub(crate) enum ClientIdentityRequestError {
     MissingConnectInfo,
     InvalidForwardingMetadata,
 }
 
-fn resolve_http_request(
+pub(crate) fn resolve_http_request(
     resolver: &ClientIdentityResolver,
     request: &Request<Body>,
     surface: &'static str,
-) -> Result<ClientIdentity, HttpClientIdentityError> {
+) -> Result<ClientIdentity, ClientIdentityRequestError> {
     let Some(ConnectInfo(peer_addr)) = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -345,7 +322,7 @@ fn resolve_http_request(
             surface = surface,
             reason = "missing_connect_info",
         );
-        return Err(HttpClientIdentityError::MissingConnectInfo);
+        return Err(ClientIdentityRequestError::MissingConnectInfo);
     };
 
     resolver
@@ -365,7 +342,7 @@ fn resolve_http_request(
                 forwarded_header_count = forwarded_header_count,
                 x_forwarded_for_header_count = x_forwarded_for_header_count,
             );
-            HttpClientIdentityError::InvalidForwardingMetadata
+            ClientIdentityRequestError::InvalidForwardingMetadata
         })
 }
 

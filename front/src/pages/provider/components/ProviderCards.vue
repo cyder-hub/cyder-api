@@ -1,112 +1,23 @@
-<template>
-  <div class="grid grid-cols-1 gap-3">
-    <MobileCrudCard
-      v-for="provider in providers"
-      :key="provider.id"
-      :title="provider.name"
-      :description="provider.provider_key"
-    >
-      <template #header>
-        <div class="flex items-center gap-2">
-          <Badge :class="providerStateClass(provider)" class="font-mono text-[11px]">
-            {{ providerStateLabel(provider) }}
-          </Badge>
-          <Badge
-            v-if="runtimeLevels[provider.id]"
-            :class="runtimeBadgeClass(runtimeLevels[provider.id])"
-            class="font-mono text-[11px]"
-          >
-            {{ runtimeLevelLabel(runtimeLevels[provider.id]) }}
-          </Badge>
-        </div>
-      </template>
-
-      <div class="grid grid-cols-1 gap-2 text-xs text-gray-500">
-        <div class="flex items-center justify-between rounded-lg border border-gray-100 px-3 py-2.5">
-          <span>{{ t("providerPage.table.name") }}</span>
-          <span class="max-w-[12rem] truncate font-mono text-gray-700">
-            {{ provider.name }}
-          </span>
-        </div>
-        <div class="flex items-center justify-between rounded-lg border border-gray-100 px-3 py-2.5">
-          <span>{{ t("providerPage.table.key") }}</span>
-          <span class="max-w-[12rem] truncate font-mono text-gray-700">
-            {{ provider.provider_key }}
-          </span>
-        </div>
-        <div class="rounded-lg border border-gray-100 px-3 py-2.5">
-          <div class="flex items-center justify-between gap-3">
-            <span>{{ t("providerPage.table.sources") }}</span>
-            <div class="flex min-w-0 items-center gap-2">
-              <Badge variant="outline" class="font-mono text-[10px]">
-                {{ t("providerPage.sources.count", { count: provider.source_count }) }}
-              </Badge>
-              <span class="font-mono text-gray-700">
-                {{ t("providerPage.sources.enabled", { count: provider.enabled_source_count }) }}
-              </span>
-            </div>
-          </div>
-          <div v-if="provider.default_source_id" class="mt-2 text-right">
-            <span class="font-mono text-[11px] text-gray-500">
-              {{ provider.default_source_profile_type }} · #{{ provider.default_source_id }}
-            </span>
-          </div>
-          <Badge v-else class="mt-2 border-amber-200 bg-amber-50 font-mono text-[10px] text-amber-700 hover:bg-amber-50">
-            {{ t("providerPage.sources.noDefault") }}
-          </Badge>
-        </div>
-      </div>
-
-      <template #actions>
-        <Button
-          variant="ghost"
-          size="sm"
-          class="w-full justify-center"
-          @click="$emit('edit', provider)"
-        >
-          <Server class="mr-1.5 h-3.5 w-3.5" />
-          {{ t("common.edit") }}
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          class="w-full justify-center text-gray-600"
-          @click="$emit('sources', provider)"
-        >
-          <Network class="mr-1.5 h-3.5 w-3.5" />
-          {{ t("providerPage.sources.manage") }}
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          class="w-full justify-center text-gray-600 hover:text-gray-900"
-          @click="$emit('runtime', provider)"
-        >
-          <Activity class="mr-1.5 h-3.5 w-3.5" />
-          {{ t("providerPage.viewRuntime") }}
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          class="w-full justify-center text-gray-400 hover:text-red-600"
-          @click="$emit('delete', provider)"
-        >
-          <Trash2 class="mr-1.5 h-3.5 w-3.5" />
-          {{ t("common.delete") }}
-        </Button>
-      </template>
-    </MobileCrudCard>
-  </div>
-</template>
-
 <script setup lang="ts">
+import { MoreHorizontal } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
-import { Activity, Network, Server, Trash2 } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { ProviderSummaryItem } from "@/services/types";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import type {
+  ProviderBalanceItemResult,
+  ProviderSummaryItem,
+} from "@/services/types";
+import ProviderBalanceCell from "./ProviderBalanceCell.vue";
 import type {
   ProviderBadgeClassResolver,
   ProviderLabelResolver,
@@ -122,14 +33,96 @@ defineProps<{
   providerStateClass: ProviderBadgeClassResolver;
   runtimeLevelLabel: RuntimeLabelResolver;
   runtimeBadgeClass: RuntimeBadgeClassResolver;
+  balances: Record<number, ProviderBalanceItemResult>;
+  balanceLoading: boolean;
+  deletingProviderId: number | null;
 }>();
 
 defineEmits<{
+  view: [provider: ProviderSummaryItem];
   edit: [provider: ProviderSummaryItem];
-  sources: [provider: ProviderSummaryItem];
-  runtime: [provider: ProviderSummaryItem];
+  records: [provider: ProviderSummaryItem];
+  balanceDetails: [provider: ProviderSummaryItem];
   delete: [provider: ProviderSummaryItem];
 }>();
 
 const { t } = useI18n();
 </script>
+
+<template>
+  <div class="grid grid-cols-1 gap-3">
+    <MobileCrudCard
+      v-for="provider in providers"
+      :key="provider.id"
+      :title="provider.name"
+      :description="provider.provider_key"
+    >
+      <template #title>
+        <Button
+          variant="link"
+          class="h-auto max-w-full truncate p-0 text-left font-semibold text-gray-900 sm:h-auto"
+          @click="$emit('view', provider)"
+        >
+          {{ provider.name }}
+        </Button>
+      </template>
+      <template #header>
+        <div class="flex flex-wrap items-center justify-end gap-1.5">
+          <Badge :class="['gap-1.5 font-medium', providerStateClass(provider)]">
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              :class="provider.is_enabled ? 'bg-emerald-500' : 'bg-gray-400'"
+            />
+            {{ providerStateLabel(provider) }}
+          </Badge>
+          <Badge v-if="runtimeLevels[provider.id]" :class="['gap-1.5 font-medium', runtimeBadgeClass(runtimeLevels[provider.id])]">
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              :class="runtimeLevels[provider.id] === 'degraded' ? 'bg-orange-500' : runtimeLevels[provider.id] === 'healthy' ? 'bg-emerald-500' : 'bg-gray-400'"
+            />
+            {{ runtimeLevelLabel(runtimeLevels[provider.id]) }}
+          </Badge>
+        </div>
+      </template>
+
+      <div class="flex flex-wrap gap-1.5">
+        <Badge variant="outline" class="border-gray-200/80 bg-gray-50/80 font-medium text-gray-700">
+          {{ t(`providerEditPage.channel.types.${provider.channel_type}`) }}
+        </Badge>
+      </div>
+
+      <div class="flex items-center justify-between gap-3 border-t border-gray-100 pt-3">
+        <span class="text-xs text-gray-500">{{ t("providerPage.table.balance") }}</span>
+        <ProviderBalanceCell
+          :provider="provider"
+          :result="balances[provider.id]"
+          :loading="balanceLoading"
+          @details="$emit('balanceDetails', $event)"
+        />
+      </div>
+
+      <template #actions>
+        <div class="flex w-full items-center justify-end gap-1">
+          <Button variant="ghost" size="sm" @click="$emit('view', provider)">{{ t("common.view") }}</Button>
+          <Button variant="ghost" size="sm" @click="$emit('records', provider)">{{ t("providerPage.viewRecords") }}</Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="icon-sm" :aria-label="t('common.more')"><MoreHorizontal /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuGroup>
+                <DropdownMenuItem @select="$emit('edit', provider)">{{ t("common.edit") }}</DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem variant="destructive" :disabled="deletingProviderId !== null" @select="$emit('delete', provider)">
+                  {{ t("common.delete") }}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </template>
+    </MobileCrudCard>
+  </div>
+</template>

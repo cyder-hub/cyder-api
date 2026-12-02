@@ -1,18 +1,13 @@
 #!/bin/sh
 set -eu
+umask 077
 
-DATA_DIR="${CYDER_DATA_DIR:-/data/cyder}"
-export CYDER_DATA_DIR="$DATA_DIR"
+BINARY=/opt/cyder/bin/cyder-api
 
-mkdir -p \
-  "$DATA_DIR/config" \
-  "$DATA_DIR/db" \
-  "$DATA_DIR/storage" \
-  /tmp/cyder-api
-
-if [ "$(id -u)" = "0" ]; then
-  chown -R cyder:cyder "$DATA_DIR" /tmp/cyder-api
-  exec su-exec cyder "$@"
-fi
+case "${1:-}" in
+  serve|check|config|-h|--help|-*)
+    set -- "$BINARY" "$@"
+    ;;
+esac
 
 exec "$@"

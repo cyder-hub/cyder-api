@@ -23,7 +23,7 @@ export const getProviderById = (
 export const buildModelOptions = (models: ModelSummaryItem[]) =>
   models.map((model) => ({
     value: model.id,
-    label: `${model.provider_key} / ${model.model_name}`,
+    label: `${model.provider_key} / ${model.public_name}`,
     providerId: model.provider_id,
     providerName: model.provider_name,
     isEnabled: model.is_enabled,
@@ -32,7 +32,7 @@ export const buildModelOptions = (models: ModelSummaryItem[]) =>
 export const buildModelNameById = (models: ModelSummaryItem[]) => {
   const map = new Map<number, string>();
   for (const model of models) {
-    map.set(model.id, `${model.provider_key} / ${model.model_name}`);
+    map.set(model.id, `${model.provider_key} / ${model.public_name}`);
   }
   return map;
 };

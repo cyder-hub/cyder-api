@@ -1,7 +1,7 @@
 import { resolveIntlLocale } from "../i18n/locale.ts";
 
 export function formatNumberValue(
-  value: number,
+  value: number | bigint,
   options?: Intl.NumberFormatOptions,
   locale?: string | null,
 ): string {

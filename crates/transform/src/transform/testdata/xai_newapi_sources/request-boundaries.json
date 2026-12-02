@@ -1,0 +1,65 @@
+{
+  "xai_chat_visible_budget": {
+    "request": {"model": "synthetic-chat", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 64},
+    "expected": "accept as a visible-text budget only"
+  },
+  "xai_responses_total_budget": {
+    "request": {"model": "synthetic-responses", "input": "hello", "max_output_tokens": 64, "store": false},
+    "expected": "accept as a total output budget including reasoning"
+  },
+  "xai_responses_to_chat_budget": {
+    "request": {"model": "synthetic-responses", "input": "hello", "max_output_tokens": 64},
+    "candidate": "xAI chat_completions",
+    "expected": "reject candidate; do not rename total budget to visible budget"
+  },
+  "xai_image_tool": {
+    "request": {"model": "synthetic-responses", "input": "draw", "tools": [{"type": "image_generation", "action": "generate"}]},
+    "expected_outbound_tool": {"type": "image_generation", "action": "generate"},
+    "expected": "requires local same-Provider HOSTED_IMAGE_TOOL default binding and ACL"
+  },
+  "xai_explicit_tool_model": {
+    "request": {"model": "synthetic-responses", "input": "draw", "tools": [{"type": "image_generation", "model": "synthetic-tool"}]},
+    "expected": "reject before dispatch, including post-Patch version"
+  },
+  "newapi_unsupported_hosted_tool": {
+    "request": {"model": "synthetic-responses", "input": "search", "tools": [{"type": "web_search_preview"}]},
+    "expected": "reject before dispatch"
+  },
+  "remote_state_and_file": [
+    {"request": {"previous_response_id": "resp_remote"}, "expected": "reject before dispatch"},
+    {"request": {"background": true}, "expected": "reject before dispatch"},
+    {"request": {"input": [{"type": "input_file", "file_id": "file_remote"}]}, "expected": "reject before dispatch"}
+  ],
+  "business_json_same_names": {
+    "request": {
+      "model": "synthetic-responses",
+      "input": "explain",
+      "tools": [{
+        "type": "function",
+        "name": "inspect",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "model": {"type": "string"},
+            "background": {"type": "boolean"},
+            "file_id": {"type": "string"}
+          }
+        }
+      }],
+      "prior_message": {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "inspect", "arguments": "{\"model\":\"business-value\",\"background\":true,\"file_id\":\"invoice-7\"}"}}]}
+    },
+    "expected": "preserve opaque schema and function argument content; do not recursively reject or delete business keys"
+  },
+  "xai_image_rejections": [
+    {"request": {"n": 11}, "expected": "reject"},
+    {"request": {"stream": true}, "expected": "reject"},
+    {"request": {"size": "1024x1024"}, "expected": "reject unproven pixel mapping"},
+    {"request": {"image": ["https://example.invalid/one.png"], "aspect_ratio": "16:9"}, "expected": "reject single-reference explicit ratio"},
+    {"request": {"mask": "data:image/png;base64,c3ludGhldGlj"}, "expected": "reject"}
+  ],
+  "newapi_image_rejections": [
+    {"request": {"n": 129}, "expected": "reject"},
+    {"request": {"image": "file_remote"}, "expected": "reject remote file id"},
+    {"request": {"async": true}, "expected": "reject asynchronous task control"}
+  ]
+}

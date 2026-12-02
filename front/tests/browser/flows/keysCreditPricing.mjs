@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { wait } from "../helpers/cdp.mjs";
+
+export async function keysCreditPricing({ app, page, actors, messages: m, userId, report }) {
+  for (const actor of actors) {
+    await page.viewport(actor.role === "user" ? 390 : 1440, actor.role === "user" ? 844 : 1000);
+    await page.login(actor.name, actor.password);
+    await page.navigate("/app/account/keys");
+    await page.wait("!!document.querySelector('[data-open-key-create]:not(:disabled)')", "owned Key capacity");
+    await page.click("[data-open-key-create]");
+    await page.wait("!!document.querySelector('#self-key-name')", "owned Key editor");
+    const name = `Browser lifecycle ${actor.role}`;
+    await page.fill("#self-key-name", name);
+    const before = page.requests.length;
+    await page.click('button[form="self-key-create"]');
+    await page.wait("!!document.querySelector('[role=dialog] textarea[readonly]')", "one-time issued Key");
+    const first = await page.eval("document.querySelector('[role=dialog] textarea[readonly]').value");
+    assert.ok(first.length > 32);
+    await page.click("[role=dialog] button", m.selfKeys.acknowledge);
+    await page.wait("!document.querySelector('[role=dialog]')", "one-time Key dismissed");
+    assert.equal(await page.eval(`document.documentElement.outerHTML.includes(${JSON.stringify(first)})`), false);
+    await page.eval(`document.querySelectorAll('[data-self-key-row]').forEach(node => { if (node.textContent.includes(${JSON.stringify(name)})) node.setAttribute('data-browser-key',''); })`);
+    await page.click("[data-browser-key] button", m.selfKeys.rotate);
+    await page.wait("!!document.querySelector('[role=alertdialog]')", "Key rotation confirmation");
+    await page.click("[role=alertdialog] button", m.selfKeys.rotate);
+    await page.wait("!!document.querySelector('[role=dialog] textarea[readonly]')", "rotated Key secret");
+    const rotated = await page.eval("document.querySelector('[role=dialog] textarea[readonly]').value");
+    assert.notEqual(first, rotated);
+    for (const [secret, status] of [[first, 401], [rotated, 200]]) {
+      const response = await fetch(app.base + "/ai/models", { headers: { Authorization: `Bearer ${secret}` } });
+      assert.equal(response.status, status, "real proxy observes credential rotation"); await response.text();
+    }
+    await page.click("[role=dialog] button", m.selfKeys.acknowledge);
+    await page.wait("!document.querySelector('[role=dialog]')", "rotation secret cleared");
+    await page.wait(`!![...document.querySelectorAll('[data-self-key-row]')].find(node => node.textContent.includes(${JSON.stringify(name)}))`, "rotated current Key row");
+    await page.eval(`document.querySelectorAll('[data-self-key-row]').forEach(node => { if (node.textContent.includes(${JSON.stringify(name)})) node.setAttribute('data-browser-key',''); })`);
+    await page.click("[data-browser-key] button", m.selfKeys.revoke);
+    await page.wait("!!document.querySelector('[role=alertdialog]')", "Key revocation confirmation");
+    await page.click("[role=alertdialog] button", m.selfKeys.revoke);
+    await page.wait(`![...document.querySelectorAll('[data-self-key-row]')].some(node => node.textContent.includes(${JSON.stringify(name)}))`, "revoked Key removed from active list");
+    const denied = await fetch(app.base + "/ai/models", { headers: { Authorization: `Bearer ${rotated}` } });
+    assert.equal(denied.status, 401); await denied.text();
+    assert.equal(page.requests.slice(before).filter(({ method, url }) => method === "POST" && new URL(url).pathname === "/api/me/keys").length, 1);
+    assert.equal(await page.eval("document.documentElement.scrollWidth <= innerWidth + 1"), true);
+    await page.logout();
+  }
+  report.checks.push("three roles issue/acknowledge/rotate/revoke own Keys; real proxy rejects retired secrets; one creation write and cleared one-time DOM");
+
+  const admin = actors[0], path = `/api/admin/user/${userId}`;
+  const walletBefore = app.ok(await app.api("GET", path, undefined, admin.access), "wallet before browser adjustment").wallet;
+  await page.viewport(1440, 1000);
+  await page.login(admin.name, admin.password);
+  await page.navigate(`/app/admin/user/${userId}`);
+  await page.wait("!!document.querySelector('#detail-nickname')", "admin governed User");
+  await page.click("button", m.userPage.adjustWallet);
+  await page.wait("!!document.querySelector('#wallet-amount')", "wallet adjustment form");
+  await page.fill("#wallet-amount", "0.00001");
+  await page.fill("#wallet-reason", "Synthetic browser adjustment");
+  const beforeAdjustment = page.requests.length;
+  await page.click('button[form="wallet-adjust-form"]');
+  await page.wait("!document.querySelector('#wallet-amount')", "wallet adjustment receipt");
+  const walletAfter = app.ok(await app.api("GET", path, undefined, admin.access), "saved wallet").wallet;
+  assert.equal(BigInt(walletAfter.available_amount_picos) - BigInt(walletBefore.available_amount_picos), 10_000_000n);
+  assert.equal(page.requests.slice(beforeAdjustment).filter(({ method, url }) => method === "POST" && new URL(url).pathname === `${path}/wallet/adjustments`).length, 1);
+  await page.click("button", m.userPage.createPlan);
+  await page.wait("!!document.querySelector('#user-plan-grant')", "native plan editor");
+  await page.fill("#user-plan-grant", "0.00001");
+  await page.fill("#user-plan-cap", "2");
+  await page.click('button[form="user-plan-form"]');
+  await page.wait("!document.querySelector('#user-plan-grant')", "plan saved");
+  await page.wait(`!![...document.querySelectorAll('button')].find(node => node.textContent.trim() === ${JSON.stringify(m.userPage.enablePlan)})`, "new plan is disabled until explicitly enabled");
+  await page.click("button", m.userPage.enablePlan);
+  await page.wait(`!![...document.querySelectorAll('button')].find(node => node.textContent.trim() === ${JSON.stringify(m.userPage.disablePlan)})`, "plan explicitly enabled");
+  await page.click("button", m.userPage.disablePlan);
+  await page.wait("!!document.querySelector('[role=alertdialog]')", "plan disable confirmation");
+  await page.click("[role=alertdialog] button", m.userPage.disablePlan);
+  await page.wait(`!![...document.querySelectorAll('button')].find(node => node.textContent.trim() === ${JSON.stringify(m.userPage.enablePlan)})`, "plan disabled");
+  await page.viewport(390, 844);
+  assert.equal(await page.eval("document.documentElement.scrollWidth <= innerWidth + 1"), true);
+  await page.screenshot("user-credit-mobile");
+  await page.navigate("/app/account"); await page.logout();
+  report.checks.push("admin exact wallet adjustment with one write and saved receipt; native replenishment plan create/disable; mobile User details");
+
+  const manager = actors[1];
+  await page.viewport(1440, 1000);
+  await page.login(manager.name, manager.password);
+  await page.navigate("/app/admin/rate-card/new");
+  await page.wait("!!document.querySelector('[data-rate-card-matrix] input[inputmode=decimal]')", "native price matrix");
+  await page.fill("#rate-card-name", "Browser exact price");
+  await page.eval("document.querySelectorAll('[data-rate-card-matrix] input[inputmode=decimal]').forEach((node, index) => node.setAttribute('data-browser-price', String(index)))");
+  const priceCount = await page.eval("document.querySelectorAll('[data-browser-price]').length");
+  assert.ok(priceCount >= 2);
+  for (let index = 0; index < priceCount; index++) await page.fill(`[data-browser-price="${index}"]`, index ? "0.000002" : "0.000001");
+  const beforePrice = page.requests.length;
+  await page.click("button", m.rateCardNewPage.create);
+  await page.wait("/\\/rate-card\\/edit\\/\\d+$/.test(location.pathname)", "new immutable price version");
+  const cardId = Number(await page.eval("location.pathname.split('/').at(-1)"));
+  const card = app.ok(await app.api("GET", `/api/admin/rate-card/${cardId}`, undefined, manager.access), "saved native Rate Card");
+  assert.equal(card.versions.length, 1);
+  assert.equal(card.versions[0].pricing.standard.base.items[0].unit_price.amount_picos, "1000000");
+  assert.equal(card.versions[0].pricing.standard.base.items[1].unit_price.amount_picos, "2000000");
+  assert.equal(page.requests.slice(beforePrice).filter(({ method, url }) => method === "POST" && new URL(url).pathname === "/api/admin/rate-card").length, 1);
+  await page.viewport(390, 844);
+  assert.equal(await page.eval("document.documentElement.scrollWidth <= innerWidth + 1"), true);
+  await page.screenshot("native-price-mobile");
+  await page.navigate("/app/account"); await page.logout();
+  report.checks.push("manager publishes native immutable Rate Card through real price editor; exact sub-cent pico amounts and single write; mobile readback");
+}

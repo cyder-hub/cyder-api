@@ -1,0 +1,202 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager Pricing Schedule API
+  version: 1.0.0-pre.10
+  description: Shared immutable schedule versions for Rate Card scheduled pricing with independently bound schedule_id and strict calendar JSON. Publishing a new effective version affects every referencing card; retained request evidence keeps the version actually used.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
+x-cyder-operation-audit:
+  actor: Current verified browser session and fixed PricingManagement permission.
+  result: Selected mutations attempt one independent best-effort result after actual business completion; logging failure cannot roll back work or change the response.
+  content: Typed actual changes and exact immutable versions or financial references, with no copied money, private reason, whole DTO or arbitrary error.
+  exclusions: Ordinary queries, previews, explicit or automatic network FX refresh and ordinary unchanged mutations create no record. Manual FX replay creates no duplicate.
+  history: Retained pricing, FX and request financial facts are never rewritten by operation logging.
+paths:
+  /api/admin/pricing-schedule/list:
+    get:
+      summary: List reusable pricing schedules
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: name, in: query, schema: { type: string } }
+        - { name: include_archived, in: query, schema: { type: boolean } }
+      responses: { '200': { description: Schedule page in the standard Manager response envelope; each item uses ScheduleDetail } }
+  /api/admin/pricing-schedule/:
+    post:
+      summary: Create a schedule with its first immutable version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, effective_from, payload]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                description: { type: [string, 'null'] }
+                effective_from: { type: integer, description: Unix milliseconds }
+                payload: { $ref: '#/components/schemas/SchedulePayload' }
+      responses: { '200': { description: Created schedule and version } }
+  /api/admin/pricing-schedule/{id}:
+    get:
+      summary: Read schedule versions and referencing Rate Cards
+      parameters: [ { $ref: '#/components/parameters/ScheduleId' } ]
+      responses: { '200': { description: ScheduleDetail in the standard Manager response envelope, with current/future/historical Rate Card references } }
+    put:
+      summary: Rename, describe, or archive a schedule with revision CAS
+      parameters: [ { $ref: '#/components/parameters/ScheduleId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, name, archive]
+              properties:
+                expected_revision: { type: integer }
+                name: { type: string, minLength: 1, maxLength: 120 }
+                description: { type: [string, 'null'] }
+                archive: { type: boolean }
+      responses: { '200': { description: Updated schedule }, '409': { description: Revision conflict } }
+  /api/admin/pricing-schedule/{id}/version:
+    post:
+      summary: Publish an immutable schedule version
+      parameters: [ { $ref: '#/components/parameters/ScheduleId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, effective_from, payload]
+              properties:
+                expected_revision: { type: integer }
+                effective_from: { type: integer, description: Unix milliseconds }
+                payload: { $ref: '#/components/schemas/SchedulePayload' }
+      responses: { '200': { description: Published version }, '409': { description: Revision or future version conflict } }
+  /api/admin/pricing-schedule/{id}/version/{version_id}/cancel:
+    post:
+      summary: Cancel a future version while preserving referenced Rate Card coverage
+      parameters:
+        - { $ref: '#/components/parameters/ScheduleId' }
+        - { name: version_id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, reason]
+              properties:
+                expected_revision: { type: integer }
+                reason: { type: string }
+      responses: { '200': { description: Cancelled version }, '409': { description: Includes referencing Rate Card versions when cancellation would leave no effective schedule } }
+  /api/admin/pricing-schedule/preview:
+    post:
+      summary: Preview a draft payload or a published version at an absolute time
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pricing_at]
+              properties:
+                pricing_at: { type: integer, description: Unix milliseconds }
+                payload: { $ref: '#/components/schemas/SchedulePayload' }
+                version_id: { type: integer }
+              description: Exactly one of payload and version_id is required.
+      responses: { '200': { description: Local date, time, match result, reason, and rule keys } }
+components:
+  securitySchemes:
+    managerAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    ScheduleId: { name: id, in: path, required: true, schema: { type: integer } }
+  schemas:
+    SchedulePayload:
+      example: {timezone: Asia/Shanghai, rules: [{rule_key: day, name: Day, day_kind: EVERY_DAY, intervals: [{start_minute: 0, end_minute: 1440}]}], include_dates: [], exclude_dates: []}
+      type: object
+      additionalProperties: false
+      required: [timezone, rules, include_dates, exclude_dates]
+      properties:
+        timezone: { type: string, example: Asia/Shanghai }
+        rules:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [rule_key, name, day_kind, intervals]
+            properties:
+              rule_key: { type: string }
+              name: { type: string, minLength: 1, maxLength: 120 }
+              day_kind: { type: string, enum: [EVERY_DAY, MONDAY_TO_FRIDAY, SATURDAY_AND_SUNDAY] }
+              intervals:
+                type: array
+                items:
+                  type: object
+                  required: [start_minute, end_minute]
+                  properties:
+                    start_minute: { type: integer, minimum: 0, maximum: 1439 }
+                    end_minute: { type: integer, minimum: 1, maximum: 1440 }
+        include_dates:
+          type: array
+          description: Exact local dates for the specified rule's intervals; no yearly recurrence. Exclusion takes precedence on a duplicate date.
+          items:
+            type: object
+            required: [date, rule_key]
+            properties:
+              date: { type: string, format: date }
+              rule_key: { type: string }
+        exclude_dates: { type: array, description: Exact local dates excluded for their stated year, items: { type: string, format: date } }
+    ScheduleVersion:
+      type: object
+      required: [id, effective_from, created_at, cancelled_at, cancellation_reason, payload]
+      properties:
+        id: { type: integer, format: int64 }
+        effective_from: { type: integer, format: int64, description: Unix milliseconds }
+        created_at: { type: integer, format: int64, description: Unix milliseconds }
+        cancelled_at: { type: [integer, 'null'], format: int64 }
+        cancellation_reason: { type: [string, 'null'] }
+        payload: { $ref: '#/components/schemas/SchedulePayload' }
+    RateCardReference:
+      type: object
+      required: [rate_card_id, rate_card_name, version_id, effective_from, cancelled_at, phase]
+      properties:
+        rate_card_id: { type: integer, format: int64 }
+        rate_card_name: { type: string }
+        version_id: { type: integer, format: int64 }
+        effective_from: { type: integer, format: int64 }
+        cancelled_at: { type: [integer, 'null'], format: int64 }
+        phase:
+          type: string
+          enum: [CURRENT, FUTURE, HISTORICAL]
+          description: Selected current Rate Card version, uncancelled future version, or retained historical reference, classified against the full card timeline at response time.
+    ScheduleDetail:
+      type: object
+      required: [id, name, description, revision, effective_version_id, future_version_id, archived_at, created_at, updated_at, versions, referencing_rate_cards, current_reference_count, future_reference_count]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, minLength: 1, maxLength: 120, description: Trimmed exact name (at most 120 UTF-8 bytes). Case-sensitive uniqueness includes archived schedules. }
+        description: { type: [string, 'null'] }
+        revision: { type: integer, format: int64 }
+        effective_version_id: { type: [integer, 'null'], format: int64 }
+        future_version_id: { type: [integer, 'null'], format: int64 }
+        archived_at: { type: [integer, 'null'], format: int64 }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+        versions: { type: array, items: { $ref: '#/components/schemas/ScheduleVersion' } }
+        referencing_rate_cards: { type: array, items: { $ref: '#/components/schemas/RateCardReference' } }
+        current_reference_count: { type: integer, minimum: 0, description: Number of references with phase CURRENT. }
+        future_reference_count: { type: integer, minimum: 0, description: Number of references with phase FUTURE. Historical references remain in referencing_rate_cards. }

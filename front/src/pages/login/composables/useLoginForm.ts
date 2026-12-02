@@ -15,14 +15,16 @@ const CHALLENGE_TERMINAL_CODES = new Set([1477, 1478]);
 export function useLoginForm(
   options: UseLoginFormOptions,
 ): UseLoginFormReturn {
-  const stage = ref<LoginStage>("password");
+  const retainedCodes = options.pendingRecoveryCodes?.() ?? null;
+  const stage = ref<LoginStage>(retainedCodes ? "recovery_codes" : "password");
+  const username = ref("");
   const password = ref("");
   const totpCode = ref("");
   const recoveryPassword = ref("");
   const recoveryCode = ref("");
   const recoveryManualSecret = ref("");
   const recoveryOtpauthUri = ref("");
-  const recoveryCodes = ref<string[]>([]);
+  const recoveryCodes = ref<string[]>(retainedCodes ?? []);
   const recoveryCodesSaved = ref(false);
   const remainingSeconds = ref(0);
   const isLoading = ref(false);
@@ -113,7 +115,7 @@ export function useLoginForm(
   };
 
   const submitPassword = async (): Promise<void> => {
-    const result = await options.login(password.value);
+    const result = await options.login(username.value, password.value);
     password.value = "";
     if (result.state === "authenticated") {
       await options.onSuccess();
@@ -145,12 +147,13 @@ export function useLoginForm(
 
   const submitRecoveryCredentials = async (): Promise<void> => {
     const setup = await options.startRecovery(
+      username.value,
       recoveryPassword.value,
       recoveryCode.value,
     );
     recoveryPassword.value = "";
     recoveryCode.value = "";
-    recoveryChallenge = setup.recovery_challenge;
+    recoveryChallenge = setup.setup_challenge;
     recoveryManualSecret.value = setup.manual_secret;
     recoveryOtpauthUri.value = setup.otpauth_uri;
     stage.value = "recovery_totp";
@@ -189,8 +192,9 @@ export function useLoginForm(
     }
     if (stage.value === "recovery_totp") return submitRecoveryTotp();
     if (!recoveryCodesSaved.value) return;
-    clearRecoveryCodes();
+    await options.finishRecovery();
     await options.onSuccess();
+    clearRecoveryCodes();
   };
 
   const handleLogin = async (): Promise<void> => {
@@ -202,7 +206,7 @@ export function useLoginForm(
       await submitCurrentStage();
     } catch (caught) {
       const code = authErrorCode(caught);
-      if (stage.value === "password" && code === 1411) {
+      if (stage.value === "password" && code === 1420) {
         await options.onUninitialized();
         return;
       }
@@ -216,6 +220,7 @@ export function useLoginForm(
     clearChallengeState();
     clearRecoveryCodes();
     password.value = "";
+    username.value = "";
     recoveryPassword.value = "";
     recoveryCode.value = "";
     error.value = null;
@@ -227,6 +232,7 @@ export function useLoginForm(
 
   return {
     stage,
+    username,
     password,
     totpCode,
     recoveryPassword,

@@ -7,9 +7,12 @@ import type {
 
 export function getProviderRuntimeSnapshot(
   params: ProviderRuntimeListParams = {},
+  signal?: AbortSignal,
+  parent?: string,
 ): Promise<ProviderRuntimeSnapshot> {
   const qs = buildProviderRuntimeSnapshotQuery(params);
   return request.get(
-    `/ai/manager/api/provider/runtime/snapshot${qs ? `?${qs}` : ""}`,
+    `/api/admin/provider/runtime/snapshot${qs ? `?${qs}` : ""}`,
+    { signal, _cyderPerformanceParent:parent },
   );
 }

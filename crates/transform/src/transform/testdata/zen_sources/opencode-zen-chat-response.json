@@ -1,0 +1,22 @@
+{
+  "_fixture": "synthetic OpenCode Zen Chat Completions non-stream response",
+  "_source": "https://opencode.ai/docs/en/zen/ ; pinned source 8bf288ecb15263f6a6bf4a82fa806975c6261046",
+  "id": "zen-chat-synthetic-0001",
+  "object": "chat.completion",
+  "created": 1748372400,
+  "model": "example-vendor/example-chat-model",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "message": { "role": "assistant", "content": "Synthetic Zen answer." }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 40,
+    "completion_tokens": 12,
+    "total_tokens": 52,
+    "prompt_tokens_details": { "cached_tokens": 8 }
+  },
+  "cost": "0.000123"
+}

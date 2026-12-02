@@ -1,0 +1,17 @@
+{
+  "id": "msg_synthetic_sf",
+  "type": "message",
+  "role": "assistant",
+  "model": "org/model",
+  "content": [
+    {"type": "thinking", "thinking": "synthetic thought", "signature": "synthetic-signature"},
+    {"type": "text", "text": "answer"}
+  ],
+  "stop_reason": "end_turn",
+  "usage": {
+    "input_tokens": 13,
+    "output_tokens": 9,
+    "cache_creation_input_tokens": 2,
+    "cache_read_input_tokens": 4
+  }
+}

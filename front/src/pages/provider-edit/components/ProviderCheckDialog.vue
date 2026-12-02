@@ -24,10 +24,8 @@ const props = defineProps<{
   open: boolean;
   kind: CheckDialogKind | null;
   targetLabel: string;
-  sourceOptions: CheckOption[];
   modelOptions: CheckOption[];
   apiKeyOptions: CheckOption[];
-  sourceValue: string | null;
   modelValue: string | null;
   apiKeyValue: string | null;
 }>();
@@ -35,16 +33,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   "update:open": [value: boolean];
   confirm: [];
-  "update:sourceValue": [value: string | null];
   "update:modelValue": [value: string | null];
   "update:apiKeyValue": [value: string | null];
 }>();
 
 const { t } = useI18n();
 
-const updateValue = (field: "source" | "model" | "apiKey", value: unknown) => {
+const updateValue = (field: "model" | "apiKey", value: unknown) => {
   const next = typeof value === "string" && value.length > 0 ? value : null;
-  if (field === "source") emit("update:sourceValue", next);
   if (field === "model") emit("update:modelValue", next);
   if (field === "apiKey") emit("update:apiKeyValue", next);
 };
@@ -66,23 +62,6 @@ const updateValue = (field: "source" | "model" | "apiKey", value: unknown) => {
         <p class="rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-3 font-mono text-xs text-gray-700">
           {{ targetLabel }}
         </p>
-
-        <div v-if="kind !== 'source'" class="space-y-1.5">
-          <Label class="text-gray-700">{{ t("providerEditPage.checkDialog.sourceLabel") }}</Label>
-          <Select
-            :model-value="sourceValue ?? undefined"
-            @update:model-value="(value) => updateValue('source', value)"
-          >
-            <SelectTrigger class="w-full">
-              <SelectValue :placeholder="t('providerEditPage.checkDialog.sourcePlaceholder')" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in sourceOptions" :key="option.value" :value="String(option.value)">
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
 
         <div v-if="kind !== 'model'" class="space-y-1.5">
           <Label class="text-gray-700">{{ t("providerEditPage.checkDialog.modelLabel") }}</Label>
@@ -127,7 +106,6 @@ const updateValue = (field: "source" | "model" | "apiKey", value: unknown) => {
           variant="default"
           class="w-full sm:w-auto"
           :disabled="
-            (!sourceValue && kind !== 'source') ||
             (!modelValue && kind !== 'model') ||
             (!apiKeyValue && kind !== 'apiKey')
           "

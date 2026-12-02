@@ -1,0 +1,15 @@
+{
+  "_fixture": "synthetic OpenRouter embeddings response with base64 encoding; the gateway must not decode or reinterpret the vector",
+  "_source": "https://openrouter.ai/docs/api/api-reference/embeddings/submit-an-embedding-request",
+  "id": "embd-synthetic-0002",
+  "object": "list",
+  "model": "example-vendor/example-embedding-model",
+  "data": [
+    { "object": "embedding", "index": 0, "embedding": "AAECAwQFBgcICQoLDA0ODw==" }
+  ],
+  "usage": {
+    "prompt_tokens": 8,
+    "total_tokens": 8,
+    "cost": 0.000002
+  }
+}

@@ -1,300 +1,468 @@
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::Router;
 use chrono::Utc;
+use cyder_domain::id::IdGenerator;
+use cyder_transform::TransformContext;
 use thiserror::Error;
-use tokio_util::sync::CancellationToken;
 
-use crate::config::CONFIG;
-use crate::database::runtime::DatabaseRuntime;
-use crate::proxy::logging::RequestLogPersistedSink;
+use crate::service::account_balance::AccountBalanceService;
+use crate::service::admin::AdminServices;
+use crate::service::admin::user_group::UserGroupAdminService;
+use crate::service::artifact::{
+    ArtifactReader, ArtifactReconciler, ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot,
+    ArtifactWriter,
+};
+use crate::service::auth::AuthService;
 use crate::service::cache::CacheError;
+use crate::service::catalog::CatalogService;
+use crate::service::cost_analysis::CostAnalysisTimezone;
+use crate::service::credit_replenishment::UserCreditReplenishmentService;
+use crate::service::fx_rate::FxRateService;
+use crate::service::image_admission::ImageGenerationAdmission;
+use crate::service::infra::AppInfra;
+use crate::service::lifecycle::{
+    AppLifecycle, InvalidShutdownPhaseTransition, LifecycleSnapshot, LifecycleStartupError,
+    ShutdownCause, ShutdownPhase, TaskFailureCategory, TaskId, TaskState, TaskSupervisionSnapshot,
+};
 use crate::service::metrics::MetricsService;
+use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
+use crate::service::model_diagnostics::ModelDiagnosticsRuntime;
+use crate::service::provider_balance::ProviderBalanceService;
+use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
+use crate::service::runtime::{
+    ProviderKeySelector, RuntimeStateBackendHealth, RuntimeStateBackendOperatorStatus,
+    RuntimeStateBackendStatus, UserGovernanceService,
+};
 use crate::service::secret_encryption::SecretEncryptionService;
+use crate::service::self_account::SelfAccountService;
+use crate::service::sensitive_content::SensitiveContentService;
+use crate::service::user_keys::UserKeyCommandService;
+use crate::service::user_model_access::UserModelAccessService;
+use cyder_database::runtime::DatabaseRuntime;
+use cyder_domain::request_evidence::EvidenceWriterSnapshot;
 
 #[cfg(test)]
-use crate::database::test_support::TestDatabase;
+use cyder_database::test_support::TestDatabase;
 
-use super::admin::AdminServices;
-use super::catalog::CatalogService;
-use super::infra::AppInfra;
-use super::runtime::{
-    ApiKeyGovernanceService, ProviderKeySelector, RuntimeStateBackendBundle,
-    RuntimeStateBackendError, RuntimeStateBackendHealth, RuntimeStateBackendOperatorStatus,
-    RuntimeStateBackendStatus,
-};
-
-pub(crate) struct PersistenceWorkers {
-    cancellation: CancellationToken,
-    handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    started: AtomicBool,
+#[derive(Clone)]
+pub(super) struct PersistenceContext {
+    pub(super) database: Arc<DatabaseRuntime>,
+    pub(super) id_generator: Arc<IdGenerator>,
+    pub(super) evidence_writer: Arc<EvidenceWriter>,
+    pub(super) evidence_finalizer: Arc<EvidenceFinalizer>,
+    pub(super) artifact_writer: Arc<ArtifactWriter>,
+    pub(super) artifact_reader: Arc<ArtifactReader>,
+    pub(super) artifact_reconciler: Arc<ArtifactReconciler>,
+    pub(super) artifact_shutdown_timeout: Duration,
 }
 
-impl PersistenceWorkers {
-    fn new() -> Self {
-        Self {
-            cancellation: CancellationToken::new(),
-            handles: Mutex::new(Vec::new()),
-            started: AtomicBool::new(false),
-        }
-    }
+#[derive(Clone)]
+pub(super) struct ServiceContext {
+    pub(super) infra: Arc<AppInfra>,
+    pub(super) catalog: Arc<CatalogService>,
+    pub(super) fx_rate: Arc<FxRateService>,
+    pub(super) credit_replenishment: Arc<UserCreditReplenishmentService>,
+    pub(super) admin: Arc<AdminServices>,
+    pub(super) auth: Arc<AuthService>,
+    pub(super) metrics: Arc<MetricsService>,
+    pub(super) performance_log: Arc<crate::service::performance_log::PerformanceLog>,
+    pub(super) secret_encryption: Arc<SecretEncryptionService>,
+    pub(super) sensitive_content: Arc<SensitiveContentService>,
+    pub(super) provider_balance: Arc<ProviderBalanceService>,
+    pub(super) account_balance: Arc<AccountBalanceService>,
+    pub(super) model_diagnostics: Arc<ModelDiagnosticsRuntime>,
+    pub(super) user_model_access: Arc<UserModelAccessService>,
+    pub(super) user_group_admin: Arc<UserGroupAdminService>,
+}
 
-    fn start_once(&self) -> bool {
-        self.started
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
+#[derive(Clone)]
+pub(super) struct RuntimeContext {
+    pub(super) provider_key_selector: Arc<ProviderKeySelector>,
+    pub(super) user_governance: Arc<UserGovernanceService>,
+    pub(super) backend_status: Arc<RuntimeStateBackendStatus>,
+    pub(super) backend_health: Arc<RuntimeStateBackendHealth>,
+}
 
-    fn cancellation(&self) -> CancellationToken {
-        self.cancellation.clone()
-    }
+#[derive(Clone)]
+pub(super) struct RequestSettings {
+    pub(super) manager_auth_browser_origin: Option<String>,
+    pub(super) max_body_size: usize,
+    pub(super) timezone: Option<String>,
+    pub(super) cost_analysis_timezone: CostAnalysisTimezone,
+    pub(super) image_generation_admission: Arc<ImageGenerationAdmission>,
+    pub(super) image_sse_response: crate::config::SseResponseConfig,
+}
 
-    fn push(&self, handle: tokio::task::JoinHandle<()>) {
-        self.handles
-            .lock()
-            .expect("persistence worker handle mutex should not be poisoned")
-            .push(handle);
-    }
-
-    async fn stop_and_join(&self, overdue_after: Duration) {
-        self.cancellation.cancel();
-        let handles = std::mem::take(
-            &mut *self
-                .handles
-                .lock()
-                .expect("persistence worker handle mutex should not be poisoned"),
-        );
-        if handles.is_empty() {
-            return;
-        }
-        let task_count = handles.len();
-        let join = async move {
-            for handle in handles {
-                if let Err(error) = handle.await {
-                    crate::error_event!(
-                        "persistence.worker_join_failed",
-                        error = error.to_string(),
-                    );
-                }
-            }
-        };
-        tokio::pin!(join);
-        let overdue = tokio::time::sleep(overdue_after);
-        tokio::pin!(overdue);
-        tokio::select! {
-            () = &mut join => {}
-            () = &mut overdue => {
-                crate::warn_event!(
-                    "persistence.worker_drain_overdue",
-                    worker_count = task_count,
-                    operation_deadline_ms = overdue_after.as_millis(),
-                );
-                join.await;
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn handle_count(&self) -> usize {
-        self.handles
-            .lock()
-            .expect("persistence worker handle mutex should not be poisoned")
-            .len()
-    }
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct TestContext {
+    pub(super) _database: Option<TestDatabase>,
+    pub(super) _artifact_temp_dir: Arc<tempfile::TempDir>,
 }
 
 #[derive(Clone)]
 pub struct AppState {
-    pub database: Arc<DatabaseRuntime>,
-    pub infra: Arc<AppInfra>,
-    pub catalog: Arc<CatalogService>,
-    pub admin: Arc<AdminServices>,
-    pub provider_key_selector: Arc<ProviderKeySelector>,
-    pub api_key_governance: Arc<ApiKeyGovernanceService>,
-    pub metrics: Arc<MetricsService>,
-    pub runtime_backend_status: Arc<RuntimeStateBackendStatus>,
-    pub runtime_backend_health: Arc<RuntimeStateBackendHealth>,
-    pub secret_encryption: Arc<SecretEncryptionService>,
-    pub manager_auth_browser_origin: Option<String>,
-    pub base_path: String,
-    pub max_body_size: usize,
-    pub timezone: Option<String>,
-    pub(crate) persistence_workers: Arc<PersistenceWorkers>,
+    persistence: PersistenceContext,
+    transform: TransformContext,
+    services: ServiceContext,
+    runtime: RuntimeContext,
+    process_metrics: Arc<ProcessMetrics>,
+    prometheus_exporter: Option<Arc<PrometheusExporter>>,
+    settings: RequestSettings,
+    lifecycle: Arc<AppLifecycle>,
     #[cfg(test)]
-    pub(crate) _test_database: Option<TestDatabase>,
+    _test: TestContext,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskStartupError {
+    RegistrationInvariant,
+    CriticalTask,
+}
+
+impl TaskStartupError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RegistrationInvariant => "registration_invariant",
+            Self::CriticalTask => "critical_task",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServeOutcome {
+    ExternalShutdown,
+    CriticalTaskShutdown,
+}
+
+impl ServeOutcome {
+    pub const fn process_exit_code(self) -> u8 {
+        match self {
+            Self::ExternalShutdown => 0,
+            Self::CriticalTaskShutdown => 1,
+        }
+    }
 }
 
 impl AppState {
     #[cfg(not(test))]
-    pub async fn new(database: Arc<DatabaseRuntime>) -> Self {
-        Self::try_new_with_database(database)
+    pub async fn new(database: Arc<DatabaseRuntime>, id_generator: Arc<IdGenerator>) -> Self {
+        crate::service::bootstrap::AppStateBuilder::new(database, id_generator)
+            .build()
             .await
             .expect("failed to initialize app state")
     }
 
     #[cfg(test)]
-    pub async fn new(database: Arc<DatabaseRuntime>) -> Self {
-        Self::try_new_with_database(database, None)
+    pub async fn new(database: Arc<DatabaseRuntime>, id_generator: Arc<IdGenerator>) -> Self {
+        assert!(Arc::ptr_eq(database.id_generator(), &id_generator));
+        crate::service::bootstrap::TestAppStateBuilder::from_runtime(database)
+            .build()
             .await
-            .expect("failed to initialize app state")
     }
 
     #[cfg(test)]
     pub(crate) async fn new_for_test(test_database: TestDatabase) -> Self {
-        let database = test_database.runtime();
-        Self::try_new_with_database(database, Some(test_database))
+        crate::service::bootstrap::TestAppStateBuilder::new(test_database)
+            .build()
             .await
-            .expect("failed to initialize test app state")
     }
 
-    async fn try_new_with_database(
-        database: Arc<DatabaseRuntime>,
-        #[cfg(test)] test_database: Option<TestDatabase>,
-    ) -> Result<Self, RuntimeStateBackendError> {
-        #[cfg(test)]
-        let force_memory_cache = test_database.is_some();
-        #[cfg(not(test))]
-        let force_memory_cache = false;
-        let force_memory_runtime_state = force_memory_cache;
-        let config = CONFIG.clone();
-        #[cfg(test)]
-        let config = {
-            let mut config = config;
-            if test_database.is_some() {
-                config.manager_auth.browser_origin = Some("http://127.0.0.1:29528".to_string());
-            }
-            config
-        };
-
-        #[cfg(test)]
-        let infra = Arc::new(
-            AppInfra::new_with_config(
-                Arc::clone(&database),
-                config.outbound_http.clone(),
-                config.proxy_request.clone(),
-                config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
-            )
-            .await,
-        );
-
-        #[cfg(not(test))]
-        let infra = Arc::new(
-            AppInfra::new_with_config(
-                Arc::clone(&database),
-                config.outbound_http.clone(),
-                config.proxy_request.clone(),
-                config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
-            )
-            .await,
-        );
-        let metrics = Arc::new(MetricsService::new(
-            Arc::clone(&database),
-            config.metrics.clone(),
-        ));
-        let metrics_sink: Arc<dyn RequestLogPersistedSink> = metrics.clone();
-        infra
-            .log_manager()
-            .set_request_log_persisted_sink(metrics_sink);
-
-        let runtime_backend = RuntimeStateBackendBundle::from_config(
-            &config,
-            force_memory_runtime_state,
-            Arc::clone(&database),
-        )
-        .await?;
-        let catalog =
-            Arc::new(CatalogService::new(Arc::clone(&database), force_memory_cache).await);
-        let secret_encryption = Arc::new(SecretEncryptionService::from_config(
-            &config.secret_encryption,
-        ));
-        let admin = Arc::new(
-            AdminServices::new(Arc::clone(&catalog), Arc::clone(&secret_encryption)).await,
-        );
-        let provider_key_selector = ProviderKeySelector::new(
-            Arc::clone(&catalog),
-            Arc::clone(&runtime_backend.provider_key_cursor_store),
-        )
-        .await;
-
-        Ok(Self {
-            database,
-            infra,
-            catalog,
-            admin,
-            provider_key_selector,
-            api_key_governance: Arc::clone(&runtime_backend.api_key_governance),
-            metrics,
-            runtime_backend_status: Arc::new(runtime_backend.status),
-            runtime_backend_health: Arc::new(runtime_backend.health),
-            secret_encryption,
-            manager_auth_browser_origin: config.manager_auth.browser_origin.clone(),
-            base_path: config.base_path.clone(),
-            max_body_size: config.max_body_size,
-            timezone: config.timezone.clone(),
-            persistence_workers: Arc::new(PersistenceWorkers::new()),
+    pub(super) fn from_bootstrap(
+        persistence: PersistenceContext,
+        transform: TransformContext,
+        services: ServiceContext,
+        runtime: RuntimeContext,
+        process_metrics: Arc<ProcessMetrics>,
+        prometheus_exporter: Option<Arc<PrometheusExporter>>,
+        settings: RequestSettings,
+        lifecycle: Arc<AppLifecycle>,
+        #[cfg(test)] test: TestContext,
+    ) -> Self {
+        Self {
+            persistence,
+            transform,
+            services,
+            runtime,
+            process_metrics,
+            prometheus_exporter,
+            settings,
+            lifecycle,
             #[cfg(test)]
-            _test_database: test_database,
-        })
+            _test: test,
+        }
     }
 
-    pub async fn flush_proxy_logs(&self) {
-        self.infra.flush_proxy_logs().await;
+    pub(crate) fn database(&self) -> &Arc<DatabaseRuntime> {
+        &self.persistence.database
     }
 
-    pub async fn shutdown_persistence(&self) {
-        crate::info_event!(
-            "persistence.shutdown_phase_started",
-            phase = "periodic_workers",
-        );
-        self.persistence_workers
-            .stop_and_join(self.database.operation_deadline())
-            .await;
-        crate::info_event!(
-            "persistence.shutdown_phase_completed",
-            phase = "periodic_workers",
-        );
+    pub(crate) fn performance_log(&self) -> &Arc<crate::service::performance_log::PerformanceLog> {
+        &self.services.performance_log
+    }
 
-        crate::info_event!(
-            "persistence.shutdown_phase_started",
-            phase = "request_log_drain",
-        );
-        self.infra.close_and_drain_proxy_logs().await;
-        crate::info_event!(
-            "persistence.shutdown_phase_completed",
-            phase = "request_log_drain",
-        );
+    pub(crate) fn operation_audit(
+        &self,
+    ) -> &Arc<crate::service::operation_audit::OperationAuditService> {
+        &self.services.admin.operation_audit
+    }
 
-        crate::info_event!(
-            "persistence.shutdown_phase_started",
-            phase = "database_runtime",
-        );
-        self.database.close_and_drain().await;
-        crate::info_event!(
-            "persistence.shutdown_phase_completed",
-            phase = "database_runtime",
-        );
+    #[cfg(feature = "test-support")]
+    pub fn take_operation_actors_for_test(
+        &self,
+    ) -> Vec<(
+        cyder_domain::operation_audit::OperationActor,
+        cyder_domain::user::UserOperation,
+    )> {
+        self.operation_audit().take_observed_actors()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn expire_operation_approval_for_test(&self, ticket: uuid::Uuid) {
+        self.auth().expire_approval_for_test(ticket);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fail_operation_catalog_sync_once_for_test(&self) {
+        self.catalog().fail_models_catalog_sync_once_for_test();
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fail_operation_schedule_sync_once_for_test(&self) {
+        self.catalog().fail_pricing_schedule_sync_once_for_test();
+    }
+
+    pub(crate) fn user_keys(&self) -> UserKeyCommandService {
+        UserKeyCommandService::new(
+            Arc::clone(&self.persistence.database),
+            Arc::clone(&self.services.catalog),
+        )
+        .with_operation_records(Arc::clone(self.operation_audit()))
+    }
+
+    pub(crate) fn self_account(&self) -> SelfAccountService {
+        SelfAccountService::new(
+            Arc::clone(&self.persistence.database),
+            Arc::clone(&self.services.auth),
+            Arc::clone(&self.services.secret_encryption),
+            self.user_keys(),
+            Arc::clone(&self.services.catalog),
+            Arc::clone(&self.services.user_model_access),
+            Arc::clone(&self.services.sensitive_content),
+        )
+    }
+
+    pub(crate) fn id_generator(&self) -> &Arc<IdGenerator> {
+        &self.persistence.id_generator
+    }
+
+    pub(crate) fn transform_context(&self) -> &TransformContext {
+        &self.transform
+    }
+
+    pub(crate) fn infra(&self) -> &Arc<AppInfra> {
+        &self.services.infra
+    }
+
+    pub(crate) fn evidence_writer(&self) -> &Arc<EvidenceWriter> {
+        &self.persistence.evidence_writer
+    }
+
+    pub(crate) fn task_supervision_snapshot(&self) -> TaskSupervisionSnapshot {
+        let evidence = self.evidence_writer().snapshot();
+        let artifact = self.artifact_writer().runtime_snapshot();
+        project_task_supervision_snapshot(
+            self.lifecycle.task_supervision_snapshot(),
+            &evidence,
+            &artifact,
+        )
+    }
+
+    pub(crate) fn lifecycle_snapshot(&self) -> LifecycleSnapshot {
+        self.lifecycle.lifecycle_snapshot()
+    }
+
+    pub(crate) fn subscribe_lifecycle(&self) -> tokio::sync::watch::Receiver<LifecycleSnapshot> {
+        self.lifecycle.subscribe_lifecycle()
+    }
+
+    pub(crate) fn proxy_lifecycle(&self) -> Arc<AppLifecycle> {
+        Arc::clone(&self.lifecycle)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn advance_shutdown_phase(
+        &self,
+        phase: ShutdownPhase,
+    ) -> Result<LifecycleSnapshot, InvalidShutdownPhaseTransition> {
+        self.lifecycle.advance_shutdown_phase(phase)
+    }
+
+    pub(crate) fn advance_for_elapsed_shutdown_deadline(&self) -> LifecycleSnapshot {
+        self.lifecycle.advance_for_elapsed_shutdown_deadline()
+    }
+
+    pub(crate) fn evidence_finalizer(&self) -> &Arc<EvidenceFinalizer> {
+        &self.persistence.evidence_finalizer
+    }
+
+    pub(crate) fn catalog(&self) -> &Arc<CatalogService> {
+        &self.services.catalog
+    }
+
+    pub(crate) fn user_model_access(&self) -> &Arc<UserModelAccessService> {
+        &self.services.user_model_access
+    }
+
+    pub(crate) fn user_group_admin(&self) -> &Arc<UserGroupAdminService> {
+        &self.services.user_group_admin
+    }
+
+    pub(crate) fn fx_rate(&self) -> &Arc<FxRateService> {
+        &self.services.fx_rate
+    }
+
+    pub(crate) fn credit_replenishment(&self) -> &Arc<UserCreditReplenishmentService> {
+        &self.services.credit_replenishment
+    }
+
+    pub(crate) fn admin(&self) -> &Arc<AdminServices> {
+        &self.services.admin
+    }
+
+    pub(crate) fn auth(&self) -> &Arc<AuthService> {
+        &self.services.auth
+    }
+
+    pub(crate) fn provider_key_selector(&self) -> &Arc<ProviderKeySelector> {
+        &self.runtime.provider_key_selector
+    }
+
+    pub(crate) fn user_governance(&self) -> &Arc<UserGovernanceService> {
+        &self.runtime.user_governance
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn statistics_metrics_for_test(&self) -> &Arc<MetricsService> {
+        &self.services.metrics
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn disable_unstarted_workers_for_test(&self) {
+        self.lifecycle.disable_unstarted_workers_for_test();
+    }
+
+    pub(crate) fn metrics(&self) -> &Arc<MetricsService> {
+        &self.services.metrics
+    }
+
+    pub(crate) fn process_metrics(&self) -> &Arc<ProcessMetrics> {
+        &self.process_metrics
+    }
+
+    pub(crate) fn prometheus_exporter(&self) -> Option<&Arc<PrometheusExporter>> {
+        self.prometheus_exporter.as_ref()
+    }
+
+    pub(crate) fn secret_encryption(&self) -> &Arc<SecretEncryptionService> {
+        &self.services.secret_encryption
+    }
+    pub(crate) fn sensitive_content(&self) -> &Arc<SensitiveContentService> {
+        &self.services.sensitive_content
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_provider_balance_for_test(&mut self, service: Arc<ProviderBalanceService>) {
+        self.services.provider_balance = service;
+    }
+
+    pub(crate) fn provider_balance(&self) -> &Arc<ProviderBalanceService> {
+        &self.services.provider_balance
+    }
+
+    pub(crate) fn account_balance(&self) -> &Arc<AccountBalanceService> {
+        &self.services.account_balance
+    }
+
+    pub(crate) fn model_diagnostics(&self) -> &Arc<ModelDiagnosticsRuntime> {
+        &self.services.model_diagnostics
+    }
+
+    pub(crate) fn runtime_backend_status(&self) -> &Arc<RuntimeStateBackendStatus> {
+        &self.runtime.backend_status
+    }
+
+    pub(crate) fn runtime_backend_health(&self) -> &Arc<RuntimeStateBackendHealth> {
+        &self.runtime.backend_health
+    }
+
+    pub(crate) fn manager_auth_browser_origin(&self) -> Option<&str> {
+        self.settings.manager_auth_browser_origin.as_deref()
+    }
+
+    pub(crate) const fn max_body_size(&self) -> usize {
+        self.settings.max_body_size
+    }
+
+    pub(crate) fn image_generation_admission(&self) -> &Arc<ImageGenerationAdmission> {
+        &self.settings.image_generation_admission
+    }
+
+    pub(crate) fn image_sse_response(&self) -> &crate::config::SseResponseConfig {
+        &self.settings.image_sse_response
+    }
+
+    pub(crate) fn artifact_writer(&self) -> &Arc<ArtifactWriter> {
+        &self.persistence.artifact_writer
+    }
+
+    pub(crate) fn artifact_reader(&self) -> &Arc<ArtifactReader> {
+        &self.persistence.artifact_reader
+    }
+
+    pub(crate) fn artifact_reconciler(&self) -> &Arc<ArtifactReconciler> {
+        &self.persistence.artifact_reconciler
+    }
+
+    pub(crate) const fn artifact_shutdown_timeout(&self) -> Duration {
+        self.persistence.artifact_shutdown_timeout
+    }
+
+    pub(crate) fn timezone(&self) -> Option<&str> {
+        self.settings.timezone.as_deref()
+    }
+
+    pub(crate) const fn cost_analysis_timezone(&self) -> CostAnalysisTimezone {
+        self.settings.cost_analysis_timezone
+    }
+
+    #[cfg(test)]
+    pub(crate) fn worker_count(&self) -> usize {
+        self.lifecycle.worker_count()
+    }
+
+    pub async fn flush_request_records(&self) {
+        self.evidence_finalizer().flush().await;
+        let _ = self.evidence_writer().flush().await;
+    }
+
+    pub async fn shutdown_persistence(&self) -> Duration {
+        self.lifecycle.shutdown(self).await.remaining_budget
     }
 
     pub async fn runtime_state_backend_operator_status(&self) -> RuntimeStateBackendOperatorStatus {
         let checked_at = Utc::now().timestamp_millis();
-        let runtime_read_error = self.runtime_backend_health.check().await;
-        if let Some(error) = runtime_read_error.as_deref() {
+        let runtime_read_error = self.runtime_backend_health().check().await;
+        if let Some(_error) = runtime_read_error.as_deref() {
             crate::warn_event!(
                 "runtime_state.health_check_failed",
                 component = "runtime_state_backend",
-                backend = self.runtime_backend_status.effective_backend.as_str(),
-                error = error,
+                backend = self.runtime_backend_status().effective_backend.as_str(),
             );
         }
-        let catalog_status = self.catalog.backend_status();
+        let catalog_status = self.catalog().backend_status();
 
-        self.runtime_backend_status.to_operator_status(
+        self.runtime_backend_status().to_operator_status(
             catalog_status.configured_backend,
             catalog_status.effective_backend,
             catalog_status.fallback_reason,
@@ -303,89 +471,107 @@ impl AppState {
         )
     }
 
-    pub fn start_background_workers(self: &Arc<Self>) {
-        if !self.persistence_workers.start_once() {
-            return;
-        }
-        self.spawn_metrics_reconciliation_worker();
-        self.spawn_manager_session_cleanup_worker();
-    }
-
-    fn spawn_metrics_reconciliation_worker(self: &Arc<Self>) {
-        if !self.metrics.config().enabled {
-            return;
-        }
-        let app_state = Arc::clone(self);
-        let interval_seconds = app_state
-            .metrics
-            .config()
-            .reconciliation_worker_interval_seconds
-            .max(1);
-        let cancellation = self.persistence_workers.cancellation();
-        let handle = self.infra.spawn_background_task(async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(interval_seconds));
-            loop {
-                tokio::select! {
-                    biased;
-                    () = cancellation.cancelled() => break,
-                    _ = interval.tick() => {}
-                }
-                let result = app_state.metrics.tick_reconciliation_worker().await;
-                if result.failed > 0 {
-                    crate::warn_event!(
-                        "metrics.reconciliation_worker_tick_degraded",
-                        processed = result.processed,
-                        skipped = result.skipped,
-                        failed = result.failed
-                    );
-                } else if result.processed > 0 || result.skipped > 0 {
-                    crate::debug_event!(
-                        "metrics.reconciliation_worker_tick_completed",
-                        processed = result.processed,
-                        skipped = result.skipped
-                    );
-                }
-            }
-        });
-        self.persistence_workers.push(handle);
-    }
-
-    fn spawn_manager_session_cleanup_worker(self: &Arc<Self>) {
-        let app_state = Arc::clone(self);
-        let cancellation = self.persistence_workers.cancellation();
-        let handle = self.infra.spawn_background_task(async move {
-            let period = std::time::Duration::from_secs(60 * 60);
-            let mut interval =
-                tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-            loop {
-                tokio::select! {
-                    biased;
-                    () = cancellation.cancelled() => break,
-                    _ = interval.tick() => {}
-                }
-                app_state.tick_manager_session_cleanup().await;
-            }
-        });
-        self.persistence_workers.push(handle);
-    }
-
-    async fn tick_manager_session_cleanup(&self) -> Option<usize> {
-        match self.admin.auth.cleanup_expired_instances().await {
-            Ok(removed) => {
-                if removed > 0 {
-                    crate::debug_event!(
-                        "manager.auth.session_cleanup_completed",
-                        removed_sessions = removed
-                    );
-                }
-                Some(removed)
-            }
-            Err(_) => {
-                crate::warn_event!("manager.auth.session_cleanup_failed", reason = "storage");
-                None
+    pub async fn start_background_workers(self: &Arc<Self>) -> Result<(), TaskStartupError> {
+        match self.lifecycle.start(self).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.lifecycle.begin_startup_failure(error);
+                Err(match error {
+                    LifecycleStartupError::RegistrationInvariant => {
+                        TaskStartupError::RegistrationInvariant
+                    }
+                    LifecycleStartupError::CriticalTask(_) => TaskStartupError::CriticalTask,
+                })
             }
         }
+    }
+
+    pub async fn select_shutdown_outcome<F>(&self, external_signal: F) -> ServeOutcome
+    where
+        F: Future<Output = ()>,
+    {
+        serve_outcome(self.lifecycle.select_shutdown_cause(external_signal).await)
+    }
+
+    pub fn notify_external_shutdown(&self) -> ServeOutcome {
+        let cause = self.lifecycle.begin_shutdown(ShutdownCause::ExternalSignal);
+        if self.lifecycle.lifecycle_snapshot().phase == ShutdownPhase::Draining {
+            self.lifecycle
+                .advance_shutdown_phase(ShutdownPhase::RequestGrace)
+                .expect("external shutdown must advance DRAINING to REQUEST_GRACE");
+        }
+        serve_outcome(cause)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admin_mut_for_test(&mut self) -> &mut Arc<AdminServices> {
+        &mut self.services.admin
+    }
+
+    #[cfg(test)]
+    pub(crate) fn secret_encryption_mut_for_test(&mut self) -> &mut Arc<SecretEncryptionService> {
+        &mut self.services.secret_encryption
+    }
+
+    #[cfg(test)]
+    pub(crate) fn infra_mut_for_test(&mut self) -> &mut Arc<AppInfra> {
+        &mut self.services.infra
+    }
+}
+
+fn serve_outcome(cause: ShutdownCause) -> ServeOutcome {
+    match cause {
+        ShutdownCause::ExternalSignal => ServeOutcome::ExternalShutdown,
+        ShutdownCause::CriticalTask(_) => ServeOutcome::CriticalTaskShutdown,
+    }
+}
+
+pub(crate) fn project_task_supervision_snapshot(
+    mut supervision: TaskSupervisionSnapshot,
+    evidence: &EvidenceWriterSnapshot,
+    artifact: &ArtifactRuntimeSnapshot,
+) -> TaskSupervisionSnapshot {
+    let task = supervision.task_mut(TaskId::RequestEvidencePersistence);
+    task.last_success_at = evidence.last_success_at;
+    task.last_failure_at = latest_timestamp(task.last_failure_at, evidence.last_error_at);
+
+    let task = supervision.task_mut(TaskId::RequestArtifactWriter);
+    task.last_success_at = artifact.last_success_at;
+    task.last_failure_at = latest_timestamp(task.last_failure_at, artifact.last_error_at);
+    task.state = artifact_supervision_state(artifact.lifecycle, task.state, task.failure_category);
+
+    supervision.recompute_summary();
+    supervision
+}
+
+fn latest_timestamp(first: Option<i64>, second: Option<i64>) -> Option<i64> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.max(second)),
+        (first, second) => first.or(second),
+    }
+}
+
+fn artifact_supervision_state(
+    lifecycle: ArtifactRuntimeLifecycle,
+    current: TaskState,
+    failure_category: Option<TaskFailureCategory>,
+) -> TaskState {
+    let abnormal_terminal = matches!(
+        failure_category,
+        Some(
+            TaskFailureCategory::UnexpectedReturn
+                | TaskFailureCategory::Panic
+                | TaskFailureCategory::JoinFailed
+        )
+    );
+    match lifecycle {
+        ArtifactRuntimeLifecycle::Starting | ArtifactRuntimeLifecycle::Open => current,
+        ArtifactRuntimeLifecycle::Degraded if current == TaskState::Running => TaskState::Degraded,
+        ArtifactRuntimeLifecycle::Degraded => current,
+        ArtifactRuntimeLifecycle::Draining if !abnormal_terminal => TaskState::Stopping,
+        ArtifactRuntimeLifecycle::Draining => current,
+        ArtifactRuntimeLifecycle::Closed if !abnormal_terminal => TaskState::Stopped,
+        ArtifactRuntimeLifecycle::Closed => current,
     }
 }
 
@@ -417,10 +603,20 @@ impl From<CacheError> for AppStoreError {
     }
 }
 
-pub async fn create_app_state(database: Arc<DatabaseRuntime>) -> Arc<AppState> {
-    let app_state = create_configured_app_state(AppState::new(database).await).await;
-    #[cfg(not(test))]
-    app_state.start_background_workers();
+pub async fn create_app_state(
+    database: Arc<DatabaseRuntime>,
+    id_generator: Arc<IdGenerator>,
+) -> Arc<AppState> {
+    let app_state = create_configured_app_state(AppState::new(database, id_generator).await).await;
+    debug_assert!(Arc::ptr_eq(
+        app_state.id_generator(),
+        app_state.database().id_generator(),
+    ));
+    debug_assert!(
+        app_state
+            .transform_context()
+            .shares_id_generator(app_state.id_generator())
+    );
     app_state
 }
 
@@ -429,10 +625,38 @@ pub(crate) async fn create_test_app_state(test_database: TestDatabase) -> Arc<Ap
     create_configured_app_state(AppState::new_for_test(test_database).await).await
 }
 
+#[cfg(test)]
+pub(crate) async fn create_test_app_state_with_artifact_workers(
+    test_database: TestDatabase,
+    worker_concurrency: usize,
+) -> Arc<AppState> {
+    let app_state = crate::service::bootstrap::TestAppStateBuilder::new(test_database)
+        .request_artifact_worker_concurrency(worker_concurrency)
+        .build()
+        .await;
+    create_configured_app_state(app_state).await
+}
+
+#[cfg(test)]
+pub(crate) async fn create_test_app_state_with_secret_encryption_key(
+    test_database: TestDatabase,
+    encryption_key: &str,
+) -> Arc<AppState> {
+    let secret_encryption = serde_yaml::from_str(&format!(
+        "downstream_mode: recoverable\nencryption_key: '{encryption_key}'\n"
+    ))
+    .expect("test secret encryption config should parse");
+    let app_state = crate::service::bootstrap::TestAppStateBuilder::new(test_database)
+        .secret_encryption_config(secret_encryption)
+        .build()
+        .await;
+    create_configured_app_state(app_state).await
+}
+
 async fn create_configured_app_state(app_state: AppState) -> Arc<AppState> {
     let app_state = Arc::new(app_state);
-    app_state.catalog.clear_cache().await;
-    app_state.catalog.reload().await;
+    app_state.catalog().clear_cache().await;
+    app_state.catalog().reload().await;
     app_state
 }
 
@@ -443,274 +667,4 @@ pub fn create_state_router() -> StateRouter {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    use super::super::admin::AdminServices;
-    use super::{AppState, PersistenceWorkers};
-    use crate::config::{CONFIG, RuntimeStateBackendType};
-    use crate::database::TestDatabase;
-    use crate::database::manager_auth_instance::ManagerAuthInstance;
-    use crate::service::catalog::CatalogService;
-    use crate::service::infra::AppInfra;
-    use crate::service::metrics::MetricsService;
-    use crate::service::runtime::{ProviderKeySelector, RuntimeStateBackendBundle};
-    use crate::service::secret_encryption::SecretEncryptionService;
-    use std::sync::Arc;
-    use tokio::sync::Semaphore;
-
-    async fn test_app_state() -> AppState {
-        let test_db_context = TestDatabase::new_sqlite_default("app-state-unit.sqlite").await;
-        let database = test_db_context.runtime();
-        let catalog = Arc::new(CatalogService::new(Arc::clone(&database), true).await);
-        let config = CONFIG.clone();
-        let secret_encryption = Arc::new(SecretEncryptionService::from_config(
-            &config.secret_encryption,
-        ));
-        let infra = Arc::new(
-            AppInfra::new_with_config(
-                Arc::clone(&database),
-                config.outbound_http.clone(),
-                config.proxy_request.clone(),
-                config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
-            )
-            .await,
-        );
-        let metrics = Arc::new(MetricsService::new(
-            Arc::clone(&database),
-            CONFIG.metrics.clone(),
-        ));
-        let runtime_backend =
-            RuntimeStateBackendBundle::from_config(&CONFIG, true, Arc::clone(&database))
-                .await
-                .expect("test runtime backend should initialize");
-        let admin = Arc::new(
-            AdminServices::new(Arc::clone(&catalog), Arc::clone(&secret_encryption)).await,
-        );
-        let provider_key_selector = ProviderKeySelector::new(
-            Arc::clone(&catalog),
-            Arc::clone(&runtime_backend.provider_key_cursor_store),
-        )
-        .await;
-
-        AppState {
-            database,
-            infra,
-            catalog,
-            admin,
-            provider_key_selector,
-            api_key_governance: Arc::clone(&runtime_backend.api_key_governance),
-            metrics,
-            runtime_backend_status: Arc::new(runtime_backend.status),
-            runtime_backend_health: Arc::new(runtime_backend.health),
-            secret_encryption,
-            manager_auth_browser_origin: config.manager_auth.browser_origin.clone(),
-            base_path: config.base_path.clone(),
-            max_body_size: config.max_body_size,
-            timezone: config.timezone,
-            persistence_workers: Arc::new(super::PersistenceWorkers::new()),
-            _test_database: Some(test_db_context),
-        }
-    }
-
-    #[tokio::test]
-    async fn app_state_exposes_target_module_handles() {
-        let app_state = test_app_state().await;
-
-        assert_eq!(Arc::strong_count(&app_state.infra), 1);
-        assert_eq!(Arc::strong_count(&app_state.catalog), 3);
-        assert_eq!(Arc::strong_count(&app_state.admin), 1);
-        assert_eq!(Arc::strong_count(&app_state.provider_key_selector), 1);
-        assert_eq!(Arc::strong_count(&app_state.api_key_governance), 1);
-        assert_eq!(Arc::strong_count(&app_state.runtime_backend_status), 1);
-        assert_eq!(Arc::strong_count(&app_state.runtime_backend_health), 1);
-        assert!(Arc::ptr_eq(
-            &app_state.secret_encryption,
-            &app_state.admin.secret_encryption,
-        ));
-        assert!(Arc::ptr_eq(
-            &app_state.database,
-            &app_state.catalog.database(),
-        ));
-        assert!(std::ptr::eq(
-            app_state.database.as_ref(),
-            app_state.metrics.database(),
-        ));
-        assert!(std::ptr::eq(
-            app_state.database.as_ref(),
-            app_state.api_key_governance.database(),
-        ));
-        assert!(std::ptr::eq(
-            app_state.database.as_ref(),
-            app_state.admin.auth.database(),
-        ));
-    }
-
-    #[tokio::test]
-    async fn new_for_test_injects_memory_runtime_backend_bundle() {
-        let app_state = AppState::new_for_test(
-            TestDatabase::new_sqlite_default("app-state-runtime-bundle.sqlite").await,
-        )
-        .await;
-
-        assert_eq!(
-            app_state.runtime_backend_status.effective_backend,
-            RuntimeStateBackendType::Memory
-        );
-        assert_eq!(
-            app_state.runtime_backend_status.fallback_reason.as_deref(),
-            Some("test_isolation")
-        );
-    }
-
-    #[tokio::test]
-    async fn app_state_operator_status_exposes_memory_runtime_backend() {
-        let app_state = AppState::new_for_test(
-            TestDatabase::new_sqlite_default("app-state-operator-status.sqlite").await,
-        )
-        .await;
-
-        let status = app_state.runtime_state_backend_operator_status().await;
-
-        assert_eq!(status.runtime_effective_backend, "memory");
-        assert_eq!(status.catalog_cache_backend, "memory");
-        assert!(status.last_error.is_none());
-    }
-
-    #[tokio::test]
-    async fn app_state_exposes_static_request_settings() {
-        let app_state = AppState::new_for_test(
-            TestDatabase::new_sqlite_default("app-state-static-config.sqlite").await,
-        )
-        .await;
-
-        assert_eq!(app_state.max_body_size, CONFIG.max_body_size);
-        assert_eq!(app_state.timezone, CONFIG.timezone);
-    }
-
-    #[tokio::test]
-    async fn manager_session_cleanup_tick_removes_expired_rows_and_survives_storage_failure() {
-        let test_db_context =
-            TestDatabase::new_sqlite_default("app-state-session-cleanup.sqlite").await;
-
-        (async {
-            let app_state = super::create_test_app_state(test_db_context.clone()).await;
-            let database = test_db_context.runtime();
-            let now = crate::utils::auth::get_current_timestamp();
-            let expired = ManagerAuthInstance::create_instance(
-                &database,
-                "expired-cleanup".to_string(),
-                crate::utils::auth::manager_jwt_key_id().to_string(),
-                uuid::Uuid::new_v4().to_string(),
-                now - 2,
-                now - 1,
-                now + 100,
-            )
-            .await
-            .expect("expired fixture should create");
-
-            assert_eq!(app_state.tick_manager_session_cleanup().await, Some(1));
-            assert!(
-                ManagerAuthInstance::get_instance(&database, expired.id)
-                    .await
-                    .expect("expired lookup should query")
-                    .is_none()
-            );
-
-            test_db_context
-                .execute_sqlite_batch("DROP TABLE manager_auth_instance")
-                .await
-                .expect("session table should drop");
-
-            assert_eq!(app_state.tick_manager_session_cleanup().await, None);
-            assert!(
-                app_state.max_body_size > 0,
-                "proxy state must remain usable"
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn persistence_worker_stop_waits_for_started_tick_and_prevents_the_next_tick() {
-        let workers = Arc::new(PersistenceWorkers::new());
-        assert!(workers.start_once());
-        let cancellation = workers.cancellation();
-        let trigger = Arc::new(Semaphore::new(0));
-        let started = Arc::new(Semaphore::new(0));
-        let release = Arc::new(Semaphore::new(0));
-        let ticks = Arc::new(AtomicUsize::new(0));
-        let worker = {
-            let trigger = Arc::clone(&trigger);
-            let started = Arc::clone(&started);
-            let release = Arc::clone(&release);
-            let ticks = Arc::clone(&ticks);
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        () = cancellation.cancelled() => break,
-                        permit = trigger.acquire() => {
-                            permit.expect("trigger should remain open").forget();
-                        }
-                    }
-                    ticks.fetch_add(1, Ordering::AcqRel);
-                    started.add_permits(1);
-                    release
-                        .acquire()
-                        .await
-                        .expect("release should remain open")
-                        .forget();
-                }
-            })
-        };
-        workers.push(worker);
-        trigger.add_permits(1);
-        started
-            .acquire()
-            .await
-            .expect("first tick should start")
-            .forget();
-
-        let stop_workers = Arc::clone(&workers);
-        let mut stop = tokio::spawn(async move {
-            stop_workers.stop_and_join(Duration::from_secs(1)).await;
-        });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), &mut stop)
-                .await
-                .is_err(),
-            "stop must wait for the already-started tick"
-        );
-        trigger.add_permits(1);
-        release.add_permits(1);
-        stop.await.expect("worker stop should join");
-
-        assert_eq!(ticks.load(Ordering::Acquire), 1);
-        assert_eq!(workers.handle_count(), 0);
-    }
-
-    #[tokio::test]
-    async fn app_state_shutdown_joins_workers_drains_logs_and_closes_database_last() {
-        let app_state = super::create_test_app_state(
-            TestDatabase::new_sqlite_default("app-state-persistence-shutdown.sqlite").await,
-        )
-        .await;
-        app_state.start_background_workers();
-        let expected_workers = 1 + usize::from(app_state.metrics.config().enabled);
-        assert_eq!(
-            app_state.persistence_workers.handle_count(),
-            expected_workers
-        );
-
-        app_state.shutdown_persistence().await;
-
-        assert_eq!(app_state.persistence_workers.handle_count(), 0);
-        assert!(app_state.database.snapshot().shutting_down);
-        assert!(matches!(
-            app_state.database.readiness_probe().await,
-            Err(crate::database::error::PersistenceError::ShuttingDown)
-        ));
-    }
-}
+mod tests;

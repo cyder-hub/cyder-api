@@ -1,23 +1,25 @@
-# develop resources
-/storage
-!/storage/.gitkeep
+# local runtime data and temporary files
 /.cyder/
-*.sh
+/.tmp/
+/data/
 
-# config files
+# local configuration
+/config.yaml
+/docker-build.local.conf
 diesel.toml
 .env
+!/deploy/minimal/.env
+!/deploy/full/.env
+/deploy/minimal/data/
+/deploy/full/data/
 
-# build
-/target
+# Rust build output
+/target/
 
-# for ide
-# Xtask build artifacts
-/xtask/target/
+# editors
+.idea/
+.vscode/
+*.swp
 
-.idea
-.vscode
-.aider*
-.antigravitycli/
-
+# local task notes
 /task/

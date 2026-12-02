@@ -1,0 +1,27 @@
+{
+  "chat": {
+    "id": "chat_synthetic_newapi",
+    "object": "chat.completion",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
+    "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+  },
+  "responses": {
+    "id": "resp_synthetic_newapi",
+    "object": "response",
+    "status": "completed",
+    "output": [{"id": "msg_synthetic_newapi", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hello"}]}],
+    "usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}
+  },
+  "messages": {
+    "id": "msg_synthetic_newapi",
+    "type": "message",
+    "role": "assistant",
+    "content": [{"type": "text", "text": "Hello"}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 5, "output_tokens": 2}
+  },
+  "gemini": {
+    "candidates": [{"content": {"role": "model", "parts": [{"text": "Hello"}]}, "finishReason": "STOP"}],
+    "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2, "totalTokenCount": 7}
+  }
+}

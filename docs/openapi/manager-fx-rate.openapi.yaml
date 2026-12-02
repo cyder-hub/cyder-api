@@ -1,0 +1,358 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager FX Rate Living Contract
+  version: 1.0.0-pre.1
+  description: Immutable FX facts and the single ECB/manual source control plane for one administrator.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-default-cache-control: no-store
+x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
+x-cyder-access-guard-error-codes: [1410, 1411, 1414]
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
+x-cyder-operation-audit:
+  actor: Current verified browser session and fixed PricingManagement permission.
+  result: Selected mutations attempt one independent best-effort result after actual business completion; logging failure cannot roll back work or change the response.
+  content: Typed actual changes and exact immutable versions or financial references, with no copied money, private reason, whole DTO or arbitrary error.
+  exclusions: Ordinary queries, previews, explicit or automatic network FX refresh and ordinary unchanged mutations create no record. Manual FX replay creates no duplicate.
+  history: Retained pricing, FX and request financial facts are never rewritten by operation logging.
+paths:
+  /api/admin/fx-rates/status:
+    get:
+      operationId: getFxRateStatus
+      description: Returns a consistent setting revision/current fact pair and process-only refresh status. A restart has no refresh success; retained effective facts remain valid.
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1526]
+      responses:
+        "200": { $ref: "#/components/responses/FxRateStatusSuccess" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/fx-rates/current:
+    get:
+      operationId: getCurrentFxRates
+      description: Returns one committed USD/CNY fact effective at server time and its exact inverse ratio. It creates no reverse fact and excludes future effective facts.
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1526]
+      responses:
+        "200": { $ref: "#/components/responses/FxCurrentRatesSuccess" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/fx-rates/facts:
+    get:
+      operationId: listFxRateFacts
+      description: Lists immutable facts by the descending (effective_at,id) keyset. Both cursor fields are required together and must identify a persisted fact.
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1523, 1526]
+      parameters:
+        - name: cursor_effective_at
+          in: query
+          schema: { $ref: "#/components/schemas/UtcMillis" }
+        - name: cursor_id
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, format: int64, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200": { $ref: "#/components/responses/FxRateFactPageSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/fx-rates/facts/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    get:
+      operationId: getFxRateFact
+      description: Loads one immutable FX fact directly so evidence deep links do not depend on list pagination.
+      x-cyder-error-codes: [1002, 1100, 1410, 1411, 1414, 1522, 1526]
+      responses:
+        "200": { $ref: "#/components/responses/FxRateFactSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/fx-rates/manual:
+    post:
+      operationId: recordManualFxRate
+      description: Accepts only a fixed USD to CNY rate and a required expected revision/fact pair. An already complete target returns unchanged before CAS; another change requires both expected values to match. It appends at most one immutable fact and disables automatic refresh in the same business transaction. No client operation id or currency selector is accepted.
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1526]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ManualFxRateRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/ManualFxRateSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/fx-rates/automatic-source:
+    put:
+      operationId: configureAutomaticFxSource
+      description: Changes the shared automatic flag using the complete expected setting revision/fact pair. Only a real flag change advances its revision; an unchanged complete target returns without fetching. Enabling owns one immediate single-flight refresh. The configuration commit and synchronization retain their business owner. An immediate follow-up failure can return saved configuration as code 1527; read current state before another command. No operation-log admission barrier exists.
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1526, 1527]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AutomaticFxSourceRequest" }
+      x-cyder-committed-followup-error:
+        code: 1527
+        symbol: FX_SOURCE_COMMITTED_FOLLOWUP_FAILED
+        committed: true
+        resource: {type: FX_SOURCE, revision: non-negative saved setting revision, current_fact_id: saved current fact identity or null}
+        consumer: read current status; do not replay configuration automatically
+      responses:
+        "200": { $ref: "#/components/responses/FxRefreshSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/FxConfigurationError" }
+  /api/admin/fx-rates/refresh:
+    post:
+      operationId: refreshFxRates
+      description: Attempts one immediate refresh through the existing single-flight owner. Disabled sources return DISABLED without network access; an existing refresh returns a stable conflict. No management record, audit admission, startup settlement or automatic command replay is added. Retained effective facts remain authoritative.
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1525, 1526]
+      responses:
+        "200": { $ref: "#/components/responses/FxRefreshSuccess" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+components:
+  securitySchemes:
+    managerAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    NoStore:
+      description: Manager API responses must not be cached.
+      schema: { type: string, const: no-store }
+  responses:
+    FxCurrentRatesSuccess:
+      description: One effective forward fact and its exact inverse ratio.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FxCurrentRates" }
+    FxRateStatusSuccess:
+      description: FX source status
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FxRateStatus" }
+    FxRateFactPageSuccess:
+      description: Immutable FX fact page
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FxRateFactPage" }
+    FxRateFactSuccess:
+      description: One immutable FX fact
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FxRateFact" }
+    ManualFxRateSuccess:
+      description: Single-fact manual change receipt
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ManualFxRateResult" }
+    FxRefreshSuccess:
+      description: Automatic source or refresh receipt
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FxRefreshResult" }
+    ManagerError:
+      description: Stable manager error envelope. Domain codes are declared per operation.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    FxConfigurationError:
+      description: Configuration failure or saved configuration with an unavailable refresh followup.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - { $ref: "#/components/schemas/ErrorEnvelope" }
+              - { $ref: "#/components/schemas/CommittedFxSourceError" }
+  schemas:
+    SuccessEnvelope:
+      type: "object"
+      required: ["code", "data"]
+      properties:
+        code: {"type": "integer", "const": 0}
+        data: {}
+    ErrorEnvelope:
+      type: "object"
+      additionalProperties: false
+      required: ["code", "msg"]
+      properties:
+        code: {"type": "integer"}
+        msg: {"type": "string"}
+    UtcMillis:
+      type: "integer"
+      format: "int64"
+      minimum: 0
+    FxSourceHealth:
+      type: "string"
+      enum: ["MISSING", "NOT_REFRESHED", "HEALTHY", "STALE", "FETCH_FAILED", "MANUAL_OVERRIDE", "DISABLED"]
+    FxRateStatus:
+      type: "object"
+      additionalProperties: false
+      required: ["health", "automatic_enabled", "revision", "current_fact_id", "updated_at", "last_attempt_at", "last_success_at", "last_error_code", "stale_after_ms", "stale_age_ms"]
+      properties:
+        health: {"$ref": "#/components/schemas/FxSourceHealth"}
+        automatic_enabled: {"type": "boolean"}
+        revision: {"type": "integer", "format": "int64", "minimum": 0}
+        current_fact_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+        updated_at: {"$ref": "#/components/schemas/UtcMillis"}
+        last_attempt_at: {"anyOf": [{"$ref": "#/components/schemas/UtcMillis"}, {"type": "null"}]}
+        last_success_at: {"anyOf": [{"$ref": "#/components/schemas/UtcMillis"}, {"type": "null"}]}
+        last_error_code: {"type": ["string", "null"], "enum": ["PROVIDER_REGISTRY_INVALID", "PROVIDER_UNAVAILABLE", "FETCH_TIMEOUT", "FETCH_TRANSPORT", "FETCH_REDIRECT", "FETCH_HTTP_STATUS", "FETCH_CONTENT_TYPE", "FETCH_CONTENT_ENCODING", "FETCH_BODY_TOO_LARGE", "FETCH_BODY", "PARSE_CSV", "PARSE_LIMIT", "PARSE_RATE", "PARSE_TARGET_MISSING", "NORMALIZE_FACT", "PERSISTENCE", null]}
+        stale_after_ms: {"type": "integer", "format": "int64", "minimum": 0}
+        stale_age_ms: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 0}, {"type": "null"}]}
+    FxRateFact:
+      type: "object"
+      additionalProperties: false
+      required: ["id", "base_currency", "quote_currency", "rate_numerator", "rate_denominator", "source", "provider_date", "manual_reason", "effective_at"]
+      properties:
+        id: {"type": "integer", "format": "int64", "minimum": 1}
+        base_currency: {"type": "string", "const": "USD"}
+        quote_currency: {"type": "string", "const": "CNY"}
+        rate_numerator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+        rate_denominator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+        source: {"type": "string", "enum": ["ECB", "MANUAL"]}
+        provider_date: {"type": ["string", "null"], "format": "date"}
+        manual_reason: {"type": ["string", "null"], "maxLength": 500}
+        effective_at: {"$ref": "#/components/schemas/UtcMillis"}
+    FxRateFactPage:
+      type: "object"
+      additionalProperties: false
+      required: ["items", "next_cursor_effective_at", "next_cursor_id"]
+      properties:
+        items: {"type": "array", "maxItems": 200, "items": {"$ref": "#/components/schemas/FxRateFact"}}
+        next_cursor_effective_at: {"anyOf": [{"$ref": "#/components/schemas/UtcMillis"}, {"type": "null"}]}
+        next_cursor_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+    FxExactRatio:
+      type: "object"
+      additionalProperties: false
+      required: ["rate_numerator", "rate_denominator"]
+      properties:
+        rate_numerator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+        rate_denominator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+    FxCurrentRates:
+      type: "object"
+      additionalProperties: false
+      required: ["as_of", "current", "inverse"]
+      properties:
+        as_of: {"$ref": "#/components/schemas/UtcMillis"}
+        current: {"anyOf": [{"$ref": "#/components/schemas/FxRateFact"}, {"type": "null"}]}
+        inverse: {"anyOf": [{"$ref": "#/components/schemas/FxExactRatio"}, {"type": "null"}]}
+    ManualFxRateRequest:
+      type: "object"
+      additionalProperties: false
+      required: ["expected_revision", "expected_fact_id", "rate_picos"]
+      properties:
+        expected_revision: {"type": "integer", "format": "int64", "minimum": 0}
+        expected_fact_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+        rate_picos: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+        reason: {"type": ["string", "null"], "maxLength": 500, "description": "Optional; trimmed blank becomes null; NUL is rejected."}
+    AutomaticFxSourceRequest:
+      type: "object"
+      additionalProperties: false
+      required: ["expected_revision", "expected_fact_id", "enabled"]
+      properties:
+        expected_revision: {"type": "integer", "format": "int64", "minimum": 0}
+        expected_fact_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+        enabled: {"type": "boolean"}
+    ManualFxRateResult:
+      type: "object"
+      additionalProperties: false
+      required: ["created", "changed", "fact", "status"]
+      properties:
+        created: {"type": "boolean"}
+        changed: {"type": "boolean"}
+        fact: {"$ref": "#/components/schemas/FxRateFact"}
+        status: {"$ref": "#/components/schemas/FxRateStatus"}
+    FxRefreshResult:
+      type: "object"
+      additionalProperties: false
+      required: ["outcome", "created", "fact_id", "error_code", "status"]
+      properties:
+        outcome: {"type": "string", "enum": ["UNCHANGED", "DISABLED", "DISCARDED", "SUCCEEDED", "FAILED"]}
+        created: {"type": ["boolean", "null"]}
+        fact_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+        error_code: {"type": ["string", "null"], "enum": ["PROVIDER_REGISTRY_INVALID", "PROVIDER_UNAVAILABLE", "FETCH_TIMEOUT", "FETCH_TRANSPORT", "FETCH_REDIRECT", "FETCH_HTTP_STATUS", "FETCH_CONTENT_TYPE", "FETCH_CONTENT_ENCODING", "FETCH_BODY_TOO_LARGE", "FETCH_BODY", "PARSE_CSV", "PARSE_LIMIT", "PARSE_RATE", "PARSE_TARGET_MISSING", "NORMALIZE_FACT", "PERSISTENCE", null]}
+        status: {"$ref": "#/components/schemas/FxRateStatus"}
+    CommittedFxSourceError:
+      type: "object"
+      additionalProperties: false
+      required: ["code", "symbol", "msg", "committed", "resource"]
+      properties:
+        code: {"type": "integer", "const": 1527}
+        symbol: {"type": "string", "const": "FX_SOURCE_COMMITTED_FOLLOWUP_FAILED"}
+        msg: {"type": "string"}
+        committed: {"type": "boolean", "const": true}
+        resource: {"type": "object", "additionalProperties": false, "required": ["type", "revision", "current_fact_id"], "properties": {"type": {"type": "string", "const": "FX_SOURCE"}, "revision": {"type": "integer", "format": "int64", "minimum": 0}, "current_fact_id": {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}}}

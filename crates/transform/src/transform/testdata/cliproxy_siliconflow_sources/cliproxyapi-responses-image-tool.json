@@ -1,0 +1,33 @@
+{
+  "type": "response.completed",
+  "response": {
+    "id": "resp_synthetic_cli",
+    "object": "response",
+    "created_at": 1789920001,
+    "status": "completed",
+    "model": "account/main-model",
+    "output": [
+      {"id": "msg_1", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]},
+      {
+        "id": "ig_1",
+        "type": "image_generation_call",
+        "status": "completed",
+        "result": "c3ludGhldGljLWJhc2U2NA==",
+        "revised_prompt": "synthetic revised prompt",
+        "output_format": "png",
+        "size": "1024x1024",
+        "background": "opaque",
+        "quality": "high"
+      }
+    ],
+    "usage": {
+      "input_tokens": 19,
+      "output_tokens": 8,
+      "total_tokens": 27,
+      "output_tokens_details": {"reasoning_tokens": 3}
+    },
+    "tool_usage": {
+      "image_gen": {"images": 1, "image_tokens": 240, "vendor_units": 9}
+    }
+  }
+}

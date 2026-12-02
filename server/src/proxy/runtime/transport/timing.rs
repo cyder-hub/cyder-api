@@ -16,9 +16,20 @@ pub(crate) struct TimingSnapshot {
     pub max_upstream_response_idle_ms: Option<i64>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RelativeTimingSnapshot {
+    pub upstream_request_sent_after_ms: Option<i64>,
+    pub upstream_response_headers_after_ms: Option<i64>,
+    pub upstream_first_body_chunk_after_ms: Option<i64>,
+    pub first_response_body_after_ms: Option<i64>,
+    pub first_token_after_ms: Option<i64>,
+    pub max_upstream_response_idle_ms: Option<i64>,
+}
+
 #[derive(Debug, Default)]
 struct TimingState {
     snapshot: TimingSnapshot,
+    request_origin_mono: Option<Instant>,
     upstream_request_sent_mono: Option<Instant>,
     response_headers_mono: Option<Instant>,
     upstream_first_raw_body_mono: Option<Instant>,
@@ -33,6 +44,15 @@ pub(crate) struct TransportTimingState {
 }
 
 impl TransportTimingState {
+    pub(crate) fn set_request_origin(&self, origin: std::time::Instant) -> bool {
+        let mut state = self.lock();
+        if state.request_origin_mono.is_some() {
+            return false;
+        }
+        state.request_origin_mono = Some(Instant::from_std(origin));
+        true
+    }
+
     pub(crate) fn mark_upstream_request_sent(&self, wall_clock_ms: i64, now: Instant) -> bool {
         let mut state = self.lock();
         if state.snapshot.upstream_request_sent_at.is_some() {
@@ -119,6 +139,27 @@ impl TransportTimingState {
         self.lock().snapshot.clone()
     }
 
+    pub(crate) fn relative_snapshot(&self) -> RelativeTimingSnapshot {
+        let state = self.lock();
+        let Some(origin) = state.request_origin_mono else {
+            return RelativeTimingSnapshot {
+                max_upstream_response_idle_ms: state.snapshot.max_upstream_response_idle_ms,
+                ..RelativeTimingSnapshot::default()
+            };
+        };
+        RelativeTimingSnapshot {
+            upstream_request_sent_after_ms: relative_ms(origin, state.upstream_request_sent_mono),
+            upstream_response_headers_after_ms: relative_ms(origin, state.response_headers_mono),
+            upstream_first_body_chunk_after_ms: relative_ms(
+                origin,
+                state.upstream_first_raw_body_mono,
+            ),
+            first_response_body_after_ms: relative_ms(origin, state.first_response_body_mono),
+            first_token_after_ms: relative_ms(origin, state.first_token_mono),
+            max_upstream_response_idle_ms: state.snapshot.max_upstream_response_idle_ms,
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, TimingState> {
         self.state
             .lock()
@@ -128,6 +169,10 @@ impl TransportTimingState {
 
 fn duration_ms(duration: Duration) -> i64 {
     duration.as_millis().min(i64::MAX as u128) as i64
+}
+
+fn relative_ms(origin: Instant, event: Option<Instant>) -> Option<i64> {
+    event.map(|event| duration_ms(event.saturating_duration_since(origin)))
 }
 
 #[cfg(test)]
@@ -143,6 +188,8 @@ mod tests {
     fn timing_state_is_set_once_and_tracks_the_largest_active_read_gap() {
         let state = TransportTimingState::default();
         let base = Instant::now();
+        assert!(state.set_request_origin(base.into_std()));
+        assert!(!state.set_request_origin(base.into_std()));
 
         assert!(state.mark_upstream_request_sent(100, base));
         assert!(!state.mark_upstream_request_sent(200, base + Duration::from_secs(1)));
@@ -172,12 +219,17 @@ mod tests {
         assert_eq!(snapshot.response_headers_at, Some(110));
         assert_eq!(snapshot.upstream_first_raw_body_at, Some(120));
         assert_eq!(snapshot.max_upstream_response_idle_ms, Some(15));
+        let relative = state.relative_snapshot();
+        assert_eq!(relative.upstream_request_sent_after_ms, Some(0));
+        assert_eq!(relative.upstream_response_headers_after_ms, Some(10));
+        assert_eq!(relative.upstream_first_body_chunk_after_ms, Some(20));
     }
 
     #[test]
     fn active_idle_excludes_processing_between_raw_chunks_and_empty_chunks_accumulate() {
         let state = TransportTimingState::default();
         let base = Instant::now();
+        assert!(state.set_request_origin(base.into_std()));
         let chunk = Bytes::from_static(b"chunk");
         let empty = Bytes::new();
 
@@ -207,6 +259,7 @@ mod tests {
     fn first_response_body_and_token_are_independent_set_once_facts() {
         let state = TransportTimingState::default();
         let base = Instant::now();
+        assert!(state.set_request_origin(base.into_std()));
 
         assert!(state.mark_upstream_request_sent(1_000, base));
         assert!(state.mark_first_response_body(1_120, base + Duration::from_millis(120)));
@@ -218,5 +271,8 @@ mod tests {
         assert_eq!(snapshot.first_response_body_at, Some(1_120));
         assert_eq!(snapshot.first_token_at, Some(1_150));
         assert_eq!(state.time_to_first_token_ms(), Some(150));
+        let relative = state.relative_snapshot();
+        assert_eq!(relative.first_response_body_after_ms, Some(120));
+        assert_eq!(relative.first_token_after_ms, Some(150));
     }
 }

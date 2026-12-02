@@ -1,0 +1,25 @@
+{
+  "embedding_request": {"model": "synthetic-embedding", "input": ["first", "second"], "dimensions": 2, "encoding_format": "float"},
+  "embedding_response": {
+    "object": "list",
+    "data": [
+      {"object": "embedding", "index": 1, "embedding": [0.3, 0.4]},
+      {"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}
+    ],
+    "usage": {"prompt_tokens": 4, "total_tokens": 4}
+  },
+  "rerank_request": {
+    "model": "synthetic-rerank",
+    "query": "query",
+    "documents": ["first", "second"],
+    "top_n": 1,
+    "return_documents": false,
+    "max_chunk_per_doc": 0,
+    "overlap_tokens": 0
+  },
+  "rerank_response": {
+    "results": [{"index": 1, "relevance_score": 0.8}],
+    "usage": {}
+  },
+  "expected": {"rerank_result_document": "second", "rerank_tokens": null, "search_units_as_tokens": false}
+}

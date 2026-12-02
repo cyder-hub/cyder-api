@@ -1,14 +1,44 @@
-config.local.yaml
-config.yaml
-config.default.yaml
-config.override.yaml
-config.override.history.jsonl
+# Only inputs used by the product Dockerfile enter the build context.
+**
+!Cargo.toml
+!Cargo.lock
+!server/
+!server/**
+!crates/
+!crates/**
+!front/
+!front/**
+!config.example.yaml
+!config.example.full.yaml
+!docker-entrypoint
 
-#.cargo
-/target
-/storage
-/.cyder
+# Explicit bench paths in the manifests allow Cargo to resolve production targets
+# without sending benchmark or integration-test sources.
+server/benches/
+crates/domain/benches/
+crates/transform/benches/
+server/tests/
+crates/database/tests/
+crates/object-store/tests/
+front/tests/
+front/README.md
 
-#front
-front/node_modules
-front/dist
+# Exclude local files even when they are inside a source directory.
+**/target/
+**/node_modules/
+**/dist/
+**/dist-ssr/
+**/.cyder/
+**/.tmp/
+**/.env
+**/.env.*
+**/diesel.toml
+**/config.yaml
+**/config.local.yaml
+**/config.default.yaml
+**/config.override.yaml
+**/config.override.history.jsonl
+**/.idea/
+**/.vscode/
+**/*.swp
+**/*.log

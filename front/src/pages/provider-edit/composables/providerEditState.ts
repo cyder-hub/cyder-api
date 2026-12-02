@@ -1,80 +1,125 @@
 import type {
-  ProviderApiKeySummary,
+  ProviderCredentialSummary,
   ProviderBootstrapPayload,
   ProviderBootstrapResponse,
-  ModelSourceConfigSummary,
-  UpstreamSource,
+  ProviderCheckResponse,
   ProviderUpdatePayload,
-  ModelKind,
-  UpstreamProfileType,
+  ChannelDefinition,
+  ChannelType,
+  ProviderBase,
 } from "@/services/types";
 import type {
   EditingProviderData,
-  LocalEditableModelItem,
-  LocalProviderApiKeyItem,
+  LocalProviderCredentialItem,
 } from "../types";
 import {
-  buildSourceCreatePayload,
-  createProviderSourceDraft,
-  type ProviderSourceDraft,
-} from "./sourceProfileContract.ts";
+  buildChannelConfig,
+  cloneChannelConfigDraft,
+  createChannelConfigDraft,
+  switchChannelConfigDraft,
+  type ChannelConfigDraft,
+} from "./channelContract.ts";
 
 export interface ProviderBootstrapPreviewState {
-  profile_type: UpstreamProfileType;
   provider_name?: string;
   provider_key?: string;
-  name?: string;
-  key?: string;
-  model_name?: string;
 }
 
 export interface ProviderBootstrapFormState
   extends ProviderBootstrapPreviewState,
-    ProviderSourceDraft {
-  api_key: string;
-  model_name: string;
+    ChannelConfigDraft {
   api_key_description: string;
-  use_proxy: boolean;
   provider_name: string;
   provider_key: string;
-  real_model_name?: string | null;
-  model_kind: ModelKind;
 }
 
-function getPreferredSource(editingData?: Partial<EditingProviderData> | null) {
+export function isProviderRevisionConflict(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("response" in error)) {
+    return false;
+  }
+  const response = (
+    error as {
+      response?: { status?: number; data?: { code?: unknown; symbol?: unknown } };
+    }
+  ).response;
   return (
-    editingData?.upstream_sources?.find((source) => source.is_default) ??
-    editingData?.upstream_sources?.find((source) => source.is_enabled) ??
-    editingData?.upstream_sources?.[0]
+    response?.status === 409 &&
+    response.data?.code === 1216 &&
+    response.data.symbol === "PROVIDER_REVISION_CONFLICT"
   );
 }
 
+export function isProviderCredentialRevisionConflict(error: unknown): boolean {
+  const response = (error as { response?: { status?: number; data?: { code?: unknown; symbol?: unknown } } } | null)?.response;
+  return response?.status === 409 && response.data?.code === 1216
+    && response.data.symbol === "PROVIDER_CREDENTIAL_REVISION_CONFLICT";
+}
+
+export function providerUpdateErrorMessage(
+  error: unknown,
+  fallback: string,
+): string {
+  if (typeof error === "object" && error !== null && "response" in error) {
+    const response = (
+      error as { response?: { data?: { msg?: unknown } } }
+    ).response;
+    if (typeof response?.data?.msg === "string" && response.data.msg.trim()) {
+      return response.data.msg.trim();
+    }
+  }
+  if (error instanceof Error && error.message.trim()) {
+    return error.message;
+  }
+  return fallback;
+}
+
+export interface ProviderCommitReceipt {
+  resource_kind: "provider" | "provider_credential";
+  resource_id: number;
+  revision: number | null;
+}
+
+export function providerCommittedReceipt(error: unknown): ProviderCommitReceipt | null {
+  if (typeof error !== "object" || error === null || !("response" in error)) return null;
+  const response = (error as { response?: { status?: number; data?: {
+    code?: unknown; symbol?: unknown; committed?: unknown;
+    resource?: { type?: unknown; receipt?: Partial<ProviderCommitReceipt> };
+  } } }).response;
+  const data = response?.data;
+  const receipt = data?.resource?.receipt;
+  if (response?.status !== 503 || data?.code !== 1202 || data.symbol !== "RUNTIME_SYNC_FAILED" ||
+      data.committed !== true || data.resource?.type !== "PROVIDER" || !receipt ||
+      (receipt.resource_kind !== "provider" && receipt.resource_kind !== "provider_credential") ||
+      !Number.isSafeInteger(receipt.resource_id) || (receipt.resource_id ?? 0) <= 0 ||
+      (receipt.revision !== null && (!Number.isSafeInteger(receipt.revision) || (receipt.revision ?? -1) < 0))) return null;
+  return { resource_kind: receipt.resource_kind, resource_id: receipt.resource_id!, revision: receipt.revision! };
+}
+
 export function createProviderBootstrapFormState(
+  definition: ChannelDefinition,
   editingData?: Partial<EditingProviderData> | null,
 ): ProviderBootstrapFormState {
-  const source = getPreferredSource(editingData);
   return {
-    ...createProviderSourceDraft(source),
-    api_key: "",
-    model_name: "",
+    ...createChannelConfigDraft(definition, editingData?.channel_config),
     api_key_description: "",
-    use_proxy: source?.use_proxy ?? false,
     provider_name: trimText(editingData?.name),
     provider_key: trimText(editingData?.provider_key),
-    model_kind: "CHAT",
   };
 }
 
 export function syncProviderBootstrapFormState(
   form: ProviderBootstrapFormState,
+  definition: ChannelDefinition,
   editingData?: Partial<EditingProviderData> | null,
 ): ProviderBootstrapFormState {
   if (!editingData) {
     return form;
   }
 
-  const source = getPreferredSource(editingData);
-  Object.assign(form, createProviderSourceDraft(source));
+  Object.assign(
+    form,
+    createChannelConfigDraft(definition, editingData.channel_config),
+  );
   form.provider_name = trimText(editingData.name);
   form.provider_key = trimText(editingData.provider_key);
 
@@ -85,90 +130,117 @@ function trimText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function titleize(value: unknown): string {
-  const text = trimText(value);
-  if (!text) return "";
-
-  return text
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .toLowerCase()
-    .replace(/\b\w/g, (char) => char.toUpperCase());
+export interface ProviderChannelPreviewState {
+  token: number;
+  fingerprint: string | null;
 }
 
-function mapCreatedModel(
-  model:
-    | {
-        id?: number;
-        model_name?: string;
-        real_model_name?: string | null;
-        model_kind?: ModelKind;
-        source_selection_mode?: string;
-        source_config?: ModelSourceConfigSummary;
-        is_enabled?: boolean;
-      }
-    | null
-    | undefined,
-  sources: UpstreamSource[] = [],
-): LocalEditableModelItem {
-  return {
-    id: model?.id ?? null,
-    model_name: model?.model_name ?? "",
-    real_model_name: model?.real_model_name ?? null,
-    model_kind: model?.model_kind ?? "CHAT",
-    source_config:
-      model?.source_config ?? buildBootstrapSourceConfigSummary(model, sources),
-    is_enabled: model?.is_enabled ?? true,
-    isEditing: false,
-    checkStatus: "unchecked",
-  };
+export interface ProviderChannelDraftSession {
+  drafts: Map<ChannelType, ChannelConfigDraft>;
+  preview: ProviderChannelPreviewState;
 }
 
-export function buildBootstrapSourceConfigSummary(
-  model:
-    | Pick<
-        {
-          source_selection_mode?: string;
-        },
-        "source_selection_mode"
-      >
-    | null
-    | undefined,
-  sources: UpstreamSource[] = [],
-): ModelSourceConfigSummary {
-  const sourceSelectionMode =
-    model?.source_selection_mode === "EXPLICIT" ? "EXPLICIT" : "INHERIT_ALL";
-  const visibleSources = sources.filter((source) => source.deleted_at === null);
-
-  return {
-    source_selection_mode: sourceSelectionMode,
-    bindings: [],
-    declared_source_count:
-      sourceSelectionMode === "INHERIT_ALL" ? visibleSources.length : 0,
-    enabled_source_count:
-      sourceSelectionMode === "INHERIT_ALL"
-        ? visibleSources.filter((source) => source.is_enabled).length
-        : 0,
-    model_default_source_id: null,
-    warnings:
-      sourceSelectionMode === "INHERIT_ALL" && visibleSources.length === 0
-        ? ["no_visible_source"]
-        : sourceSelectionMode === "EXPLICIT"
-          ? ["explicit_empty"]
-          : [],
-  };
+export function createProviderChannelDraftSession(): ProviderChannelDraftSession {
+  return { drafts: new Map(), preview: { token: 0, fingerprint: null } };
 }
 
-export function mapProviderApiKeySummary(
-  key: ProviderApiKeySummary | null | undefined,
-): LocalProviderApiKeyItem | null {
+export function activateProviderChannelDraft(
+  session: ProviderChannelDraftSession,
+  definition: ChannelDefinition,
+  current: ChannelConfigDraft,
+  sourceDefinition?: ChannelDefinition,
+  baselineDraft?: ChannelConfigDraft,
+): ChannelConfigDraft {
+  if (current.channel_type !== definition.channel_type) {
+    const previous = cloneChannelConfigDraft(current);
+    if (previous.channel_type === "OPENCODE_GO") previous.options.fixed_session_id = "";
+    session.drafts.set(current.channel_type, previous);
+  }
+  if (current.channel_type === definition.channel_type) return cloneChannelConfigDraft(current);
+  const remembered = session.drafts.get(definition.channel_type);
+  if (remembered) return cloneChannelConfigDraft(remembered);
+  if (baselineDraft?.channel_type === definition.channel_type) {
+    return cloneChannelConfigDraft(baselineDraft);
+  }
+  return switchChannelConfigDraft(current, definition, sourceDefinition);
+}
+
+export function invalidateProviderChannelPreview(
+  session: ProviderChannelDraftSession,
+): void {
+  session.preview.token += 1;
+  session.preview.fingerprint = null;
+}
+
+export function clearProviderChannelDraftSession(
+  session: ProviderChannelDraftSession,
+): void {
+  session.drafts.clear();
+  invalidateProviderChannelPreview(session);
+}
+
+export function beginProviderChannelPreview(
+  session: ProviderChannelDraftSession,
+): number {
+  session.preview.token += 1;
+  session.preview.fingerprint = null;
+  return session.preview.token;
+}
+
+export function providerChannelPreviewTokenIsCurrent(
+  session: ProviderChannelDraftSession,
+  token: number,
+): boolean {
+  return session.preview.token === token;
+}
+
+export function commitProviderChannelPreview(
+  session: ProviderChannelDraftSession,
+  token: number,
+  fingerprint: string,
+): boolean {
+  if (!providerChannelPreviewTokenIsCurrent(session, token)) return false;
+  session.preview.fingerprint = fingerprint;
+  return true;
+}
+
+export function providerChannelPreviewIsCurrent(
+  session: ProviderChannelDraftSession,
+  fingerprint: string,
+): boolean {
+  return (
+    session.preview.fingerprint !== null &&
+    session.preview.fingerprint === fingerprint
+  );
+}
+
+export function rebaseEditingProviderDataFromProvider(
+  editingData: EditingProviderData,
+  provider: ProviderBase,
+): EditingProviderData {
+  editingData.id = provider.id;
+  editingData.revision = provider.revision;
+  editingData.name = trimText(provider.name) || editingData.name;
+  editingData.provider_key =
+    trimText(provider.provider_key) || editingData.provider_key;
+  editingData.is_enabled = provider.is_enabled;
+  editingData.credential_selection_mode = provider.credential_selection_mode;
+  editingData.channel_type = provider.channel_type;
+  editingData.channel_config = provider.channel_config;
+  return editingData;
+}
+
+export function mapProviderCredentialSummary(
+  key: ProviderCredentialSummary | null | undefined,
+): LocalProviderCredentialItem | null {
   if (!key) return null;
   return {
     id: key.id,
     provider_id: key.provider_id,
+    credential_form: key.credential_form,
     description: key.description ?? null,
-    key_prefix: key.key_prefix,
-    key_last4: key.key_last4,
+    key_mask: key.key_mask,
+    revision: key.revision,
     is_enabled: key.is_enabled,
     created_at: key.created_at,
     updated_at: key.updated_at,
@@ -176,49 +248,74 @@ export function mapProviderApiKeySummary(
   };
 }
 
-export function createEmptyEditingProviderData(): EditingProviderData {
+/** Updating a row cannot resurrect one removed while the request was pending. */
+export function applyProviderCredentialSummary(
+  editingData: EditingProviderData,
+  summary: ProviderCredentialSummary,
+  allowInsert = false,
+): boolean {
+  if (summary.provider_id !== editingData.id) return false;
+  const index = editingData.provider_credentials.findIndex((key) => key.id === summary.id);
+  const previous = editingData.provider_credentials[index];
+  if (index < 0 && !allowInsert || previous && previous.revision > summary.revision) return false;
+  const next = mapProviderCredentialSummary(summary)!;
+  if (previous) {
+    next.checkStatus = previous.checkStatus;
+    next.checkMessage = previous.checkMessage;
+    editingData.provider_credentials.splice(index, 1, next);
+  } else editingData.provider_credentials.push(next);
+  return true;
+}
+
+export function createProviderCredentialRequestScope(providerId: () => number | null, accountGeneration: () => number) {
+  let epoch = 0;
+  return {
+    invalidate: () => { epoch++; },
+    capture: () => {
+      const started = epoch, owner = providerId(), generation = accountGeneration();
+      return () => started === epoch && owner === providerId() && generation === accountGeneration();
+    },
+  };
+}
+
+export function createEmptyEditingProviderData(
+  definition: ChannelDefinition,
+): EditingProviderData {
   return {
     id: null,
+    revision: 0,
     name: "",
     provider_key: "",
     is_enabled: true,
-    provider_api_key_mode: "QUEUE",
-    upstream_sources: [],
+    credential_selection_mode: "QUEUE",
+    channel_type: definition.channel_type,
+    channel_config: buildChannelConfig(
+      createChannelConfigDraft(definition),
+      definition,
+    ),
     models: [],
-    provider_keys: [],
+    provider_credentials: [],
   };
 }
 
 export function buildProviderBootstrapPayload(
   form: ProviderBootstrapFormState,
+  definition: ChannelDefinition,
+  credential: string,
   saveAndTest = false,
 ): ProviderBootstrapPayload {
   const payload: ProviderBootstrapPayload = {
-    initial_source: {
-      ...buildSourceCreatePayload(form),
-      is_enabled: true,
-      is_default: true,
-    },
-    api_key: trimText(form.api_key),
-    model_name: trimText(form.model_name),
-    model_kind: form.model_kind,
-    key: trimText(form.key ?? form.provider_key),
-    save_and_test: !!saveAndTest,
+    provider_key: trimText(form.provider_key),
+    name: trimText(form.provider_name),
+    channel_type: definition.channel_type,
+    channel_config: buildChannelConfig(form, definition),
+    credential,
+    perform_check: !!saveAndTest,
   };
-
-  const providerName = trimText(form.name ?? form.provider_name);
-  if (providerName) {
-    payload.name = providerName;
-  }
-
-  const realModelName = trimText(form.real_model_name);
-  if (realModelName) {
-    payload.real_model_name = realModelName;
-  }
 
   const apiKeyDescription = trimText(form.api_key_description);
   if (apiKeyDescription) {
-    payload.api_key_description = apiKeyDescription;
+    payload.credential_description = apiKeyDescription;
   }
 
   return payload;
@@ -227,12 +324,17 @@ export function buildProviderBootstrapPayload(
 export function buildProviderUpdatePayload(
   editingData: EditingProviderData,
   form: ProviderBootstrapFormState,
+  definition: ChannelDefinition,
 ): ProviderUpdatePayload {
-  return {
+  const payload: ProviderUpdatePayload = {
+    expected_revision: editingData.revision,
     name: trimText(form.provider_name) || trimText(editingData.name),
     is_enabled: editingData.is_enabled,
-    provider_api_key_mode: editingData.provider_api_key_mode,
+    credential_selection_mode: editingData.credential_selection_mode,
+    channel_type: definition.channel_type,
+    channel_config: buildChannelConfig(form, definition),
   };
+  return payload;
 }
 
 export function buildProviderBootstrapPreview(
@@ -243,16 +345,13 @@ export function buildProviderBootstrapPreview(
   provider_key: string;
 } {
   const providerName =
-    trimText(response?.provider_name) ||
-    trimText(response?.provider?.name) ||
-    trimText(form.provider_name ?? form.name) ||
-    titleize(form.profile_type) ||
+    trimText(response?.provider.name) ||
+    trimText(form.provider_name) ||
     "Provider";
 
   const providerKey =
-    trimText(response?.provider_key) ||
-    trimText(response?.provider?.provider_key) ||
-    trimText(form.provider_key ?? form.key);
+    trimText(response?.provider.provider_key) ||
+    trimText(form.provider_key);
 
   return {
     provider_name: providerName,
@@ -269,141 +368,52 @@ export function hydrateEditingProviderDataFromBootstrap(
   }
 
   const provider = response.provider;
-  const source = getPreferredSource(editingData);
   const preview = buildProviderBootstrapPreview(
     {
-      profile_type: source?.profile_type ?? "OPENAI",
       provider_name: editingData.name,
       provider_key: editingData.provider_key,
     },
     response,
   );
 
-  if (provider?.id !== undefined && provider.id !== null) {
-    editingData.id = provider.id;
-  }
+  editingData.id = provider.id;
+  editingData.revision = provider.revision;
 
   editingData.name =
-    trimText(provider?.name) || preview.provider_name || editingData.name;
+    trimText(provider.name) || preview.provider_name || editingData.name;
   editingData.provider_key =
-    trimText(provider?.provider_key) ||
+    trimText(provider.provider_key) ||
     preview.provider_key ||
     editingData.provider_key;
-  if (provider) {
-    editingData.is_enabled = provider.is_enabled;
-    editingData.provider_api_key_mode = provider.provider_api_key_mode;
-    editingData.upstream_sources = provider.upstream_sources.map((source) => ({
-      ...source,
-      base_url: trimText(source.base_url),
-    }));
-  }
+  editingData.is_enabled = provider.is_enabled;
+  editingData.credential_selection_mode = provider.credential_selection_mode;
+  editingData.channel_type = provider.channel_type;
+  editingData.channel_config = provider.channel_config;
 
-  if (response.created_key) {
-    const normalizedKey = mapProviderApiKeySummary(response.created_key);
+  if (response.created_credential) {
+    const normalizedKey = mapProviderCredentialSummary(response.created_credential);
     if (!normalizedKey) return editingData;
-    const existingIndex = editingData.provider_keys.findIndex(
+    const existingIndex = editingData.provider_credentials.findIndex(
       (item) => item.id === normalizedKey.id,
     );
 
     if (existingIndex >= 0) {
-      editingData.provider_keys.splice(existingIndex, 1, normalizedKey);
+      editingData.provider_credentials.splice(existingIndex, 1, normalizedKey);
     } else {
-      editingData.provider_keys.push(normalizedKey);
-    }
-  }
-
-  if (response.created_model) {
-    const normalizedModel = mapCreatedModel(
-      response.created_model,
-      editingData.upstream_sources,
-    );
-    const existingIndex =
-      normalizedModel.id === null
-        ? -1
-        : editingData.models.findIndex((item) => item.id === normalizedModel.id);
-
-    if (existingIndex >= 0) {
-      editingData.models.splice(existingIndex, 1, normalizedModel);
-    } else {
-      editingData.models.push(normalizedModel);
+      editingData.provider_credentials.push(normalizedKey);
     }
   }
 
   return editingData;
 }
 
-export function normalizeBootstrapCheckResult(checkResult: unknown): {
+export function normalizeBootstrapCheckResult(
+  checkResult: ProviderCheckResponse | null | undefined,
+): {
   ok: boolean;
   message: string;
 } | null {
-  if (checkResult === null || checkResult === undefined) {
-    return null;
-  }
-
-  if (typeof checkResult === "boolean") {
-    return {
-      ok: checkResult,
-      message: "",
-    };
-  }
-
-  if (typeof checkResult === "string") {
-    return {
-      ok: false,
-      message: checkResult,
-    };
-  }
-
-  if (Array.isArray(checkResult)) {
-    return {
-      ok: checkResult.length === 0,
-      message: checkResult.join(", "),
-    };
-  }
-
-  if (typeof checkResult === "object") {
-    const record = checkResult as Record<string, unknown>;
-    if (
-      record.status === "success" ||
-      record.status === "failed" ||
-      record.status === "check_skipped"
-    ) {
-      return {
-        ok: record.status !== "failed",
-        message: trimText(record.message ?? ""),
-      };
-    }
-    if ("ok" in record) {
-      return {
-        ok: !!record.ok,
-        message: trimText(record.message ?? record.error ?? ""),
-      };
-    }
-
-    if ("success" in record) {
-      return {
-        ok: !!record.success,
-        message: trimText(record.message ?? record.error ?? ""),
-      };
-    }
-
-    if ("error" in record && record.error) {
-      return {
-        ok: false,
-        message: String(record.error),
-      };
-    }
-
-    if ("message" in record && record.message) {
-      return {
-        ok: true,
-        message: String(record.message),
-      };
-    }
-  }
-
-  return {
-    ok: true,
-    message: "",
-  };
+  return checkResult
+    ? { ok: checkResult.success, message: checkResult.message.trim() }
+    : null;
 }

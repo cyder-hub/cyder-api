@@ -1,0 +1,12 @@
+{
+  "http_error": {
+    "status": 422,
+    "body": {"error": {"message": "synthetic unsupported model option", "type": "invalid_request_error", "code": "unsupported_option"}},
+    "expected": "preserve dispatched upstream failure; no alternate API dispatch"
+  },
+  "task_only_result": {
+    "status": 202,
+    "body": {"task_id": "synthetic-task-1", "status": "processing"},
+    "expected": "record dispatched unsupported result or failure; no poll or second generation"
+  }
+}

@@ -25,45 +25,29 @@ where
     T: Serialize + DeserializeOwned + Send + Sync + Clone + 'static,
 {
     pub fn new() -> Self {
-        let backend = Self {
+        Self {
             data: Arc::new(DashMap::new()),
             metrics: Arc::new(CacheMetrics::new()),
-        };
-
-        // Spawn cleanup task
-        backend.clone().spawn_cleanup_task();
-
-        backend
+        }
     }
 
     #[allow(dead_code)]
     pub fn with_capacity(capacity: usize) -> Self {
-        let backend = Self {
+        Self {
             data: Arc::new(DashMap::with_capacity(capacity)),
             metrics: Arc::new(CacheMetrics::new()),
-        };
-
-        backend.clone().spawn_cleanup_task();
-
-        backend
+        }
     }
 
     pub fn metrics(&self) -> &CacheMetrics {
         &self.metrics
     }
 
-    fn spawn_cleanup_task(self) {
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                interval.tick().await;
-                self.cleanup_expired();
-            }
-        });
+    pub(crate) fn cleanup_expired(&self) -> usize {
+        self.cleanup_expired_at(Instant::now())
     }
 
-    fn cleanup_expired(&self) {
-        let now = Instant::now();
+    fn cleanup_expired_at(&self, now: Instant) -> usize {
         let mut removed_count = 0;
 
         self.data.retain(|_, (_, expiration)| {
@@ -82,6 +66,7 @@ where
                 removed_count = removed_count,
             );
         }
+        removed_count
     }
 
     fn is_expired(&self, expiration: Option<Instant>) -> bool {
@@ -181,6 +166,61 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constructors_do_not_spawn_hidden_tasks_or_retain_the_backend() {
+        for cache in [
+            MemoryCacheBackend::<String>::new(),
+            MemoryCacheBackend::<String>::with_capacity(4),
+        ] {
+            let data = Arc::downgrade(&cache.data);
+            let metrics = Arc::downgrade(&cache.metrics);
+            drop(cache);
+
+            assert!(data.upgrade().is_none());
+            assert!(metrics.upgrade().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn controlled_sweep_removes_only_expired_entries_without_changing_get_semantics() {
+        let cache = MemoryCacheBackend::<String>::new();
+        let now = Instant::now();
+        cache
+            .set(
+                "expired",
+                Arc::new(CacheEntry::Negative),
+                Some(Duration::from_secs(1)),
+            )
+            .await
+            .unwrap();
+        cache
+            .set(
+                "live",
+                Arc::new(CacheEntry::Positive(Arc::new("value".to_string()))),
+                Some(Duration::from_secs(120)),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(cache.cleanup_expired_at(now + Duration::from_secs(2)), 1);
+        assert!(cache.get("expired").await.unwrap().is_none());
+        assert!(matches!(
+            cache.get("live").await.unwrap().as_deref(),
+            Some(CacheEntry::Positive(value)) if value.as_str() == "value"
+        ));
+
+        cache
+            .set(
+                "get-expired",
+                Arc::new(CacheEntry::Negative),
+                Some(Duration::ZERO),
+            )
+            .await
+            .unwrap();
+        assert!(cache.get("get-expired").await.unwrap().is_none());
+        assert!(!cache.data.contains_key("get-expired"));
+    }
 
     #[tokio::test]
     async fn test_basic_get_set() {

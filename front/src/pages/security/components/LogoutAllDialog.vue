@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { RouteName } from "@/router/route-names";
+import { onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { Loader2 } from "lucide-vue-next";
 import { useAppI18n } from "@/i18n";
@@ -14,14 +15,16 @@ import {
 } from "@/components/ui/dialog";
 import PasswordField from "@/pages/login/components/PasswordField.vue";
 import TotpField from "@/pages/login/components/TotpField.vue";
-import type { ManagerTotpState } from "@/services/types";
+import type { UserTotpState } from "@/services/types";
 import { logoutAll } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
 import { toastController } from "@/services/uiFeedback";
+import { onAccountScopeChange } from "@/services/accountScope";
+import { watchCredentialDialogVerification } from "@/composables/credentialDialogVerification";
 
 const props = defineProps<{
   open: boolean;
-  totpState: ManagerTotpState;
+  totpState: UserTotpState;
 }>();
 const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t } = useAppI18n();
@@ -32,7 +35,10 @@ const totpCode = ref("");
 const isLoading = ref(false);
 const error = ref<string | null>(null);
 
+let attemptEpoch = 0;
 const reset = () => {
+  attemptEpoch += 1;
+  isLoading.value = false;
   currentPassword.value = "";
   totpCode.value = "";
   error.value = null;
@@ -43,59 +49,74 @@ watch(
   () => reset(),
 );
 
+const closeForScope = () => { reset(); emit("update:open", false); };
+const stopScope = onAccountScopeChange(closeForScope);
+const { verifying, stopVerification } = watchCredentialDialogVerification(
+  () => !isLoading.value && props.totpState === "enabled", closeForScope,
+);
+onBeforeUnmount(() => { stopScope(); stopVerification(); reset(); });
+
 const handleOpenChange = (open: boolean) => {
   if (!isLoading.value) emit("update:open", open);
 };
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1481) return "securityPage.errors.currentPassword";
-  if (code === 1472) return "securityPage.errors.totpInvalid";
-  if (code === 1473 || code === 1474) return "securityPage.errors.totpWait";
-  if (code === 1475 || code === 1476) return "securityPage.errors.rateLimited";
-  if (code === 1479) return "securityPage.errors.unavailable";
+  if (code === 1410) return props.totpState === "enabled"
+    ? "securityPage.errors.totpInvalid"
+    : "securityPage.errors.currentPassword";
+  if (code === 1413) return "securityPage.errors.rateLimited";
+  if (code === 1414) return "securityPage.errors.unavailable";
   return "securityPage.sessions.logoutAllFailed";
 };
 
 const submit = async () => {
   if (
+    verifying.value ||
     isLoading.value ||
     props.totpState === "unavailable" ||
-    currentPassword.value.length === 0 ||
+    (props.totpState === "disabled" && currentPassword.value.length === 0) ||
     (props.totpState === "enabled" && totpCode.value.length !== 6)
   ) {
     return;
   }
   isLoading.value = true;
   error.value = null;
+  const started = attemptEpoch;
   try {
     await logoutAll(
       currentPassword.value,
       props.totpState === "enabled" ? totpCode.value : undefined,
     );
+    if (started !== attemptEpoch) return;
     toastController.success(t("securityPage.sessions.logoutAllSuccess"));
     emit("update:open", false);
-    await router.replace({ name: "Login" });
+    await router.replace({ name: RouteName.Login });
   } catch (caught) {
+    if (started !== attemptEpoch) return;
     currentPassword.value = "";
     totpCode.value = "";
     error.value = t(errorKeyForCode(authErrorCode(caught)));
   } finally {
-    isLoading.value = false;
+    if (started === attemptEpoch) isLoading.value = false;
   }
 };
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogContent class="border border-gray-200 bg-white p-0 sm:max-w-lg">
-      <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
+  <Dialog v-if="!verifying" :open="open" @update:open="handleOpenChange">
+    <DialogContent
+      :class="totpState === 'enabled' ? 'totp-prompt' : 'sm:max-w-sm'"
+      @interact-outside="event => { if (totpState === 'enabled') event.preventDefault(); }"
+    >
+      <DialogHeader class="pr-8 text-left">
         <DialogTitle>{{ t("securityPage.sessions.logoutAllTitle") }}</DialogTitle>
         <DialogDescription>
           {{ t("securityPage.sessions.logoutAllDescription") }}
         </DialogDescription>
       </DialogHeader>
-      <div class="space-y-4 px-4 py-5 sm:px-6">
+      <form id="logout-all" class="space-y-4" @submit.prevent="submit">
         <PasswordField
+          v-if="totpState === 'disabled'"
           v-model="currentPassword"
           :disabled="isLoading"
           :label="t('securityPage.currentPassword')"
@@ -104,9 +125,9 @@ const submit = async () => {
         <TotpField
           v-if="totpState === 'enabled'"
           v-model="totpCode"
+          centered
           :disabled="isLoading"
           :label="t('securityPage.currentTotpCode')"
-          :placeholder="t('securityPage.totpPlaceholder')"
         />
         <div
           v-if="error"
@@ -114,8 +135,8 @@ const submit = async () => {
         >
           {{ error }}
         </div>
-      </div>
-      <DialogFooter class="border-t border-gray-100 px-4 py-4 sm:px-6">
+      </form>
+      <DialogFooter>
         <Button variant="ghost" class="w-full sm:w-auto" :disabled="isLoading" @click="handleOpenChange(false)">
           {{ t("common.cancel") }}
         </Button>
@@ -125,10 +146,11 @@ const submit = async () => {
           :disabled="
             isLoading ||
             totpState === 'unavailable' ||
-            currentPassword.length === 0 ||
+            (totpState === 'disabled' && currentPassword.length === 0) ||
             (totpState === 'enabled' && totpCode.length !== 6)
           "
-          @click="submit"
+          type="submit"
+          form="logout-all"
         >
           <Loader2 v-if="isLoading" class="h-4 w-4 animate-spin" />
           {{ t("securityPage.sessions.logoutAllAction") }}

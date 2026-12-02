@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 import { Loader2 } from "lucide-vue-next";
 import { useAppI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -11,11 +11,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import PasswordField from "@/pages/login/components/PasswordField.vue";
 import TotpField from "@/pages/login/components/TotpField.vue";
 import { disableTotp } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
 import { toastController } from "@/services/uiFeedback";
+import { onAccountScopeChange } from "@/services/accountScope";
+import { watchCredentialDialogVerification } from "@/composables/credentialDialogVerification";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{
@@ -24,13 +25,14 @@ const emit = defineEmits<{
 }>();
 const { t } = useAppI18n();
 
-const currentPassword = ref("");
 const totpCode = ref("");
 const isLoading = ref(false);
 const error = ref<string | null>(null);
 
+let attemptEpoch = 0;
 const reset = () => {
-  currentPassword.value = "";
+  attemptEpoch += 1;
+  isLoading.value = false;
   totpCode.value = "";
   error.value = null;
 };
@@ -41,59 +43,57 @@ watch(
 );
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1472) return "securityPage.errors.totpInvalid";
-  if (code === 1473 || code === 1474) return "securityPage.errors.totpWait";
-  if (code === 1475 || code === 1476) return "securityPage.errors.rateLimited";
-  if (code === 1479) return "securityPage.errors.unavailable";
-  if (code === 1480) return "securityPage.errors.stateChanged";
-  if (code === 1481) return "securityPage.errors.currentPassword";
-  if (code === 1483) return "securityPage.errors.busy";
-  if (code === 1484) return "securityPage.errors.storage";
+  if (code === 1410) return "securityPage.errors.totpInvalid";
+  if (code === 1411) return "securityPage.errors.stateChanged";
+  if (code === 1413) return "securityPage.errors.busy";
+  if (code === 1414) return "securityPage.errors.unavailable";
   return "securityPage.errors.failed";
 };
+
+const closeForScope = () => { reset(); emit("update:open", false); };
+const stopScope = onAccountScopeChange(closeForScope);
+const { verifying, stopVerification } = watchCredentialDialogVerification(() => !isLoading.value, closeForScope);
+onBeforeUnmount(() => { stopScope(); stopVerification(); reset(); });
 
 const handleOpenChange = (open: boolean) => {
   if (!isLoading.value) emit("update:open", open);
 };
 
 const submit = async () => {
-  if (isLoading.value || totpCode.value.length !== 6) return;
+  if (verifying.value || isLoading.value || totpCode.value.length !== 6) return;
   isLoading.value = true;
   error.value = null;
+  const started = attemptEpoch;
   try {
-    await disableTotp(currentPassword.value, totpCode.value);
+    await disableTotp(totpCode.value);
+    if (started !== attemptEpoch) return;
     toastController.success(t("securityPage.disable.success"));
     emit("completed");
     emit("update:open", false);
     reset();
   } catch (caught) {
+    if (started !== attemptEpoch) return;
     totpCode.value = "";
     error.value = t(errorKeyForCode(authErrorCode(caught)));
   } finally {
-    isLoading.value = false;
+    if (started === attemptEpoch) isLoading.value = false;
   }
 };
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogContent class="border border-gray-200 bg-white p-0 sm:max-w-lg">
-      <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
+  <Dialog v-if="!verifying" :open="open" @update:open="handleOpenChange">
+    <DialogContent class="totp-prompt" :show-close-button="!isLoading" @interact-outside.prevent>
+      <DialogHeader>
         <DialogTitle>{{ t("securityPage.disable.title") }}</DialogTitle>
         <DialogDescription>{{ t("securityPage.disable.description") }}</DialogDescription>
       </DialogHeader>
-      <form class="space-y-4 px-4 py-5 sm:px-6" @submit.prevent="submit">
-        <PasswordField
-          v-model="currentPassword"
-          :disabled="isLoading"
-          :label="t('securityPage.currentPassword')"
-          :placeholder="t('securityPage.currentPasswordPlaceholder')"
-        />
+      <form id="totp-disable" class="space-y-4" @submit.prevent="submit">
         <TotpField
           v-model="totpCode"
+          centered
           :disabled="isLoading"
           :label="t('securityPage.currentTotpCode')"
-          :placeholder="t('securityPage.totpPlaceholder')"
         />
         <div
           v-if="error"
@@ -102,11 +102,11 @@ const submit = async () => {
           {{ error }}
         </div>
       </form>
-      <DialogFooter class="border-t border-gray-100 px-4 py-4 sm:px-6">
-        <Button variant="ghost" class="w-full sm:w-auto" :disabled="isLoading" @click="handleOpenChange(false)">
+      <DialogFooter>
+        <Button variant="ghost" :disabled="isLoading" @click="handleOpenChange(false)">
           {{ t("common.cancel") }}
         </Button>
-        <Button variant="destructive" class="w-full sm:w-auto" :disabled="isLoading || !currentPassword || totpCode.length !== 6" @click="submit">
+        <Button type="submit" form="totp-disable" variant="destructive" :disabled="isLoading || totpCode.length !== 6">
           <Loader2 v-if="isLoading" class="h-4 w-4 animate-spin" />
           {{ t("securityPage.disable.action") }}
         </Button>

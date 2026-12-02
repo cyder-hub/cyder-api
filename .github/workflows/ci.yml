@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+env:
+  MINIO_IMAGE: ghcr.io/netvark/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -21,7 +26,9 @@ jobs:
       run_frontend: ${{ steps.detect.outputs.run_frontend }}
       run_transform: ${{ steps.detect.outputs.run_transform }}
       run_docker_smoke: ${{ steps.detect.outputs.run_docker_smoke }}
-      run_migration_smoke: ${{ steps.detect.outputs.run_migration_smoke }}
+      run_postgres_contracts: ${{ steps.detect.outputs.run_postgres_contracts }}
+      run_s3_conformance: ${{ steps.detect.outputs.run_s3_conformance }}
+      run_benchmark: ${{ steps.detect.outputs.run_benchmark }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,49 +49,59 @@ jobs:
           run_frontend=false
           run_transform=false
           run_docker_smoke=false
-          run_migration_smoke=false
+          run_postgres_contracts=false
+          run_s3_conformance=false
+          run_benchmark=false
           changed_files="$(mktemp)"
           : > "$changed_files"
 
           if [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "push" ]]; then
             if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-              git diff-tree --no-commit-id --name-only -r "$HEAD_SHA" > "$changed_files"
+              git diff-tree --no-renames --root --no-commit-id --name-only -r "$HEAD_SHA" > "$changed_files"
             else
-              git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$changed_files"
+              git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$changed_files"
             fi
 
             while IFS= read -r file; do
               [[ -z "$file" ]] && continue
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/*)
+                Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml|config.example.full.yaml|deploy/minimal/*|deploy/full/*|scripts/config-examples.mjs|front/tests/fixtures/*|front/tests/browser/console.mjs)
                   run_backend=true
                   ;;
               esac
 
               case "$file" in
-                docs/protocol-compatibility.yaml|docs/protocol-compatibility.md)
+                scripts/benchmark/*|benchmarks/contract.md) run_benchmark=true ;;
+              esac
+
+              case "$file" in
+                docs/protocol-compatibility.yaml|docs/protocol-compatibility.md|docs/openapi/*)
                   run_backend=true
                   ;;
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/Cargo.toml|server/benches/transform_benchmark.rs|server/src/bin/transform_quality_gate.rs|server/src/service/transform/*|server/src/schema/enum_def.rs|server/src/cost/*|server/src/utils/mod.rs|server/src/utils/sse.rs|server/src/utils/usage.rs)
+                Cargo.toml|Cargo.lock|crates/domain/*|crates/transform/*|.github/actions/transform-quality-gate/*)
                   run_transform=true
                   ;;
               esac
 
               case "$file" in
-                front/*)
+                front/README.md) ;;
+                front/*|scripts/connection-examples/*|tests/connection-examples/*|deploy/observability/*|docs/openapi/*|docs/operation-audit.md|docs/operations-notifications.md|docs/home-usage-accounting.md|docs/model-diagnostics.md|docs/prometheus-metrics.md)
                   run_frontend=true
                   ;;
               esac
 
               case "$file" in
-                .github/workflows/ci.yml)
+                .github/workflows/ci.yml|.github/actions/load-rust-tests/*|scripts/ci-rust-tests.mjs)
                   run_backend=true
                   run_frontend=true
                   run_transform=true
+                  run_docker_smoke=true
+                  run_postgres_contracts=true
+                  run_s3_conformance=true
                   ;;
               esac
 
@@ -95,14 +112,21 @@ jobs:
               esac
 
               case "$file" in
-                Dockerfile|.dockerignore|docker-entrypoint|Cargo.toml|Cargo.lock|server/Cargo.toml|front/package.json|front/package-lock.json)
+                crates/database/tests/*|crates/object-store/tests/*|crates/domain/benches/*|crates/transform/benches/*) ;;
+                Dockerfile|.dockerignore|docker-entrypoint|scripts/image-smoke.mjs|Cargo.toml|Cargo.lock|crates/*|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|config.example.full.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
                   run_docker_smoke=true
                   ;;
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/Cargo.toml|server/src/database/mod.rs|server/src/database/migration_smoke_tests.rs|server/migrations/**|.github/workflows/ci.yml)
-                  run_migration_smoke=true
+                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|server/Cargo.toml|server/src/*|server/tests/*|.github/workflows/ci.yml)
+                  run_postgres_contracts=true
+                  ;;
+              esac
+
+              case "$file" in
+                Cargo.toml|Cargo.lock|crates/object-store/*|deploy/full/compose.yaml|server/Cargo.toml|config.example.yaml|config.example.full.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
+                  run_s3_conformance=true
                   ;;
               esac
             done < "$changed_files"
@@ -117,25 +141,34 @@ jobs:
             run_frontend=true
             run_transform=true
             run_docker_smoke=true
-            run_migration_smoke=true
+            run_postgres_contracts=true
+            run_s3_conformance=true
+          fi
+
+          if [[ "$run_backend" == true || "$run_frontend" == true ]]; then
+            run_benchmark=true
           fi
 
           {
+            echo "run_benchmark=$run_benchmark"
             echo "run_backend=$run_backend"
             echo "run_frontend=$run_frontend"
             echo "run_transform=$run_transform"
             echo "run_docker_smoke=$run_docker_smoke"
-            echo "run_migration_smoke=$run_migration_smoke"
+            echo "run_postgres_contracts=$run_postgres_contracts"
+            echo "run_s3_conformance=$run_s3_conformance"
           } >> "$GITHUB_OUTPUT"
 
           {
             echo "### Change Detection"
             echo ""
             echo "- run_backend: $run_backend"
+            echo "- run_benchmark: $run_benchmark"
             echo "- run_frontend: $run_frontend"
             echo "- run_transform: $run_transform"
             echo "- run_docker_smoke: $run_docker_smoke"
-            echo "- run_migration_smoke: $run_migration_smoke"
+            echo "- run_postgres_contracts: $run_postgres_contracts"
+            echo "- run_s3_conformance: $run_s3_conformance"
             if [[ -s "$changed_files" ]]; then
               echo ""
               echo "Changed files:"
@@ -151,6 +184,14 @@ jobs:
 
       - name: Run actionlint
         uses: raven-actions/actionlint@v2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Test repository tools
+        run: node --test scripts/tests/*.test.mjs
 
       - name: Parse workflow and action YAML
         shell: bash
@@ -169,13 +210,13 @@ jobs:
       - name: Run transform quality gate
         uses: ./.github/actions/transform-quality-gate
 
-  backend:
+  rust-test-build:
     needs: detect-changes
-    if: needs.detect-changes.outputs.run_backend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_frontend == 'true' || needs.detect-changes.outputs.run_postgres_contracts == 'true' || needs.detect-changes.outputs.run_s3_conformance == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
-      CARGO_TERM_COLOR: always
+      SUITE: ${{ (needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_postgres_contracts == 'true' || needs.detect-changes.outputs.run_s3_conformance == 'true') && 'workspace' || 'browser' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -186,71 +227,153 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt
           rustup default stable
 
-      - name: Resolve Rust cache key
-        id: rust-cache
-        shell: bash
-        run: echo "version=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Cache cargo artifacts
+      - name: Identify the compiled test suite
+        id: suite
+        shell: bash
+        run: |
+          fingerprint=$(
+            {
+              rustc -vV
+              cargo -V
+              cc --version
+              ld --version
+              printf '%s\n' "$ImageOS" "$ImageVersion" "$RUNNER_ARCH" "$GITHUB_WORKSPACE" \
+                "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_PROFILE_TEST_DEBUG" "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}"
+            } | sha256sum | cut -d' ' -f1
+          )
+          echo "key=rust-tests-$SUITE-$(git rev-parse HEAD)-$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the compiled suite for this checkout and toolchain
+        id: compiled
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/debug
-          key: ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-
+          path: ${{ runner.temp }}/suite.tar.zst
+          key: ${{ steps.suite.outputs.key }}
+
+      - name: Check formatting and all workspace targets
+        if: needs.detect-changes.outputs.run_backend == 'true'
+        run: |
+          cargo fmt --all -- --check
+          cargo check --locked --workspace --all-targets
+
+      - name: Compile and pack native tests
+        if: steps.compiled.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          targets=(--workspace)
+          if [[ "$SUITE" == browser ]]; then
+            targets=(-p cyder-api --features test-support --test management_http)
+          fi
+          cargo test --locked "${targets[@]}" --no-run --message-format=json > "$RUNNER_TEMP/cargo-tests.jsonl"
+          node scripts/ci-rust-tests.mjs pack "$RUNNER_TEMP/cargo-tests.jsonl" "$RUNNER_TEMP/suite.tar.zst"
+
+      - name: Run workspace documentation tests
+        if: needs.detect-changes.outputs.run_backend == 'true'
+        run: cargo test --locked --workspace --doc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests
+          path: ${{ runner.temp }}/suite.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  backend:
+    needs: [detect-changes, rust-test-build]
+    if: needs.detect-changes.outputs.run_backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 127.0.0.1:55444:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/load-rust-tests
 
       - name: Prepare backend test configuration
         shell: bash
         run: |
           set -euo pipefail
 
-          ci_data_dir="$RUNNER_TEMP/cyder-backend-data"
-          ci_config_dir="$ci_data_dir/config"
+          ci_config_dir="$RUNNER_TEMP/cyder-backend-data"
+          ci_jwt_secret="$(openssl rand -base64 48)"
           ci_encryption_key="$(openssl rand -hex 32)"
 
           umask 077
           mkdir -p "$ci_config_dir"
-          printf 'secret_encryption:\n  encryption_key: "%s"\n' \
-            "$ci_encryption_key" > "$ci_config_dir/config.yaml"
-          echo "CYDER_DATA_DIR=$ci_data_dir" >> "$GITHUB_ENV"
-
-      - name: Check formatting
-        run: cargo fmt --check
+          printf 'db_url: ./data/db/cyder.sqlite\njwt_secret: "%s"\nsecret_encryption:\n  encryption_key: "%s"\n' \
+            "$ci_jwt_secret" "$ci_encryption_key" > "$ci_config_dir/config.yaml"
+          chmod 0600 "$ci_config_dir/config.yaml"
+          echo "CYDER_CONFIG_PATH=$ci_config_dir/config.yaml" >> "$GITHUB_ENV"
 
       - name: Run log lint
-        shell: bash
-        run: |
-          CARGO_MANIFEST_DIR="$GITHUB_WORKSPACE/server" \
-            rustc --edition=2024 server/src/bin/log_lint.rs -o "$RUNNER_TEMP/log_lint"
-          "$RUNNER_TEMP/log_lint"
+        run: target/debug/log_lint
+
+      - name: Check persistence boundaries
+        run: target/debug/persistence_boundary_lint
 
       - name: Check protocol compatibility matrix
-        run: cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
+        run: target/debug/compatibility_matrix --check
+
+      - name: Check generated configuration examples
+        run: node scripts/config-examples.mjs --check target/debug/cyder-api
 
       - name: Run backend tests
-        run: cargo test --locked -p cyder-api
+        run: node scripts/ci-rust-tests.mjs run
 
-  migration-smoke:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.run_migration_smoke == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+      - name: Discover current HTTP and process contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in management_http personal_http proxy_http config_cli lifecycle_process; do
+            node scripts/ci-rust-tests.mjs list "server/test/$target"
+          done
+
+      - name: Run explicit isolated Redis contracts
+        shell: bash
+        env:
+          CYDER_TEST_REDIS_URL: redis://127.0.0.1:55444/15
+        run: |
+          set -euo pipefail
+          for family in service::runtime::user_governance::redis_contract_tests:: service::runtime::provider_key_selection::contract_tests::; do
+            node scripts/ci-rust-tests.mjs run server/lib/cyder_api "$family" --ignored --test-threads=1
+          done
+          node scripts/ci-rust-tests.mjs run server/test/runtime_redis --ignored --test-threads=1
+
+  postgres-contracts:
+    needs: [detect-changes, rust-test-build]
+    if: needs.detect-changes.outputs.run_postgres_contracts == 'true'
+    strategy:
+      matrix:
+        postgres: [17, 18]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
+      CYDER_TEST_POSTGRES_URL: postgres://cyder_rebase_test:cyder_native_ci_fixture@127.0.0.1:5432/cyder_rebase_test
     services:
       postgres:
-        image: postgres:17
+        image: postgres:${{ matrix.postgres }}
         env:
-          POSTGRES_DB: cyder_r1_migration_smoke
-          POSTGRES_USER: cyder
-          POSTGRES_PASSWORD: cyder
+          POSTGRES_DB: cyder_rebase_test
+          POSTGRES_USER: cyder_rebase_test
+          POSTGRES_PASSWORD: cyder_native_ci_fixture
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         options: >-
-          --health-cmd "pg_isready -U cyder -d cyder_r1_migration_smoke"
+          --health-cmd "pg_isready -U cyder_rebase_test -d cyder_rebase_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -258,36 +381,82 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - uses: ./.github/actions/load-rust-tests
+
+      - name: Mark isolated PostgreSQL fixture ownership
+        shell: bash
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_CONTAINER" psql -U cyder_rebase_test -d cyder_rebase_test -v ON_ERROR_STOP=1 \
+            -c "COMMENT ON DATABASE cyder_rebase_test IS 'cyder task 1.0-rebase test resource'"
+
+      - name: Discover and run native PostgreSQL contracts serially
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt
-          rustup default stable
+          set -euo pipefail
+          node scripts/ci-rust-tests.mjs run crates/database/lib/cyder_database --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run crates/database/test/contracts postgres --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run server/lib/cyder_api postgres --ignored --test-threads=1
 
-      - name: Resolve Rust cache key
-        id: rust-cache
+  s3-conformance:
+    needs: [detect-changes, rust-test-build]
+    if: needs.detect-changes.outputs.run_s3_conformance == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/load-rust-tests
+
+      - name: Pull fixed MinIO community mirror
+        run: docker pull "$MINIO_IMAGE"
+
+      - name: Run fixed MinIO S3 conformance
         shell: bash
-        run: echo "version=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
 
-      - name: Cache cargo artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/debug
-          key: ${{ runner.os }}-cargo-migration-smoke-v1-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-migration-smoke-v1-${{ steps.rust-cache.outputs.version }}-
-            ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-
+          container_name="cyder-s3-conformance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          access_key="cyder$(openssl rand -hex 12)"
+          secret_key="$(openssl rand -hex 32)"
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
 
-      - name: Run SQLite migration smoke
-        run: cargo test --locked -p cyder-api migration_smoke_tests::sqlite_clean_upgrade_chain_from_empty -- --nocapture
+          docker run --detach --name "$container_name" \
+            --platform linux/amd64 \
+            --publish 127.0.0.1:9000:9000 \
+            --tmpfs /data:rw,nosuid,nodev,noexec,size=1g \
+            --env "MINIO_ROOT_USER=$access_key" \
+            --env "MINIO_ROOT_PASSWORD=$secret_key" \
+            "$MINIO_IMAGE" server /data
 
-      - name: Run PostgreSQL migration smoke
-        env:
-          CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL: postgres://cyder:cyder@127.0.0.1:5432/cyder_r1_migration_smoke
-        run: cargo test --locked -p cyder-api migration_smoke_tests::postgres_clean_upgrade_chain_from_empty -- --ignored --nocapture
+          ready=false
+          for _ in $(seq 1 60); do
+            if curl --fail --silent --show-error \
+              http://127.0.0.1:9000/minio/health/ready >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != "true" ]]; then
+            docker logs "$container_name"
+            exit 1
+          fi
+
+          export CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000
+          export CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="$access_key"
+          export CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$secret_key"
+          node scripts/ci-rust-tests.mjs run crates/object-store/test/contracts s3_ --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run server/test/artifact_s3 --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run server/lib/cyder_api service::artifact::s3::minio_conformance::fixed_minio_artifact_end_to_end --ignored --exact --test-threads=1
 
   frontend:
     needs: detect-changes
@@ -311,14 +480,157 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run frontend tests
-        run: npm test
-
       - name: Check frontend i18n
         run: npm run i18n:check
 
+      - name: Run frontend tests
+        run: npm test
+
       - name: Build frontend
         run: npm run build
+
+      - name: Check frontend web security
+        run: npm run security:check
+
+  console-browser:
+    needs: [detect-changes, rust-test-build]
+    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_postgres_contracts == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/load-rust-tests
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+
+      - name: Install and build frontend
+        run: |
+          npm --prefix front ci
+          npm --prefix front run build
+
+      - name: Run native console browser gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome_bin="$(command -v google-chrome || command -v chromium || true)"
+          if [[ -z "$chrome_bin" ]]; then
+            echo "Chrome is required for the native console browser gate" >&2
+            exit 1
+          fi
+          CYDER_BROWSER_FIXTURE_BIN="$GITHUB_WORKSPACE/target/ci-tests/server/test/management_http" CHROME_BIN="$chrome_bin" node front/tests/browser/console.mjs
+
+  observability-assets:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate current metrics assets and fixed synthetic rules
+        run: |
+          node --test front/tests/observability-assets.test.mjs
+          docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 check rules /work/prometheus.rules.yaml
+          docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 test rules /work/prometheus.rules.test.yaml
+
+  benchmark-check:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_benchmark == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: cyder_rebase_test
+          POSTGRES_USER: cyder_rebase_test
+          POSTGRES_PASSWORD: cyder_benchmark_ci_fixture
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cyder_rebase_test -d cyder_rebase_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 127.0.0.1:55444:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+      - name: Install release build dependencies
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          npm --prefix front ci
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check runner contracts
+        run: node --test front/tests/benchmark-baseline.test.mjs
+      - name: Pull fixed MinIO community mirror
+        run: docker pull "$MINIO_IMAGE"
+      - name: Check all finite benchmark recipes without collecting a baseline
+        shell: bash
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          CYDER_TEST_POSTGRES_URL: postgres://cyder_rebase_test:cyder_benchmark_ci_fixture@127.0.0.1:5432/cyder_rebase_test
+          CYDER_TEST_REDIS_URL: redis://127.0.0.1:55444/15
+        run: |
+          set -euo pipefail
+          container_name="cyder-benchmark-minio-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$container_name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker exec "$POSTGRES_CONTAINER" psql -U cyder_rebase_test -d cyder_rebase_test -v ON_ERROR_STOP=1 \
+            -c "COMMENT ON DATABASE cyder_rebase_test IS 'cyder task 1.0-rebase test resource'"
+          CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="cyder$(openssl rand -hex 12)"
+          CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$(openssl rand -hex 32)"
+          export CYDER_S3_CONFORMANCE_ACCESS_KEY_ID CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY
+          echo "::add-mask::$CYDER_S3_CONFORMANCE_ACCESS_KEY_ID"
+          echo "::add-mask::$CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY"
+          docker run --detach --name "$container_name" --platform linux/amd64 \
+            --publish 127.0.0.1:9000:9000 --tmpfs /data:rw,nosuid,nodev,noexec,size=1g \
+            --env "MINIO_ROOT_USER=$CYDER_S3_CONFORMANCE_ACCESS_KEY_ID" \
+            --env "MINIO_ROOT_PASSWORD=$CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY" \
+            "$MINIO_IMAGE" server /data
+          ready=false
+          for _ in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:9000/minio/health/ready >/dev/null; then ready=true; break; fi
+            sleep 1
+          done
+          [[ "$ready" == true ]]
+          export CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000
+          CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          export CHROME_BIN
+          node scripts/benchmark/run.mjs --group all --check --output .tmp/benchmark-check
+      - name: Retain check manifests and raw correctness results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-check
+          path: .tmp/benchmark-check/
+          if-no-files-found: warn
+
+  # Previous capacity matrix: SKIPPED_NOT_REQUIRED; retired projection targets are absent.
 
   docker-smoke:
     needs: detect-changes
@@ -329,6 +641,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -337,9 +654,14 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          pull: true
           push: false
+          load: true
           tags: cyder-api:ci-smoke
           cache-from: |
             type=gha,scope=docker-smoke-${{ github.event.pull_request.number || github.ref_name }},version=2
             type=gha,scope=master-image,version=2
           cache-to: type=gha,scope=docker-smoke-${{ github.event.pull_request.number || github.ref_name }},mode=max,version=2
+
+      - name: Verify offline CLI and fresh installation lifecycle
+        run: node scripts/image-smoke.mjs --image cyder-api:ci-smoke --output-dir .tmp/image-smoke

@@ -1,9 +1,10 @@
 use axum::http::HeaderValue;
+use cyder_domain::request_evidence::TransformFailureOrigin;
 use reqwest::{Error as ReqwestError, StatusCode};
 use std::fmt;
 
-use crate::service::transform::{TransformFailure, TransformFailureOrigin};
 use crate::service::upstream_response::UpstreamHttpErrorKind;
+use cyder_transform::TransformFailure;
 
 pub(crate) mod fact;
 pub(crate) mod response;
@@ -12,8 +13,8 @@ pub(crate) mod visibility;
 
 #[allow(unused_imports)] // C1 exports consumed by the retry producer and HTTP adapter tasks.
 pub(crate) use fact::{
-    ErrorResponseHints, ExecutionStage, ProxyError, ProxyErrorCode, ProxyLogLevel,
-    RetryAfterSeconds, TimeoutPhase,
+    CreditBalanceResponseDetail, ErrorResponseHints, ExecutionStage, ProxyError, ProxyErrorCode,
+    ProxyErrorCodeExt, ProxyLogLevel, RetryAfterSeconds, TimeoutPhase,
 };
 pub(crate) use response::{ProtocolErrorResponseAdapter, RouterRejection, proxy_error_category};
 pub(crate) use upstream::UpstreamErrorPayload;
@@ -268,21 +269,21 @@ fn is_body_too_large_message(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ProxyLogLevel,
-        ResponseVisibility, classify_request_body_error, classify_reqwest_error,
-        classify_transform_failure, classify_upstream_status, protocol_transform_error,
-    };
-    use crate::{
-        proxy::request_context::RequestId,
-        schema::enum_def::DownstreamProtocol,
-        service::transform::{
-            TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
-            diagnostics::transform_failure,
-        },
+        ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode,
+        ProxyErrorCodeExt, ProxyLogLevel, ResponseVisibility, classify_request_body_error,
+        classify_reqwest_error, classify_transform_failure, classify_upstream_status,
+        protocol_transform_error,
     };
     use axum::{body::to_bytes, http::HeaderValue};
+    use cyder_domain::request_evidence::{
+        TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
+    };
     use reqwest::StatusCode;
-    use tokio::net::TcpListener;
+    use tokio::net::TcpSocket;
+    use {
+        crate::proxy::request_context::RequestId, cyder_domain::enums::DownstreamProtocol,
+        cyder_transform::transform_failure,
+    };
 
     #[test]
     fn classify_request_body_error_maps_length_limit_to_request_payload_code() {
@@ -294,11 +295,15 @@ mod tests {
 
     #[tokio::test]
     async fn reqwest_error_classification_never_copies_url_or_query() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
+        // Reserve a non-listening loopback port; parallel listeners cannot take it.
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = socket.local_addr().unwrap();
         let marker = "query-secret-marker";
-        let reqwest_error = reqwest::Client::new()
+        let reqwest_error = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
             .get(format!("http://{address}/private?api_key={marker}"))
             .send()
             .await
@@ -344,7 +349,7 @@ mod tests {
         assert_eq!(
             error.response_hints().retry_after(),
             None,
-            "provider Retry-After is not a local R3.4 producer fact"
+            "provider Retry-After is not a local producer fact"
         );
 
         let response =

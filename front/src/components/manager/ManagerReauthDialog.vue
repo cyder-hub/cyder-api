@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Loader2 } from "lucide-vue-next";
@@ -9,34 +10,36 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  announceAuthorizationChanged,
-  reauthenticateManager,
-  recoverAccess,
+  getTotpStatus,
+  reauthenticateUser,
 } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
 import {
-  MANAGER_REAUTH_METHOD_CHANGED_CODE,
   registerManagerReauthPresenter,
 } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
+import type { ManagerReauthStatus } from "@/services/types/auth";
+import { onAccountScopeChange } from "@/services/accountScope";
+import { watchCredentialDialogVerification } from "@/composables/credentialDialogVerification";
 
 const { t } = useAppI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const open = ref(false);
+const scope = ref<ManagerReauthStatus["scope"]>("secret_governance");
 const password = ref("");
 const totpCode = ref("");
 const error = ref<string | null>(null);
 const isLoading = ref(false);
 let resolvePrompt: ((accepted: boolean) => void) | null = null;
 let unregisterPresenter: (() => void) | null = null;
+let attemptEpoch = 0;
 
 const canSubmit = computed(
   () =>
@@ -54,6 +57,7 @@ const resetCredentials = () => {
 };
 
 const finish = (accepted: boolean) => {
+  attemptEpoch += 1;
   const resolve = resolvePrompt;
   resolvePrompt = null;
   open.value = false;
@@ -61,9 +65,12 @@ const finish = (accepted: boolean) => {
   resolve?.(accepted);
 };
 
-const present = (): Promise<boolean> => {
+const present = (requestedScope: ManagerReauthStatus["scope"]): Promise<boolean> => {
   resetCredentials();
+  scope.value = requestedScope;
   open.value = true;
+  const started = attemptEpoch;
+  void getTotpStatus().catch(() => { if (started === attemptEpoch && open.value) authStore.setTotpState("unavailable"); });
   return new Promise<boolean>((resolve) => {
     resolvePrompt = resolve;
   });
@@ -75,47 +82,40 @@ const handleOpenChange = (nextOpen: boolean) => {
 };
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1481) return "managerReauth.errors.passwordInvalid";
-  if (code === 1472) return "managerReauth.errors.totpInvalid";
-  if (code === 1473 || code === 1474) return "managerReauth.errors.totpWait";
-  if (code === 1475 || code === 1476) {
-    return "managerReauth.errors.rateLimited";
-  }
-  if (code === 1479) return "managerReauth.errors.unavailable";
-  if (code === MANAGER_REAUTH_METHOD_CHANGED_CODE) {
-    return "managerReauth.errors.methodChanged";
-  }
+  if (code === 1410) return authStore.totpState === "enabled"
+    ? "managerReauth.errors.totpInvalid"
+    : "managerReauth.errors.passwordInvalid";
+  if (code === 1411) return "managerReauth.errors.methodChanged";
+  if (code === 1413) return "managerReauth.errors.rateLimited";
+  if (code === 1414) return "managerReauth.errors.unavailable";
   return "managerReauth.errors.failed";
 };
 
 const submit = async () => {
-  if (!canSubmit.value) return;
+  if (verifying.value || !canSubmit.value) return;
   isLoading.value = true;
   error.value = null;
+  const started = attemptEpoch;
   try {
     const reauth =
       authStore.totpState === "enabled"
-        ? await reauthenticateManager({
+        ? await reauthenticateUser({
+            scope: scope.value,
             method: "totp",
             totp_code: totpCode.value,
           })
-        : await reauthenticateManager({
+        : await reauthenticateUser({
+            scope: scope.value,
             method: "password",
             password: password.value,
           });
+    if (started !== attemptEpoch) return;
     authStore.setReauth(reauth);
-    announceAuthorizationChanged();
     finish(true);
   } catch (caught) {
+    if (started !== attemptEpoch) return;
     const code = authErrorCode(caught);
     resetCredentials();
-    if (code === MANAGER_REAUTH_METHOD_CHANGED_CODE) {
-      try {
-        await recoverAccess();
-      } catch {
-        // The auth recovery flow owns session failure classification.
-      }
-    }
     error.value = t(errorKeyForCode(code));
   } finally {
     isLoading.value = false;
@@ -124,7 +124,7 @@ const submit = async () => {
 
 const openSecurity = async () => {
   finish(false);
-  await router.push({ name: "Security" });
+  await router.push({ name: RouteName.AccountProfile, hash: "#security" });
 };
 
 watch(
@@ -145,7 +145,17 @@ onMounted(() => {
   unregisterPresenter = registerManagerReauthPresenter(present);
 });
 
+const cancelPrompt = () => {
+  if (resolvePrompt) finish(false);
+};
+const stopScope = onAccountScopeChange(cancelPrompt);
+const { verifying, stopVerification } = watchCredentialDialogVerification(
+  () => !isLoading.value && authStore.totpState === "enabled", cancelPrompt,
+);
+
 onBeforeUnmount(() => {
+  stopScope();
+  stopVerification();
   unregisterPresenter?.();
   unregisterPresenter = null;
   if (resolvePrompt) finish(false);
@@ -153,19 +163,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="handleOpenChange">
+  <Dialog v-if="!verifying" :open="open" @update:open="handleOpenChange">
     <DialogContent
-      overlay-class="z-[200]"
-      class="z-[201] border border-gray-200 bg-white p-0 sm:max-w-lg"
+      layer="system"
+      :class="authStore.totpState === 'enabled' ? 'totp-prompt' : 'sm:max-w-sm'"
+      :aria-describedby="undefined"
+      @interact-outside="event => { if (authStore.totpState === 'enabled') event.preventDefault(); }"
     >
-      <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
-        <DialogTitle>{{ t("managerReauth.title") }}</DialogTitle>
-        <DialogDescription>
-          {{ t("managerReauth.description") }}
-        </DialogDescription>
+      <DialogHeader class="pr-8 text-left">
+        <DialogTitle>{{ t(`managerReauth.titles.${scope}`) }}</DialogTitle>
       </DialogHeader>
 
-      <div class="space-y-4 px-4 py-5 sm:px-6">
+      <form id="manager-reauth" class="space-y-4" @submit.prevent="submit">
         <PasswordField
           v-if="authStore.totpState === 'disabled'"
           v-model="password"
@@ -176,9 +185,9 @@ onBeforeUnmount(() => {
         <TotpField
           v-else-if="authStore.totpState === 'enabled'"
           v-model="totpCode"
+          centered
           :disabled="isLoading"
           :label="t('managerReauth.totpLabel')"
-          :placeholder="t('managerReauth.totpPlaceholder')"
         />
         <div
           v-else
@@ -192,9 +201,9 @@ onBeforeUnmount(() => {
         >
           {{ error }}
         </div>
-      </div>
+      </form>
 
-      <DialogFooter class="border-t border-gray-100 px-4 py-4 sm:px-6">
+      <DialogFooter>
         <Button
           variant="ghost"
           class="w-full text-gray-600 sm:w-auto"
@@ -207,7 +216,8 @@ onBeforeUnmount(() => {
           v-if="authStore.totpState !== 'unavailable'"
           class="w-full sm:w-auto"
           :disabled="!canSubmit"
-          @click="submit"
+          type="submit"
+          form="manager-reauth"
         >
           <Loader2 v-if="isLoading" class="h-4 w-4 animate-spin" />
           {{ t("managerReauth.confirm") }}

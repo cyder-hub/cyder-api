@@ -1,0 +1,39 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use axum::{
+    extract::{Query, State, rejection::QueryRejection},
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+};
+
+use crate::{
+    controller::web_auth::{invalid_request, no_store, self_account_error, self_subject},
+    service::app_state::AppState,
+    utils::HttpResult,
+};
+
+pub(super) async fn overview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    query: Result<Query<BTreeMap<String, String>>, QueryRejection>,
+) -> Response {
+    if !matches!(query, Ok(Query(ref value)) if value.is_empty()) {
+        return invalid_request();
+    }
+    let subject = match self_subject(&state, &headers).await {
+        Ok(subject) => subject,
+        Err(response) => return response,
+    };
+    let service = state.self_account().clone();
+    let browser_origin = state.manager_auth_browser_origin().map(str::to_owned);
+    match state
+        .metrics()
+        .read_personal(move || async move {
+            service.overview(&subject, browser_origin.as_deref()).await
+        })
+        .await
+    {
+        Ok(value) => no_store(HttpResult::new(value).into_response()),
+        Err(error) => self_account_error(error),
+    }
+}

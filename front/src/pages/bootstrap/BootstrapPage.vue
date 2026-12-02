@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { Loader2 } from "lucide-vue-next";
@@ -19,17 +20,17 @@ const isLoading = ref(false);
 const error = ref<string | null>(null);
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1401) return "bootstrapPage.errors.alreadyInitialized";
-  if (code === 1402) return "bootstrapPage.errors.policy";
-  if (code === 1403) return "bootstrapPage.errors.busy";
-  if (code === 1404 || code === 1405) return "bootstrapPage.errors.unavailable";
+  if (code === 1420) return "bootstrapPage.errors.alreadyInitialized";
+  if (code === 1421) return "bootstrapPage.errors.policy";
+  if (code === 1422) return "bootstrapPage.errors.busy";
+  if (code === 1423) return "bootstrapPage.errors.unavailable";
   return "bootstrapPage.errors.failed";
 };
 
 const retryStatus = async () => {
   const state = await authStore.resolveBootstrapState(getBootstrapStatus, true);
   if (state === "ready") {
-    await router.replace({ name: "Login" });
+    await router.replace({ name: RouteName.Login });
   }
 };
 
@@ -50,14 +51,14 @@ const handleSubmit = async () => {
   try {
     await bootstrap(validated.normalized);
     authStore.markBootstrapReady();
-    await router.replace({ name: "Dashboard" });
+    await router.replace({ name: RouteName.Account });
   } catch (caught) {
     const code = authErrorCode(caught);
     error.value = t(errorKeyForCode(code));
-    if (code === 1401) {
+    if (code === 1420) {
       const state = await authStore.resolveBootstrapState(getBootstrapStatus, true);
       if (state === "ready") {
-        await router.replace({ name: "Login" });
+        await router.replace({ name: RouteName.Login });
       }
     }
   } finally {
@@ -71,13 +72,13 @@ const handleSubmit = async () => {
     <div class="w-full max-w-md">
       <div
         v-if="authStore.bootstrapState === 'loading' || authStore.bootstrapState === 'unknown'"
-        class="flex items-center justify-center rounded-lg border border-gray-200 bg-white py-16"
+        class="flex items-center justify-center rounded-2xl border border-gray-200/80 bg-white py-16 shadow-xs"
       >
         <Loader2 class="h-5 w-5 animate-spin text-gray-500" />
       </div>
       <div
         v-else-if="authStore.bootstrapState === 'error'"
-        class="rounded-lg border border-gray-200 bg-white p-5 text-center sm:p-8"
+        class="rounded-2xl border border-gray-200/80 bg-white p-6 text-center shadow-xs sm:p-8"
       >
         <h1 class="text-lg font-semibold text-gray-900">
           {{ t("bootstrapPage.statusErrorTitle") }}

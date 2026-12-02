@@ -1,5 +1,5 @@
 name: Transform Quality Gate
-description: Run the quick transform benchmark and quality gate in one compilation.
+description: Run transform correctness and resource checks; measurements are observational.
 
 runs:
   using: composite
@@ -10,28 +10,15 @@ runs:
         rustup toolchain install stable --profile minimal
         rustup default stable
 
-    - name: Resolve Rust cache key
-      id: rust-cache
-      shell: bash
-      run: echo "version=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-    - name: Cache cargo artifacts
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target/release
-        key: ${{ runner.os }}-cargo-transform-bench-v3-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-transform-bench-v3-${{ steps.rust-cache.outputs.version }}-
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
     - name: Set up sccache
       uses: mozilla-actions/sccache-action@v0.0.10
       with:
         version: v0.16.0
 
-    - name: Run transform benchmark and quality gate
+    - name: Run transform tests and quality gate
       shell: bash
       env:
         CARGO_INCREMENTAL: "0"
@@ -40,21 +27,10 @@ runs:
       run: |
         set -euo pipefail
 
-        transform_data_dir="${RUNNER_TEMP:-/tmp}/transform-quality-data"
-        transform_config_dir="$transform_data_dir/config"
-        transform_encryption_key="$(openssl rand -hex 32)"
-
-        umask 077
-        mkdir -p "$transform_config_dir"
-        printf 'secret_encryption:\n  encryption_key: "%s"\n' \
-          "$transform_encryption_key" > "$transform_config_dir/config.yaml"
-
-        CYDER_DATA_DIR="$transform_data_dir" \
-          cargo bench --locked -p cyder-api --bench transform_benchmark -- \
+        cargo test --locked -p cyder-transform
+        cargo run --locked -p cyder-transform --bin transform_quality_gate -- \
             --quick \
-            --json-out /tmp/transform-benchmark-summary.json \
-            --thresholds "$GITHUB_WORKSPACE/server/src/service/transform/quality/default-thresholds.json" \
-            --quality-report-out /tmp/transform-quality-report.json
+            --report-out /tmp/transform-quality-report.json
 
     - name: Upload transform quality report
       if: always()

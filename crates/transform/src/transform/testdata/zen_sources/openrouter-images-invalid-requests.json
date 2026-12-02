@@ -1,0 +1,81 @@
+{
+  "_fixture": "OpenRouter /images request shapes that must be refused before dispatch with zero upstream calls",
+  "_source": "https://openrouter.ai/docs/api/api-reference/images/generate-an-image",
+  "cases": [
+    {
+      "id": "pixel_size_conflicts_with_resolution",
+      "request": { "size": "2048x2048", "resolution": "1K" },
+      "reason": "an explicit pixel size is authoritative and a mismatched resolution is rejected with 400"
+    },
+    {
+      "id": "pixel_size_conflicts_with_aspect_ratio",
+      "request": { "size": "2048x2048", "aspect_ratio": "16:9" },
+      "reason": "an explicit pixel size is authoritative and a mismatched aspect_ratio is rejected with 400"
+    },
+    {
+      "id": "n_below_range",
+      "request": { "n": 0 },
+      "reason": "n is an upper bound in 1-10"
+    },
+    {
+      "id": "n_above_range",
+      "request": { "n": 11 },
+      "reason": "n is an upper bound in 1-10; the gateway never splits one request into several dispatches"
+    },
+    {
+      "id": "output_compression_out_of_range",
+      "request": { "output_compression": 101 },
+      "reason": "output_compression is 0-100"
+    },
+    {
+      "id": "unknown_quality_member",
+      "request": { "quality": "ultra" },
+      "reason": "quality enum is auto/low/medium/high/xhigh/max"
+    },
+    {
+      "id": "background_transparent_without_alpha_format",
+      "request": { "background": "transparent", "output_format": "jpeg" },
+      "reason": "transparent requires an alpha-capable output_format"
+    },
+    {
+      "id": "too_many_references",
+      "request": { "input_references": ["<17 image_url parts>"] },
+      "reason": "input_references maxItems is 16"
+    },
+    {
+      "id": "mask_is_not_representable",
+      "request": { "mask": "<multipart mask file>" },
+      "reason": "the platform contract has no mask field; the gateway never simulates one"
+    },
+    {
+      "id": "file_id_is_not_representable",
+      "request": { "image": [{ "file_id": "file-synthetic-1" }] },
+      "reason": "file_id resolution would require an extra platform call"
+    },
+    {
+      "id": "gateway_hosted_url_request",
+      "request": { "response_format": "url" },
+      "reason": "the gateway never creates a hosted address"
+    },
+    {
+      "id": "unsupported_multimodal_embedding_input",
+      "request": { "input": [{ "content": [{ "type": "image_url", "image_url": { "url": "x" } }] }] },
+      "reason": "embedding input is text or token IDs only in this task"
+    },
+    {
+      "id": "embedding_stream",
+      "request": { "stream": true },
+      "reason": "embeddings do not support streaming"
+    },
+    {
+      "id": "rerank_heterogeneous_documents",
+      "request": { "documents": ["plain text", { "image": "https://example.invalid/a.png" }] },
+      "reason": "only textual documents are in scope; multimodal documents are refused"
+    },
+    {
+      "id": "rerank_stream",
+      "request": { "stream": true },
+      "reason": "rerank does not support streaming"
+    }
+  ]
+}

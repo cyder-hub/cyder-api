@@ -1,0 +1,2092 @@
+openapi: 3.1.0
+info:
+  title: Cyder Self Account API
+  version: 2.8.0-personal-statistics-blocks
+  description: >-
+    Session-bound account surface shared by admin, manager, and ordinary Users.
+    Every self resource is scoped to the live access session and current User row;
+    clients cannot choose an owner. Responses use {code: 0, data} and
+    Cache-Control: no-store.
+    Sensitive-content policies are plaintext only within the owning browser
+    session, shared by all that User's Keys, and disabled by default. Preview
+    uses the submitted draft without Provider calls or persisted request facts.
+externalDocs:
+  description: Coverage, marker ambiguity, fixed budgets, encrypted policy and actual Artifact boundaries
+  url: ../sensitive-content.md
+servers:
+  - url: /
+security:
+  - userAccessToken: []
+x-cyder-browser-boundary:
+  requiredHeaders: [Origin, Sec-Fetch-Site, X-Cyder-Auth]
+  authHeaderValue: '1'
+  postContentType: application/json
+  mutatingMethods: [POST, PUT, PATCH, DELETE]
+  mutatingContentType: application/json
+x-cyder-self-scope:
+  subject: live access session joined to current enabled User
+  ownerParameters: forbidden
+  downstreamApiKeys: not browser credentials
+  resourceMiss: nonexistent and another User's resource both return 404
+x-cyder-error-status:
+  unauthenticated: 401
+  authenticatedWithoutRequiredApproval: 403
+  credentialRevisionConflict: 409
+  resourceNotFound: 404
+  dataUnavailable: 503
+paths:
+  /api/me:
+    get:
+      operationId: getOwnAccount
+      description: Returns the current authenticated subject and only performance_log.enabled/slow_request_ms. Query parameters, including a target User ID, are rejected. No wallet, Key, verifier, epoch, TOTP envelope or full runtime configuration is exposed.
+      responses:
+        '200': { description: Current subject, content: { application/json: { schema: { $ref: '#/components/schemas/MeEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/me/performance-events:
+    post:
+      operationId: reportOwnBrowserPerformance
+      description: >-
+        Admin, manager and user may report only through their own live browser session.
+        Metadata is untrusted CLIENT evidence, never a SERVER measurement. Maximum 20
+        events and 32 KiB per body, 24 batches per session per minute; the instance
+        retains at most 1024 active rate windows. No owner, URL, filter text, body,
+        SQL, credential, free-form error or server-only operation is accepted.
+        Disabled collection accepts valid batches with enabled=false and writes no event.
+        This upload and its authentication recovery are excluded from collection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ClientPerformanceBatch' }
+      responses:
+        '200': { description: Non-blocking queue receipt, content: { application/json: { schema: { type: object, properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ClientPerformanceReceipt' } } } } } }
+        '400': { description: Invalid or unknown metadata }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '413': { description: Body exceeds 32 KiB }
+        '429': { description: Session frequency or bounded window capacity exceeded }
+  /api/me/password:
+    post:
+      operationId: changeOwnPassword
+      description: Verifies the current password and atomically rotates the credential epoch, revokes old sessions, and creates a replacement session. Admin and every TOTP-bound identity also require their own one-use change_password approval from /api/auth/reauth. Other unbound Users may prove the current password directly. Approval never grants management permissions; changing or resetting a password preserves TOTP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangePasswordRequest' }
+      responses:
+        '200': { description: New access token, current subject, and HttpOnly mediator cookie, content: { application/json: { schema: { $ref: '#/components/schemas/AuthenticatedEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/me/overview:
+    get:
+      operationId: getOwnOverview
+      description: Current User wallet balance, admission limits, active Key capacity, and counts from the same authorized model directory. browser_origin is the effective configured origin or null; no configuration object is returned. Query parameters are rejected.
+      responses:
+        '200': { description: Own account overview, content: { application/json: { schema: { $ref: '#/components/schemas/OverviewEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  "/api/me/statistics/context":
+    get:
+      operationId: "getOwnStatisticsContext"
+      description: "Physical/Logical/operation options come from this User's retained requests in the fixed preset range. API_KEY options cover all of this User's Keys, including revoked and never-used Keys, independently of that range; labels use current names. The statistics UI uses /api/me/request-records/filters for the complete current model directory plus retained history, and the fixed operation enum for operation choices. Context shares the usage query admission and budget. Unknown fields are rejected; search and paging share a repeatable snapshot. as_of_ms is second-aligned."
+      "x-cyder-statistics-budget":
+        instance: "same MetricsService two-slot/128-accepted-read executor as administrator statistics, records and personal Home"
+        result_cache: false
+        default_timeout_seconds: 300
+        override: query_read.timeout_seconds
+        max_active_backend_reads: 2
+        max_accepted_reads: 128
+        accepted_read_permit: "held through backend completion after HTTP timeout/cancellation"
+      parameters: [{"name": "preset","in": "query","schema": {"$ref": "#/components/schemas/SelfStatisticsPreset"}},{"name": "kind","in": "query","schema": {"$ref": "#/components/schemas/SelfStatisticsOptionKind"}},{"name": "search","in": "query","schema": {"type": "string","maxLength": 100,"description": "At most 100 UTF-8 bytes. Wildcard characters are searched as literal text."}},{"name": "limit","in": "query","schema": {"type": "integer","minimum": 1,"maximum": 100,"default": 20}},{"name": "offset","in": "query","schema": {"type": "integer","format": "int64","minimum": 0,"default": 0}}]
+      responses:
+        "200":
+          description: "Owned historical options, fixed presets and safe bounds"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/SelfStatisticsContextEnvelope"
+        "400":
+          "$ref": "#/components/responses/Error"
+        "401":
+          "$ref": "#/components/responses/Error"
+        "503":
+          "$ref": "#/components/responses/Error"
+  /api/me/statistics/today:
+    get: {"operationId": "getOwnStatisticsToday", "description": "Only today ordinary columns for the current User. No lifetime, comparison, model ranking or billing JSON; query parameters rejected. All inputs are closed and session-bound; responses use no-store. Independent blocks share a business range, not a cross-request MVCC snapshot.", "responses": {"200": {"description": "Owned statistics block", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsTodayEnvelope"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "x-cyder-statistics-budget": {"max_active_backend_reads": 2, "max_accepted_reads": 128, "default_timeout_seconds": 300, "result_cache": false, "permit_owner": "backend completion, including after HTTP cancellation/timeout"}}
+  /api/me/statistics/lifetime:
+    get: {"operationId": "getOwnStatisticsLifetime", "description": "Independent retained-history ordinary-column totals for the current User; known zero and incomplete coverage remain distinct. No query filters or billing JSON. All inputs are closed and session-bound; responses use no-store. Independent blocks share a business range, not a cross-request MVCC snapshot.", "responses": {"200": {"description": "Owned statistics block", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsLifetimeEnvelope"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "x-cyder-statistics-budget": {"max_active_backend_reads": 2, "max_accepted_reads": 128, "default_timeout_seconds": 300, "result_cache": false, "permit_owner": "backend completion, including after HTTP cancellation/timeout"}}
+  /api/me/statistics/resolve:
+    post: {"operationId": "getOwnStatisticsResolvedTime", "description": "Pure server-timezone planning of eight presets or at most 31 calendar dates. Defaults to last seven dates. Returns a whole-second anchor, current/previous ranges and calendar adjustments. No fact scan, result cache, query session or read admission. All inputs are closed and session-bound; responses use no-store. Independent blocks share a business range, not a cross-request MVCC snapshot.", "responses": {"200": {"description": "Owned statistics block", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsResolvedTimeEnvelope"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsResolveInput"}}}}}
+  /api/me/statistics/current:
+    post: {"operationId": "getOwnStatisticsCurrent", "description": "Revalidates the original time selection and anchor; one current-range snapshot/scan produces summary, detailed tokens, success-only performance and trend. No lifetime, previous or model table. All inputs are closed and session-bound; responses use no-store. Independent blocks share a business range, not a cross-request MVCC snapshot.", "responses": {"200": {"description": "Owned statistics block", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsCurrentEnvelope"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsReadInput"}}}}, "x-cyder-statistics-budget": {"max_active_backend_reads": 2, "max_accepted_reads": 128, "default_timeout_seconds": 300, "result_cache": false, "permit_owner": "backend completion, including after HTTP cancellation/timeout"}}
+  /api/me/statistics/previous:
+    post: {"operationId": "getOwnStatisticsPrevious", "description": "Revalidates the same selection/anchor/filters and reads only prior-period core inputs from ordinary columns. No prior buckets, performance, detailed billing or model ranking. Unavailable previous periods are rejected. All inputs are closed and session-bound; responses use no-store. Independent blocks share a business range, not a cross-request MVCC snapshot.", "responses": {"200": {"description": "Owned statistics block", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsPreviousEnvelope"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsReadInput"}}}}, "x-cyder-statistics-budget": {"max_active_backend_reads": 2, "max_accepted_reads": 128, "default_timeout_seconds": 300, "result_cache": false, "permit_owner": "backend completion, including after HTTP cancellation/timeout"}}
+  /api/me/statistics/models:
+    post: {"operationId": "getOwnStatisticsModels", "description": "Only the selected grouping and page. Full matching-range exact request/authoritative total-token/original-wallet-debit ranking precedes paging, with stable kind/id ties and unknown values last. Bounded ordinary-column integrity validation covers off-page facts; only selected groups are accumulated into model rows. No billing JSON or main statistics. All inputs are closed and session-bound; responses use no-store. Independent blocks share a business range, not a cross-request MVCC snapshot.", "responses": {"200": {"description": "Owned statistics block", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsModelsEnvelope"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfStatisticsModelsInput"}}}}, "x-cyder-statistics-budget": {"max_active_backend_reads": 2, "max_accepted_reads": 128, "default_timeout_seconds": 300, "result_cache": false, "permit_owner": "backend completion, including after HTTP cancellation/timeout"}}
+  /api/me/credit-account:
+    get:
+      operationId: getOwnCreditAccount
+      description: Live-session User wallet balance and current stored replenishment plan in one connection/transaction (PostgreSQL REPEATABLE READ READ ONLY). Plan parameters, timezone and next schedule reuse the domain mapping; no schedule is recalculated here. Signed money uses exact strings. A missing plan is null; disabled plans have a null next schedule. The summary timestamp records read admission. Unknown query fields are rejected. No mutation methods are supported.
+      responses:
+        '200': { description: Own wallet and plan, content: { application/json: { schema: { $ref: '#/components/schemas/SelfCreditSummaryEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/credit-account/transactions:
+    get:
+      operationId: listOwnCreditTransactions
+      description: Actual posted User-wallet transactions ordered by (created_at,id) descending. Admission-time cutoff remains fixed across keyset pages; new reads start at the latest page. The cursor controls only position, cannot select User/account/currency, and is validated for canonical nonnegative timestamps, positive IDs and nonfuture bounds. Valid position changes still read only the authenticated User. No per-row balance, administrator identity/reason/notes or zero-delta synthetic transaction is returned. Posting time may differ from request received_at. Request links are projected only for the same User and still require ownership at the detail endpoint; unavailable links remain null. The stored cycle source is read without inventing a funding guarantee. Unknown query fields and mutation methods are rejected.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 65 } }
+      responses:
+        '200': { description: Own bounded ledger page, content: { application/json: { schema: { $ref: '#/components/schemas/SelfCreditTransactionsEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/credit-account/changes:
+    get:
+      operationId: listOwnFundingChanges
+      description: Read-only session-bound periodic grant and administrator add/deduct/set balance changes. Exact before/after balances come from immutable adjustment receipts and saved cycles. Request debits, opening grants and zero-delta operations are excluded. Reads start from funding sources and indexed transaction links. Descending (created_at,id) keyset pages retain an admission-time cutoff, use a separate f1 cursor, and cannot choose an owner. No rule version, local cycle, administrator notes or identity is exposed. Responses are no-store; unknown query fields and mutation methods are rejected.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 65 } }
+      responses:
+        '200': { description: Own funding and administrator balance changes, content: { application/json: { schema: { $ref: '#/components/schemas/SelfCreditChangesEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/keys:
+    get:
+      operationId: listOwnKeys
+      description: Lists only the current User's unrevoked Key roots. Capacity fields describe the current server policy; commands enforce capacity again in their own transaction.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses:
+        '200': { description: Current User's Keys and capacity, content: { application/json: { schema: { $ref: '#/components/schemas/KeyPageEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createOwnKey
+      x-cyder-no-automatic-replay: true
+      description: Issues a server-generated credential. The secret appears in this successful response only; an uncertain or committed-but-unpublished outcome must be resolved by listing Keys before a manual follow-up.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOwnKey' }
+      responses:
+        '200': { description: Newly issued Key and one-time plaintext secret, content: { application/json: { schema: { $ref: '#/components/schemas/IssuedKeyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/keys/{key_id}/rotate:
+    parameters: [{ $ref: '#/components/parameters/KeyId' }]
+    post:
+      operationId: rotateOwnKey
+      x-cyder-no-automatic-replay: true
+      description: Replaces only a Key owned by the current User, retaining its enabled and expiry state. A new secret is generated by the server.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpectedRevision' }
+      responses:
+        '200': { description: Rotated Key and one-time plaintext secret, content: { application/json: { schema: { $ref: '#/components/schemas/IssuedKeyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/keys/{key_id}/revoke:
+    parameters: [{ $ref: '#/components/parameters/KeyId' }]
+    post:
+      operationId: revokeOwnKey
+      x-cyder-no-automatic-replay: true
+      description: Revokes a Key owned by the current User. Missing and other-User Key IDs have the same 404 response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpectedRevision' }
+      responses:
+        '200': { description: Revocation committed, content: { application/json: { schema: { $ref: '#/components/schemas/EmptyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/models:
+    get:
+      operationId: listOwnVisibleModels
+      description: A current Catalog and trusted group-access projection. Each visible physical model appears once with only its authorized public names; Provider options come from all currently visible rows. A Logical grant passes through silent physical denial while explicit Provider/Model DENY still blocks it; physical names and other aliases are not granted by this. No wallet or upstream is contacted.
+      parameters:
+        - { name: search, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: provider_ids, in: query, description: Comma-separated positive Provider IDs; OR within this dimension., schema: { type: string } }
+        - { name: billing, in: query, schema: { type: string, enum: [FREE, PAID] } }
+        - { name: only_logical, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses:
+        '200': { description: Session-visible model page, content: { application/json: { schema: { $ref: '#/components/schemas/ModelPageEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/models/connection:
+    get:
+      operationId: getOwnModelConnection
+      description: One complete public call name, one immutable Catalog and trusted group lease. Authorization is evaluated for this name independently; Logical ALLOW passes silent physical denial but never explicit Provider/Model DENY. Suffixes expose only executable, publicly exposed Conversation cells. CountTokens uses executability independently of directory-bearing status. Static ordinary and streaming capabilities retain body-dependent planning and image resource admission. No Key validation, wallet/admission guarantee, credential lookup or upstream reachability probe. Unavailable, disabled, unauthorized and nonexistent names return the same safe 404. Responses uses the OpenAI root. No response cache.
+      parameters:
+        - { name: name, in: query, required: true, description: Exact full public name. No control characters; at most 2048 UTF-8 bytes. Other query fields are rejected., schema: { type: string, minLength: 1, maxLength: 2048 } }
+      responses:
+        '200': { description: Current name-specific safe connection capabilities; Cache-Control no-store., content: { application/json: { schema: { $ref: '#/components/schemas/SelfModelConnectionEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/models/{model_id}/prices:
+    parameters:
+      - name: model_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+    get:
+      operationId: getOwnModelPrices
+      description: Rechecks current visibility, then resolves effective rate-card version, scheduled
+        profile and model adjustment at quoted_at. Exact original-currency picos strings use fixed
+        TOKEN=1000000 and IMAGE/REQUEST_COUNT=1 units; actual usage, tier, spec and line rounding
+        determine final charges. Only the effective card is projected; profiles contains both
+        periodic price profiles and calendar contains its selected immutable calendar payload.
+        Non-wallet modes are FREE even without a card. No quote cache or wallet conversion is implied.
+      responses:
+        "200":
+          description: Current read-only price conditions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelPricesEnvelope"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/me/request-records:
+    get:
+      operationId: listOwnRequestRecords
+      description: Returns retained records attributed to the current User. Current Key state, group membership and Catalog visibility do not remove historical records. The opaque next_cursor carries the initial snapshot time and keyset position.
+      parameters:
+        - { name: model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
+        - { name: api_key_id, in: query, description: Historical Key filter; still constrained to the authenticated User and includes revoked Keys., schema: { type: integer, format: int64, minimum: 1 } }
+        - { name: logical_model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
+        - { name: status, in: query, schema: { type: string, enum: [SUCCESS, ERROR, CANCELLED] } }
+        - { name: request_source, in: query, schema: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] } }
+        - { name: operation, in: query, schema: { type: string, enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS] } }
+        - { name: downstream_protocol, in: query, schema: { type: string, enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI] } }
+        - { name: received_at_from, in: query, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: received_at_to, in: query, description: Exclusive upper bound., schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200': { description: Current User's historical records, content: { application/json: { schema: { $ref: '#/components/schemas/RecordPageEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/request-records/filters:
+    get:
+      operationId: ownRequestRecordFilterOptions
+      description: Returns the complete currently authorized physical and Logical Model directory in current_items, including models without requests, and a separate paginated supplement from the current User's retained history in items. Search applies to both sets independently of the request list page or its filters. Current options use current public names; historical options preserve old public names after rename, disablement or access changes. Clients merge by kind and id, preferring current labels. Only the history supplement uses limit, offset and total.
+      parameters:
+        - { name: search, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses:
+        '200': { description: Current authorized directory and own historical model options, content: { application/json: { schema: { $ref: '#/components/schemas/RecordOptionsEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/me/request-records/{request_id}:
+    parameters:
+      - { name: request_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getOwnRequestRecord
+      description: Checks the current User's persisted attribution before loading any usage or valuation lines. Unknown and other-User UUIDs share the same 404. Upstream text, internal diagnostics and Artifact/Payload metadata are never returned.
+      responses:
+        '200': { description: Own retained request overview, content: { application/json: { schema: { $ref: '#/components/schemas/RecordDetailEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/sensitive-content:
+    get:
+      operationId: getOwnSensitiveContent
+      description: >-
+        Returns the complete plaintext policy of the live User, revision, static
+        preset catalog, visible Provider options, fixed limits and validation
+        hints. Provider options use the authorized directory, including Logical-only
+        targets. Rebinding does not transfer or remove saved numeric Provider exclusions. Missing policy is revision 0 without inserting a row. Query
+        parameters are rejected. Secrets may be displayed only in this session;
+        clients must keep them in page memory and discard stale account responses.
+      responses:
+        '200': { description: Own policy, content: { application/json: { schema: { $ref: '#/components/schemas/SensitivePolicyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: saveOwnSensitiveContent
+      x-cyder-body-limit-bytes: 1048576
+      x-cyder-no-automatic-replay: true
+      description: >-
+        Full draft with revision CAS. The session chooses the User; owner fields
+        and query parameters are forbidden. Existing entries keep their UUID;
+        new entries omit id or use null for a server UUID. The server derives
+        final_target and rejects client-supplied targets. On 409 reload before
+        editing again. On an uncertain 503 read back revision before another
+        manual save; do not automatically replay. Browser boundary headers also
+        apply to PUT. Other self/auth routes keep their 4096-byte body limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SaveSensitivePolicy' }
+      responses:
+        '200': { description: Committed and published policy, content: { application/json: { schema: { $ref: '#/components/schemas/SensitivePolicyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/sensitive-content/preview:
+    post:
+      operationId: previewOwnSensitiveContent
+      x-cyder-body-limit-bytes: 2097152
+      description: >-
+        Runs the same matching, conflict, replacement and request-local restore
+        core on the submitted draft and text. provider_id null simulates an
+        included Provider; a positive id only evaluates the draft exclusion set.
+        No Provider connection, policy save, request/usage/cost fact or Artifact
+        is created. BLOCKED is a successful preview result with no result text.
+        Invalid policy, overlap, collision or processing limits are safe 400
+        errors; capacity/busy is 503. Result text is at most 1 MiB UTF-8. The
+        returned restored text demonstrates current-map restoration, including
+        CUSTOM ambiguity; it cannot prove model preservation of the marker.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PreviewSensitivePolicy' }
+      responses:
+        '200': { description: Current draft simulation, content: { application/json: { schema: { $ref: '#/components/schemas/SensitivePreviewEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/credit-account/cycles:
+    get:
+      operationId: listOwnCreditCycles
+      description: Actual positive replenishment cycles for the session User, ordered by (executed_at,id)
+        descending with independent c1 position cursors. A fixed
+        admission-time cutoff excludes later executions. Each page joins the immutable historical rule
+        and unique actual ledger once; amount_picos comes from that ledger and natural boundaries derive
+        from the stored cycle key and historical timezone. Zero grants have no cycle row. No ownership
+        selector or administrator prose is exposed. Unknown query fields and mutation methods are
+        rejected.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 65
+      responses:
+        "200":
+          description: Own bounded ledger page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SelfCreditCyclesEnvelope"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    userAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    KeyId: { name: key_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+  responses:
+    Error: { description: Authentication or authorization failure, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error:
+      type: object
+      required: [code, msg]
+      properties:
+        code: { type: integer, description: Closed numeric console error code. }
+        msg: { type: string, description: Fixed server wording; clients localize codes rather than rendering this text. }
+        error: { $ref: '#/components/schemas/SelfQueryError' }
+    SelfErrorCategory:
+      type: string
+      enum: [CANCELLED, CREDENTIAL, ACCESS, LIMIT, BALANCE, REQUEST, UPSTREAM_TIMEOUT, UPSTREAM_LIMIT, UPSTREAM, GATEWAY]
+    SelfErrorAction:
+      type: string
+      enum: [CHECK_KEYS, VIEW_MODELS, VIEW_CREDIT, CHECK_REQUEST, WAIT_AND_RETRY, CONTACT_ADMIN]
+    SelfRecordError:
+      type: object
+      additionalProperties: false
+      required: [category, description, actions]
+      properties:
+        category: { $ref: "#/components/schemas/SelfErrorCategory" }
+        description: { type: string }
+        actions:
+          type: array
+          items: { $ref: "#/components/schemas/SelfErrorAction" }
+    SelfQueryReason:
+      type: string
+      enum: [CREDENTIAL, ACCESS, INVALID, NOT_FOUND, BUSY, TIMEOUT, UNAVAILABLE]
+      description: Current console read failure. CREDENTIAL refers to the browser session, not a proxy Key. NOT_FOUND does not disclose ownership or prove deletion.
+    SelfQueryError:
+      type: object
+      additionalProperties: false
+      required: [reason, actions]
+      properties:
+        reason: { $ref: '#/components/schemas/SelfQueryReason' }
+        actions: { type: array, uniqueItems: true, minItems: 1, maxItems: 2, items: { $ref: '#/components/schemas/SelfErrorAction' } }
+      description: Present for self-account service errors and statistics busy/timeout responses. Parser and shared auth envelopes may carry only code/msg; clients use their closed numeric codes with a generic unknown fallback. No associated inference Request ID is manufactured.
+    Me: { type: object, required: [user_id, username, nickname, role, is_enabled], properties: { user_id: { type: integer, format: int64, minimum: 1 }, username: { type: string }, nickname: { type: string }, role: { type: string, enum: [admin, manager, user] }, is_enabled: { type: boolean } } }
+    MeEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { allOf: [{ $ref: '#/components/schemas/Me' }, { type: object, required: [performance_log], properties: { performance_log: { $ref: '#/components/schemas/ClientPerformanceSettings' } } }] } } }
+    ClientPerformanceSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, slow_request_ms]
+      properties:
+        enabled: { type: boolean }
+        slow_request_ms: { type: integer, minimum: 1 }
+    ClientPerformanceBatch:
+      type: object
+      additionalProperties: false
+      required: [events, dropped]
+      properties:
+        events: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/ClientPerformanceEvent' } }
+        dropped: { type: integer, minimum: 0, maximum: 1000000, description: Client-reported discarded or unconfirmed samples; does not change SERVER loss counters. }
+        dropped_unconfirmed: { type: boolean, default: false, description: Upload failure could have lost only the receipt; delivery is not proven absent. }
+        dropped_saturated: { type: boolean, default: false, description: Client counter hit its numeric cap; the count is a lower bound. }
+    ClientPerformanceEvent:
+      type: object
+      additionalProperties: false
+      required: [kind, operation, correlation_id, outcome, duration_us, stages]
+      properties:
+        kind: { type: string, enum: [HTTP, PAGE] }
+        operation: { type: string, enum: [MANAGEMENT_STATISTICS, DASHBOARD, PROVIDER_RUNTIME, SELF_HOME, SELF_STATISTICS, SELF_CREDIT, RECORDS, COST_ANALYSIS] }
+        correlation_id: { type: string, format: uuid }
+        parent_id: { type: [string, 'null'], format: uuid }
+        server_correlation_id: { type: [string, 'null'], format: uuid, description: Client-supplied response linkage; cannot attest SERVER execution. }
+        outcome: { type: string, enum: [SUCCESS, FAILURE, TIMEOUT, CANCELLED, BUSY, REJECTED] }
+        duration_us: { type: integer, minimum: 0, maximum: 3600000000 }
+        stages:
+          type: array
+          maxItems: 3
+          description: Unique stage names; HTTP events accept only HTTP, PAGE only DATA_PROCESSING/DOM_UPDATE. Elapsed intervals are not browser CPU or paint.
+          items:
+            type: object
+            additionalProperties: false
+            required: [stage, duration_us, count]
+            properties:
+              stage: { type: string, enum: [HTTP, DATA_PROCESSING, DOM_UPDATE] }
+              duration_us: { type: integer, minimum: 0, maximum: 3600000000 }
+              count: { type: integer, const: 1 }
+    ClientPerformanceReceipt:
+      type: object
+      additionalProperties: false
+      required: [enabled, accepted, dropped, reported_loss_accepted]
+      properties:
+        enabled: { type: boolean }
+        accepted: { type: integer, minimum: 0, maximum: 20 }
+        dropped: { type: integer, minimum: 0, maximum: 20 }
+        reported_loss_accepted: { type: boolean }
+    Overview:
+      type: object
+      additionalProperties: false
+      required:
+        - balance_picos
+        - currency
+        - rate_limit_rpm
+        - max_concurrent_requests
+        - key_count
+        - max_keys_per_user
+        - visible_model_count
+        - browser_origin
+        - key_status
+        - credit_plan
+      properties:
+        balance_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+          description: Exact signed integer picos wallet balance.
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        rate_limit_rpm:
+          type:
+            - integer
+            - "null"
+          format: int32
+        max_concurrent_requests:
+          type:
+            - integer
+            - "null"
+          format: int32
+        key_count:
+          type: integer
+          format: int64
+          minimum: 0
+        max_keys_per_user:
+          type: integer
+          format: int32
+          minimum: 1
+        visible_model_count:
+          type: integer
+          minimum: 0
+        browser_origin:
+          type:
+            - string
+            - "null"
+        key_status: { $ref: '#/components/schemas/HomeKeyStatus' }
+        credit_plan: { anyOf: [{ $ref: '#/components/schemas/SelfCreditPlan' }, { type: 'null' }] }
+    HomeKeyStatus:
+      type: object
+      additionalProperties: false
+      required: [total, active, expiring, next_expires_at]
+      properties:
+        total: { type: integer, format: int64, minimum: 0 }
+        active: { type: integer, format: int64, minimum: 0, description: Enabled unexpired owned keys with a current non-revoked credential. }
+        expiring: { type: integer, format: int64, minimum: 0, description: Active keys expiring in the next seven days inclusive. }
+        next_expires_at: { type: [integer, 'null'], format: int64, description: Earliest future expiry among active owned keys. }
+    OverviewEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Overview' } } }
+    ChangePasswordRequest: { type: object, additionalProperties: false, required: [current_password, new_password], properties: { current_password: { type: string, writeOnly: true }, new_password: { type: string, writeOnly: true }, approval_ticket: { type: string, format: uuid, writeOnly: true } } }
+    AuthenticatedEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [access_token, subject, performance_log], properties: { access_token: { type: string }, subject: { $ref: '#/components/schemas/Me' }, performance_log: { $ref: '#/components/schemas/ClientPerformanceSettings' } } } } }
+    Key:
+      example: {id: 8, name: service, description: null, revision: 2, key_mask: "cyde****0001", is_enabled: true, expires_at: null, created_at: 1790000000000, status: ACTIVE, can_rotate: true}
+      type: object
+      additionalProperties: false
+      required: [id, name, description, revision, key_mask, is_enabled, expires_at, created_at, status, can_rotate]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        revision: { type: integer, format: int64, minimum: 0 }
+        key_mask: { type: string }
+        created_at: { type: integer, format: int64, description: "Key root creation time, unchanged by rotation." }
+        is_enabled: { type: boolean }
+        expires_at: { type: [integer, 'null'], format: int64 }
+        status: { type: string, enum: [ACTIVE, DISABLED, EXPIRED] }
+        can_rotate: { type: boolean }
+    KeyPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, max_keys_per_user, policy_revision, can_create]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Key' } }
+        total: { type: integer, format: int64, minimum: 0 }
+        max_keys_per_user: { type: integer, format: int32, minimum: 1 }
+        policy_revision: { type: integer, format: int64, minimum: 0 }
+        can_create: { type: boolean }
+    CreateOwnKey:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, 'null'], maxLength: 500 }
+        expires_at: { type: [integer, 'null'], format: int64, description: Must be in the future. }
+    ExpectedRevision:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+    IssuedKey:
+      type: object
+      additionalProperties: false
+      required: [key, api_key]
+      properties:
+        key: { $ref: '#/components/schemas/Key' }
+        api_key: { type: string, writeOnly: true, description: One-time plaintext credential. }
+    KeyPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/KeyPage' } } }
+    IssuedKeyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/IssuedKey' } } }
+    ModelRow:
+      type: object
+      additionalProperties: false
+      required: [provider_id, provider_key, provider_name, model_id, model_name, direct_name, direct_names, logical_names, billing, scenes]
+      properties:
+        provider_id: { type: integer, format: int64 }
+        provider_key: { type: string }
+        provider_name: { type: string }
+        model_id: { type: integer, format: int64 }
+        model_name: { type: string }
+        direct_name: { type: [string, 'null'], description: Null when direct entry is disabled or unauthorized. }
+        direct_names: { type: array, items: { type: string }, description: Authorized direct base and exposed callable suffix names. }
+        logical_names: { type: array, items: { type: string } }
+        billing: { type: string, enum: [FREE, PAID, UNKNOWN], description: Main-call wallet policy only; independent image tools are separate. Missing main-scene policy is UNKNOWN and never enters FREE filtering. }
+        scenes: { type: array, items: { type: object, required: [scene, status], properties: { scene: { type: string }, status: { type: string, enum: [FREE, METERED, PRICE_UNAVAILABLE] } } } }
+    ModelPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset, providers, access_state_id]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ModelRow' } }
+        total: { type: integer, minimum: 0 }
+        limit: { type: integer, format: int64 }
+        offset: { type: integer, format: int64 }
+        providers: { type: array, items: { type: object, required: [id, key, name], properties: { id: { type: integer, format: int64 }, key: { type: string }, name: { type: string } } } }
+        access_state_id: { type: string, description: Process-local opaque equality token }
+    ModelPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ModelPage' } } }
+    PriceItem:
+      type: object
+      additionalProperties: false
+      required:
+        - selector
+        - charge_trigger
+        - unit
+        - flat_amount_picos
+        - spec_dimensions
+        - spec_rows
+        - unmatched_spec_default_amount_picos
+      properties:
+        selector:
+          type: object
+          description: Usage key or request-count selector.
+        charge_trigger:
+          type:
+            - string
+            - "null"
+        unit:
+          type: string
+          enum:
+            - MILLION_TOKENS
+            - ITEM
+        flat_amount_picos:
+          type:
+            - string
+            - "null"
+          description: Exact integer picos after the current adjustment.
+        spec_dimensions:
+          type:
+            - object
+            - "null"
+        spec_rows:
+          type: array
+          items:
+            type: object
+            required:
+              - spec
+              - amount_picos
+            properties:
+              spec:
+                type: object
+              amount_picos:
+                type: string
+        unmatched_spec_default_amount_picos:
+          type:
+            - string
+            - "null"
+    ModelScenePrice:
+      type: object
+      additionalProperties: false
+      required:
+        - scene
+        - status
+        - currency
+        - rate_card_version_id
+        - rate_card_effective_from
+        - schedule_version_id
+        - schedule_name
+        - schedule_description
+        - selected_profile
+        - adjustment_factor_permille
+        - valid_until
+        - tier_basis
+        - bands
+        - profiles
+        - calendar
+      properties:
+        scene:
+          type: string
+        status:
+          type: string
+          enum:
+            - FREE
+            - METERED
+            - PRICE_UNAVAILABLE
+        currency:
+          type:
+            - string
+            - "null"
+          description: Original Rate Card currency when metered.
+        rate_card_version_id:
+          type:
+            - integer
+            - "null"
+          format: int64
+        rate_card_effective_from:
+          type:
+            - integer
+            - "null"
+          format: int64
+        schedule_version_id:
+          type:
+            - integer
+            - "null"
+          format: int64
+        schedule_name: { type: [string, "null"], description: Current effective calendar name for the period hint. }
+        schedule_description: { type: [string, "null"], description: Optional calendar description for the period hint. }
+        selected_profile:
+          type:
+            - string
+            - "null"
+        adjustment_factor_permille:
+          type:
+            - integer
+            - "null"
+          format: int64
+        valid_until:
+          type:
+            - integer
+            - "null"
+          format: int64
+          description: Next known effective-version
+          schedule or adjustment boundary; null means no known boundary.: null
+        tier_basis:
+          type:
+            - object
+            - "null"
+        bands:
+          type: array
+          items:
+            type: object
+            required:
+              - min_basis_quantity
+              - items
+            properties:
+              min_basis_quantity:
+                type: string
+              items:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PriceItem"
+        profiles:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, tier_basis, bands]
+            properties:
+              kind: { type: string, enum: [STANDARD, PERIODIC_DEFAULT, PERIODIC_ALTERNATE] }
+              tier_basis: { type: [object, "null"] }
+              bands: { $ref: '#/components/schemas/ModelScenePrice/properties/bands' }
+        calendar:
+          description: Effective calendar only; no future or historical version metadata.
+          type: [object, "null"]
+          required: [timezone, rules, include_dates, exclude_dates]
+          properties:
+            timezone: { type: string }
+            rules:
+              type: array
+              items:
+                type: object
+                required: [rule_key, name, day_kind, intervals]
+                properties:
+                  rule_key: { type: string }
+                  name: { type: string }
+                  day_kind: { type: string, enum: [EVERY_DAY, MONDAY_TO_FRIDAY, SATURDAY_AND_SUNDAY] }
+                  intervals:
+                    type: array
+                    items:
+                      type: object
+                      required: [start_minute, end_minute]
+                      properties:
+                        start_minute: { type: integer, minimum: 0, maximum: 1439 }
+                        end_minute: { type: integer, minimum: 1, maximum: 1440 }
+            include_dates:
+              type: array
+              items:
+                type: object
+                required: [date, rule_key]
+                properties:
+                  date: { type: string, format: date }
+                  rule_key: { type: string }
+            exclude_dates: { type: array, items: { type: string, format: date } }
+    ModelPrices:
+      type: object
+      additionalProperties: false
+      required: [model_id, quoted_at, access_state_id, scenes]
+      properties:
+        model_id: { type: integer, format: int64 }
+        quoted_at: { type: integer, format: int64 }
+        access_state_id: { type: string, description: Process-local opaque equality token }
+        scenes: { type: array, items: { $ref: '#/components/schemas/ModelScenePrice' } }
+    ModelPricesEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ModelPrices' } } }
+    RecordConsumption:
+      type: object
+      additionalProperties: false
+      required: [state, settlement_status, currency, amount]
+      properties:
+        state: { type: string, enum: [DEBITED, ZERO, NOT_CHARGED, UNSETTLED, UNKNOWN] }
+        settlement_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        currency:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        amount:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+    RecordUsage:
+      type: object
+      additionalProperties: false
+      required: [status, known_token_lower_bound, primary_output_tokens, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images]
+      properties:
+        status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: FINAL_COMPLETE }
+            - { type: string, const: FINAL_PARTIAL }
+            - { type: string, const: NON_FINAL }
+        known_token_lower_bound:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_cache_read_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+    RecordSummary:
+      type: object
+      additionalProperties: false
+      required: [request_id, received_at, key_name, key_mask, requested_model_name, provider_name, model_id, physical_model_name, logical_model_id, logical_model_name, operation, downstream_protocol, request_source, status, error, total_duration_ms, first_token_after_ms, upstream_request_sent_after_ms, actual_response_mode, usage, consumption]
+      properties:
+        request_id: { type: string, format: uuid }
+        received_at: { type: integer }
+        key_name: { type: string }
+        key_mask: { type: string }
+        requested_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        provider_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        physical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        logical_model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        logical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        operation: { type: string }
+        downstream_protocol: { type: string }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        status: { type: string, enum: [SUCCESS, ERROR, CANCELLED] }
+        error:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SelfRecordError" }
+        total_duration_ms: { type: integer }
+        first_token_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        upstream_request_sent_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        actual_response_mode: { type: string, enum: [NOT_FORMED, NON_STREAMING, STREAMING] }
+        usage: { $ref: "#/components/schemas/RecordUsage" }
+        consumption: { $ref: "#/components/schemas/RecordConsumption" }
+    RecordPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, next_cursor, snapshot_at]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/RecordSummary" }
+        total: { type: integer }
+        next_cursor:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        snapshot_at: { type: integer }
+    RecordOption:
+      type: object
+      additionalProperties: false
+      required: [kind, id, name, provider_id, provider_name]
+      properties:
+        kind: { type: string, enum: [PHYSICAL, LOGICAL] }
+        id: { type: string }
+        name: { type: string }
+        provider_id:
+          type: [string, 'null']
+          description: Stable Provider identity for physical model grouping; null for logical models.
+        provider_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+    RecordOptions:
+      type: object
+      additionalProperties: false
+      required: [current_items, items, total, limit, offset]
+      properties:
+        current_items:
+          type: array
+          description: Complete matching current authorized directory, independent of history pagination.
+          items: { $ref: "#/components/schemas/RecordOption" }
+        items:
+          type: array
+          description: Paginated matching model identities from this User's retained history.
+          items: { $ref: "#/components/schemas/RecordOption" }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+    RecordDetail:
+      type: object
+      additionalProperties: false
+      required: [sensitive_content, summary, billing]
+      properties:
+        sensitive_content:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SensitiveContentSummary" }
+        summary: { $ref: "#/components/schemas/RecordSummary" }
+        billing: { $ref: "#/components/schemas/SelfBilling" }
+    RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
+    RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
+    RecordDetailEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordDetail' } } }
+    EmptyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: 'null' } } }
+    SensitiveContentSummary:
+      type: object
+      additionalProperties: false
+      required: [request_id, user_id, provider_id, policy_revision, status, candidates, replacements, mappings, restorations, failure_reason, rules]
+      description: Independent adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Persistence retains only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
+      properties:
+        request_id: { type: string, format: uuid }
+        user_id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: [integer, 'null'], format: int64, minimum: 1 }
+        policy_revision: { type: [integer, 'null'], format: int64, minimum: 0 }
+        status: { type: string, enum: [NOT_APPLICABLE, NOT_EVALUATED, DISABLED, PROVIDER_EXCLUDED, EVALUATED, BLOCKED, FAILED, CANCELLED] }
+        candidates: { type: integer, minimum: 0, maximum: 65536 }
+        replacements: { type: integer, minimum: 0, maximum: 65536 }
+        mappings: { type: integer, minimum: 0, maximum: 4096 }
+        restorations: { type: integer, format: uint64, minimum: 0 }
+        failure_reason:
+          type: [string, 'null']
+          enum: [null, SENSITIVE_CONTENT_BLOCKED, SENSITIVE_CONTENT_RULE_CONFLICT, SENSITIVE_CONTENT_REPLACEMENT_COLLISION, SENSITIVE_CONTENT_LIMIT_EXCEEDED, SENSITIVE_CONTENT_POLICY_UNAVAILABLE, SENSITIVE_CONTENT_BUSY, SENSITIVE_CONTENT_PROCESSING_FAILED]
+        rules:
+          type: array
+          maxItems: 107
+          items:
+            type: object
+            additionalProperties: false
+            required: [rule_id, action, candidates, replacements]
+            properties:
+              rule_id:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [kind, id]
+                    properties:
+                      kind: { const: PRESET }
+                      id: { $ref: '#/components/schemas/SensitivePresetId' }
+                  - type: object
+                    additionalProperties: false
+                    required: [kind, id]
+                    properties:
+                      kind: { const: EXACT }
+                      id: { type: string, format: uuid }
+              action: { type: string, enum: [BLOCK, REPLACE] }
+              candidates: { type: integer, minimum: 0, maximum: 65536 }
+              replacements: { type: integer, minimum: 0, maximum: 65536 }
+    SensitivePresetId:
+      type: string
+      enum: [private_key, openai_api_key, anthropic_api_key, google_api_key, github_token, gitlab_token, aws_access_key_id]
+    SensitiveHash:
+      type: object
+      additionalProperties: false
+      description: Unsalted SHA-256 lowercase hex prefix. Both affixes blank select the preset defaults (exact default TEXT_HIDDEN_BY_CYDER_ and _END); otherwise both submitted affixes are used literally. Final target at most 256 UTF-8 bytes.
+      properties:
+        prefix: { type: string, default: '', x-cyder-max-utf8-bytes: 128 }
+        suffix: { type: string, default: '', x-cyder-max-utf8-bytes: 128 }
+        digest_length: { type: integer, enum: [8, 16, 24, 32, 64], default: 16 }
+    SensitiveReplacement:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [mode, text]
+          properties:
+            mode: { const: CUSTOM }
+            text: { type: string, minLength: 1, x-cyder-max-utf8-bytes: 256 }
+        - type: object
+          additionalProperties: false
+          required: [mode]
+          properties:
+            mode: { const: HASH }
+            prefix: { type: string, default: '', x-cyder-max-utf8-bytes: 128 }
+            suffix: { type: string, default: '', x-cyder-max-utf8-bytes: 128 }
+            digest_length: { type: integer, enum: [8, 16, 24, 32, 64], default: 16 }
+      description: CUSTOM has no hash fields and is exact-rule-only. Empty or ASCII alphanumeric original/custom text shorter than 8 bytes is rejected; other low complexity text is allowed with hints. Matching is case-sensitive literal substring without trimming or normalization.
+    SensitivePresetRule:
+      type: object
+      additionalProperties: false
+      required: [rule_id]
+      properties:
+        rule_id: { $ref: '#/components/schemas/SensitivePresetId' }
+        enabled: { type: boolean, default: false }
+        action: { type: string, enum: [BLOCK, REPLACE], default: REPLACE }
+        hash: { $ref: '#/components/schemas/SensitiveHash' }
+    SensitiveExactDraft:
+      type: object
+      additionalProperties: false
+      required: [original]
+      properties:
+        id: { type: [string, 'null'], format: uuid, description: Canonical non-nil UUID of an existing entry or null for a new entry }
+        enabled: { type: boolean, default: true }
+        action: { type: string, enum: [BLOCK, REPLACE], default: REPLACE }
+        original: { type: string, minLength: 1, x-cyder-max-utf8-bytes: 256 }
+        replacement: { $ref: '#/components/schemas/SensitiveReplacement' }
+    SensitiveExactSaved:
+      type: object
+      additionalProperties: false
+      required: [id, enabled, action, original, replacement, final_target]
+      properties:
+        id: { type: string, format: uuid }
+        enabled: { type: boolean }
+        action: { type: string, enum: [BLOCK, REPLACE] }
+        original: { type: string, x-cyder-max-utf8-bytes: 256 }
+        replacement: { $ref: '#/components/schemas/SensitiveReplacement' }
+        final_target: { type: string, x-cyder-max-utf8-bytes: 256, readOnly: true }
+    SensitiveDraft:
+      type: object
+      additionalProperties: false
+      required: [presets, exact_rules, excluded_provider_ids]
+      properties:
+        presets: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/SensitivePresetRule' }, description: Each of the seven supported IDs exactly once }
+        exact_rules: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/SensitiveExactDraft' }, description: Includes disabled entries; unique original text and identities }
+        excluded_provider_ids: { type: array, uniqueItems: true, items: { type: integer, format: int64, minimum: 1 } }
+    SensitiveSavedPolicy:
+      type: object
+      additionalProperties: false
+      required: [presets, exact_rules, excluded_provider_ids]
+      properties:
+        presets: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/SensitivePresetRule' } }
+        exact_rules: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/SensitiveExactSaved' } }
+        excluded_provider_ids: { type: array, uniqueItems: true, items: { type: integer, format: int64, minimum: 1 } }
+    SaveSensitivePolicy:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, draft_policy]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        draft_policy: { $ref: '#/components/schemas/SensitiveDraft' }
+    PreviewSensitivePolicy:
+      type: object
+      additionalProperties: false
+      required: [text, draft_policy]
+      properties:
+        text: { type: string, x-cyder-max-utf8-bytes: 65536 }
+        draft_policy: { $ref: '#/components/schemas/SensitiveDraft' }
+        provider_id: { type: [integer, 'null'], format: int64, minimum: 1, default: null }
+    SensitiveWarning:
+      type: object
+      additionalProperties: false
+      required: [rule_id, field, code]
+      properties:
+        rule_id: { type: string, format: uuid }
+        field: { type: string, enum: [ORIGINAL, CUSTOM_TARGET] }
+        code: { type: string, enum: [SHORT_UNICODE, ALL_WHITESPACE, FEW_DISTINCT_CHARACTERS, ALL_LETTERS, ALL_DIGITS, TARGET_CONTAINS_ORIGINAL] }
+    SensitivePresetDescriptor:
+      type: object
+      additionalProperties: false
+      required: [rule_id, description, format, default_prefix, default_suffix, example]
+      properties:
+        rule_id: { $ref: '#/components/schemas/SensitivePresetId' }
+        description: { type: string }
+        format: { type: string }
+        default_prefix: { type: string }
+        default_suffix: { type: string }
+        example: { type: string, description: Static synthetic example }
+    SensitiveLimits:
+      type: object
+      additionalProperties: false
+      required: [exact_rules, exact_text_bytes, target_bytes, affix_bytes, candidates, mappings, mapping_bytes, preview_input_bytes, preview_output_bytes, policy_http_body_bytes, preview_http_body_bytes, digest_lengths, exact_default_prefix, default_suffix, default_digest_length]
+      properties:
+        exact_rules: { const: 100 }
+        exact_text_bytes: { const: 256 }
+        target_bytes: { const: 256 }
+        affix_bytes: { const: 128 }
+        candidates: { const: 65536 }
+        mappings: { const: 4096 }
+        mapping_bytes: { const: 8388608 }
+        preview_input_bytes: { const: 65536 }
+        preview_output_bytes: { const: 1048576 }
+        policy_http_body_bytes: { const: 1048576 }
+        preview_http_body_bytes: { const: 2097152 }
+        digest_lengths: { type: array, items: { type: integer, enum: [8, 16, 24, 32, 64] } }
+        exact_default_prefix: { const: TEXT_HIDDEN_BY_CYDER_ }
+        default_suffix: { const: _END }
+        default_digest_length: { const: 16 }
+    SensitivePolicyView:
+      type: object
+      additionalProperties: false
+      required: [revision, policy, catalog, providers, limits, warnings]
+      properties:
+        revision: { type: integer, format: int64, minimum: 0 }
+        policy: { $ref: '#/components/schemas/SensitiveSavedPolicy' }
+        catalog: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/SensitivePresetDescriptor' } }
+        providers: { type: array, items: { type: object, additionalProperties: false, required: [id, key, name], properties: { id: { type: integer, format: int64 }, key: { type: string }, name: { type: string } } } }
+        limits: { $ref: '#/components/schemas/SensitiveLimits' }
+        warnings: { type: array, items: { $ref: '#/components/schemas/SensitiveWarning' } }
+    SensitiveRuleIdentity:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, id]
+          properties:
+            kind: { const: PRESET }
+            id: { $ref: '#/components/schemas/SensitivePresetId' }
+        - type: object
+          additionalProperties: false
+          required: [kind, id]
+          properties:
+            kind: { const: EXACT }
+            id: { type: string, format: uuid }
+    SensitiveRuleCount:
+      type: object
+      additionalProperties: false
+      required: [rule_id, action, candidates, replacements]
+      properties:
+        rule_id: { $ref: '#/components/schemas/SensitiveRuleIdentity' }
+        action: { type: string, enum: [BLOCK, REPLACE] }
+        candidates: { type: integer, minimum: 0 }
+        replacements: { type: integer, minimum: 0 }
+    SensitivePreview:
+      type: object
+      additionalProperties: false
+      required: [outcome, status, result_text, restored_text, candidates, replacements, mappings, restorations, rules, warnings, failure_reason]
+      properties:
+        outcome: { type: string, enum: [DISABLED, PROVIDER_EXCLUDED, UNMATCHED, REPLACED, BLOCKED] }
+        status: { type: string, enum: [DISABLED, PROVIDER_EXCLUDED, EVALUATED, BLOCKED] }
+        result_text: { type: [string, 'null'], x-cyder-max-utf8-bytes: 1048576 }
+        restored_text: { type: [string, 'null'], x-cyder-max-utf8-bytes: 1048576 }
+        candidates: { type: integer, minimum: 0, maximum: 65536 }
+        replacements: { type: integer, minimum: 0 }
+        mappings: { type: integer, minimum: 0, maximum: 4096 }
+        restorations: { type: integer, minimum: 0 }
+        rules: { type: array, maxItems: 107, items: { $ref: '#/components/schemas/SensitiveRuleCount' } }
+        warnings: { type: array, items: { $ref: '#/components/schemas/SensitiveWarning' } }
+        failure_reason: { type: [string, 'null'], enum: [SENSITIVE_CONTENT_BLOCKED, null] }
+    SensitivePolicyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/SensitivePolicyView' } } }
+    SensitivePreviewEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/SensitivePreview' } } }
+
+    SelfStatisticsPreset:
+      type: "string"
+      enum: ["TODAY","YESTERDAY","LAST_SEVEN_DAYS","LAST_THIRTY_DAYS","THIS_MONTH","LAST_MONTH"]
+      default: "TODAY"
+    SelfStatisticsId:
+      type: "string"
+      pattern: "^[1-9][0-9]*$"
+      maxLength: 19
+      description: "Canonical positive signed-64-bit identity, encoded as a string."
+    SelfStatisticsOperation:
+      type: "string"
+      enum: ["CONVERSATION","IMAGE_GENERATION","IMAGE_EDIT","EMBEDDING","RERANK","COUNT_TOKENS"]
+    SelfStatisticsModelFilter:
+      oneOf: [{"type": "object","additionalProperties": false,"required": ["kind","id"],"properties": {"kind": {"const": "PHYSICAL"},"id": {"$ref": "#/components/schemas/SelfStatisticsId"}}},{"type": "object","additionalProperties": false,"required": ["kind","id"],"properties": {"kind": {"const": "LOGICAL"},"id": {"$ref": "#/components/schemas/SelfStatisticsId"}}}]
+    SelfStatisticsFilters:
+      type: "object"
+      additionalProperties: false
+      required: []
+      properties:
+        model:
+          anyOf: [{"$ref": "#/components/schemas/SelfStatisticsModelFilter"},{"type": "null"}]
+        api_key_id:
+          anyOf: [{"$ref": "#/components/schemas/SelfStatisticsId"},{"type": "null"}]
+        operation:
+          anyOf: [{"$ref": "#/components/schemas/SelfStatisticsOperation"},{"type": "null"}]
+    SelfStatisticsPageInput:
+      type: "object"
+      additionalProperties: false
+      required: []
+      properties:
+        limit:
+          type: "integer"
+          format: "int64"
+          minimum: 1
+          maximum: 100
+          default: 50
+        offset:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          default: 0
+    SelfStatisticsRange:
+      type: "object"
+      additionalProperties: false
+      required: ["start_ms","end_ms"]
+      properties:
+        start_ms:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+        end_ms:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+    SelfStatisticsTokenValue:
+      type: object
+      additionalProperties: false
+      required:
+        - known_sum
+        - known_samples
+        - unknown_samples
+      properties:
+        known_sum:
+          type: string
+          pattern: ^[0-9]+$
+          description: Exact nonnegative integer; never a floating-point amount.
+        known_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        unknown_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+    SelfStatisticsCacheRatio:
+      type: object
+      additionalProperties: false
+      required:
+        - read_tokens
+        - total_input_tokens
+        - valid_samples
+      properties:
+        read_tokens:
+          type: string
+          pattern: ^[0-9]+$
+          description: Exact nonnegative integer; never a floating-point amount.
+        total_input_tokens:
+          type: string
+          pattern: ^[0-9]+$
+          description: Exact nonnegative integer; never a floating-point amount.
+        valid_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+    SelfStatisticsWallet:
+      type: object
+      additionalProperties: false
+      required:
+        - currency
+        - known_debit_picos
+        - known_debit
+        - complete_debit_picos
+        - state
+        - known_requests
+        - unknown_requests
+        - partial_requests
+      properties:
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        known_debit_picos:
+          type: string
+          pattern: ^[0-9]+$
+          description: Exact nonnegative integer; never a floating-point amount.
+        known_debit:
+          type: string
+          description: Exact decimal value of verified actual debit, expressed in wallet currency.
+        complete_debit_picos:
+          anyOf:
+            - type: string
+              pattern: ^[0-9]+$
+              description: Exact nonnegative integer; never a floating-point amount.
+            - type: "null"
+        state:
+          type: string
+          enum:
+            - NO_REQUESTS
+            - UNKNOWN
+            - PARTIAL
+            - KNOWN
+        known_requests:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        unknown_requests:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        partial_requests:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+    SelfStatisticsOptionKind:
+      type: "string"
+      enum: ["PHYSICAL","LOGICAL","API_KEY","OPERATION"]
+      default: "PHYSICAL"
+    SelfStatisticsHistoricalOption:
+      description: Physical names use provider/model and can be searched by either name.
+      oneOf: [{"type": "object","additionalProperties": false,"required": ["kind","id","name"],"properties": {"kind": {"const": "PHYSICAL"},"id": {"$ref": "#/components/schemas/SelfStatisticsId"},"name": {"type": "string"}}},{"type": "object","additionalProperties": false,"required": ["kind","id","name"],"properties": {"kind": {"const": "LOGICAL"},"id": {"$ref": "#/components/schemas/SelfStatisticsId"},"name": {"type": "string"}}},{"type": "object","additionalProperties": false,"required": ["kind","id","name"],"properties": {"kind": {"const": "API_KEY"},"id": {"$ref": "#/components/schemas/SelfStatisticsId"},"name": {"type": "string"}}},{"type": "object","additionalProperties": false,"required": ["kind","operation","name"],"properties": {"kind": {"const": "OPERATION"},"operation": {"$ref": "#/components/schemas/SelfStatisticsOperation"},"name": {"type": "string"}}}]
+    SelfStatisticsOptionsPage:
+      type: "object"
+      additionalProperties: false
+      required: ["items","total","limit","offset"]
+      properties:
+        items:
+          type: "array"
+          maxItems: 100
+          items:
+            "$ref": "#/components/schemas/SelfStatisticsHistoricalOption"
+        total:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          default: 20
+        offset:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          default: 0
+    SelfStatisticsContext:
+      type: "object"
+      additionalProperties: false
+      required: ["preset","presets","timezone","as_of_ms","range","kind","max_points","max_group_rows","options"]
+      properties:
+        preset:
+          "$ref": "#/components/schemas/SelfStatisticsPreset"
+        presets:
+          type: "array"
+          minItems: 6
+          maxItems: 6
+          items:
+            "$ref": "#/components/schemas/SelfStatisticsPreset"
+        timezone:
+          type: "string"
+        as_of_ms:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+        range:
+          "$ref": "#/components/schemas/SelfStatisticsRange"
+        kind:
+          "$ref": "#/components/schemas/SelfStatisticsOptionKind"
+        max_points:
+          const: 1000
+        max_group_rows:
+          const: 100
+        options:
+          "$ref": "#/components/schemas/SelfStatisticsOptionsPage"
+    SelfStatisticsContextEnvelope:
+      type: "object"
+      additionalProperties: false
+      required: ["code","data"]
+      properties:
+        code:
+          const: 0
+        data:
+          "$ref": "#/components/schemas/SelfStatisticsContext"
+    SelfCreditPlan:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - mode
+        - amount_picos
+        - cap_amount_picos
+        - interval
+        - timezone
+        - next_scheduled_at
+      properties:
+        enabled:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - FIXED_GRANT
+            - TOP_UP_TO
+        amount_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+        cap_amount_picos:
+          anyOf:
+            - type: string
+              pattern: ^-?(0|[1-9][0-9]*)$
+            - type: "null"
+        interval:
+          type: string
+          enum:
+            - DAILY
+            - WEEKLY
+            - MONTHLY
+        timezone:
+          type: string
+        next_scheduled_at:
+          anyOf:
+            - type: integer
+              format: int64
+              minimum: 0
+            - type: "null"
+      allOf:
+        - if:
+            properties:
+              mode:
+                const: TOP_UP_TO
+          then:
+            properties:
+              cap_amount_picos:
+                type: "null"
+        - if:
+            properties:
+              enabled:
+                const: false
+          then:
+            properties:
+              next_scheduled_at:
+                type: "null"
+    SelfCreditSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - currency
+        - balance_picos
+        - as_of_ms
+        - plan
+      properties:
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        balance_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+        as_of_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        plan:
+          anyOf:
+            - $ref: "#/components/schemas/SelfCreditPlan"
+            - type: "null"
+    SelfCreditCycle:
+      type: object
+      additionalProperties: false
+      required:
+        - local_cycle_key
+        - timezone
+        - starts_at
+        - ends_at
+      properties:
+        local_cycle_key:
+          type: string
+        timezone:
+          type: string
+        starts_at:
+          type: integer
+          format: int64
+          minimum: 0
+        ends_at:
+          type: integer
+          format: int64
+          minimum: 0
+    SelfCreditTransaction:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - amount_picos
+        - currency
+        - created_at
+        - request_id
+        - cycle
+      properties:
+        id:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        kind:
+          type: string
+          enum:
+            - OPENING_GRANT
+            - PERIODIC_GRANT
+            - MANUAL_ADD
+            - MANUAL_DEDUCT
+            - MANUAL_SET
+            - COST_DEBIT
+        amount_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        created_at:
+          type: integer
+          format: int64
+          minimum: 0
+        request_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+        cycle:
+          anyOf:
+            - $ref: "#/components/schemas/SelfCreditCycle"
+            - type: "null"
+    SelfCreditTransactions:
+      {"type":"object","additionalProperties":false,"required":["items","next_cursor","as_of_ms","limit"],"properties":{"items":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/SelfCreditTransaction"}},"next_cursor":{"anyOf":[{"type":"string","maxLength":65},{"type":"null"}]},"as_of_ms":{"type":"integer","format":"int64","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}}
+    SelfCreditChange:
+      type: object
+      additionalProperties: false
+      required: [id, kind, amount_picos, balance_before_picos, balance_after_picos, currency, created_at]
+      properties:
+        id: { type: string, pattern: '^[1-9][0-9]*$' }
+        kind: { type: string, enum: [PERIODIC_GRANT, MANUAL_ADD, MANUAL_DEDUCT, MANUAL_SET] }
+        amount_picos: { type: string, pattern: '^-?(0|[1-9][0-9]*)$' }
+        balance_before_picos: { type: string, pattern: '^-?(0|[1-9][0-9]*)$' }
+        balance_after_picos: { type: string, pattern: '^-?(0|[1-9][0-9]*)$' }
+        currency: { type: string, enum: [USD, CNY] }
+        created_at: { type: integer, format: int64 }
+    SelfCreditChanges:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor, as_of_ms, limit]
+      properties:
+        items: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/SelfCreditChange' } }
+        next_cursor: { type: [string, 'null'], maxLength: 65 }
+        as_of_ms: { type: integer, format: int64 }
+        limit: { type: integer, minimum: 1, maximum: 100 }
+    SelfCreditChangesEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer }
+        data: { $ref: '#/components/schemas/SelfCreditChanges' }
+    SelfCreditSummaryEnvelope:
+      {"type":"object","additionalProperties":false,"required":["code","data"],"properties":{"code":{"const":0},"data":{"$ref":"#/components/schemas/SelfCreditSummary"}}}
+    SelfCreditTransactionsEnvelope:
+      {"type":"object","additionalProperties":false,"required":["code","data"],"properties":{"code":{"const":0},"data":{"$ref":"#/components/schemas/SelfCreditTransactions"}}}
+
+    SelfConnectionVersions:
+      type: object
+      additionalProperties: false
+      required: [provider, physical_model, logical_model, group_access]
+      description: Immutable authorized target version IDs as exact decimal strings and a process-local opaque group access equality token.
+      properties:
+        provider: { type: string, pattern: '^[1-9][0-9]*$' }
+        physical_model: { type: string, pattern: '^[1-9][0-9]*$' }
+        logical_model: { type: [string, 'null'], pattern: '^[1-9][0-9]*$' }
+        group_access: { type: string, description: Process-local opaque group access equality token }
+    SelfConnectionShape:
+      type: object
+      additionalProperties: false
+      required: [kind, non_stream, stream]
+      properties:
+        kind: { type: string, enum: [TEXT, TEXT_DOCUMENTS, IMAGE_PROMPT, LOCAL_IMAGE, GEMINI_IMAGE] }
+        non_stream: { type: boolean }
+        stream: { type: boolean }
+      description: Minimal input/output shape with its own mode flags. LOCAL_IMAGE uses local multipart files. GEMINI_IMAGE is a native GenerateContent Conversation shape with explicit CONVERSATION_IMAGE_OUTPUT capability and a legal GenerateContent candidate, not inferred from a brand or another public alias. It does not grant independent hosted-image tools or guarantee arbitrary body parameters.
+    SelfConnectionCell:
+      type: object
+      additionalProperties: false
+      required: [protocol, operation, root_path, path, stream_path, sdk_api_version, non_stream, stream, shapes, body_planning_required, image_resource_limits]
+      properties:
+        protocol: { type: string, enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI] }
+        operation: { type: string, enum: [CONVERSATION, EMBEDDING, RERANK, IMAGE_GENERATION, IMAGE_EDIT, COUNT_TOKENS] }
+        root_path: { type: string, enum: [/ai/openai, /ai/anthropic, /ai/gemini] }
+        path: { type: string, description: "Fixed unversioned relative resource path. Replace Gemini '{model}' with the separately URL-encoded complete public name." }
+        stream_path: { type: [string, 'null'], description: Fixed resource path when streaming is legal; null otherwise. }
+        sdk_api_version: { type: string, enum: [v1, v1beta], description: Existing direct SDK route alias; concatenate at most once. }
+        non_stream: { type: boolean }
+        stream: { type: boolean }
+        shapes: { type: array, minItems: 1, maxItems: 2, items: { $ref: '#/components/schemas/SelfConnectionShape' } }
+        body_planning_required: { const: true }
+        image_resource_limits: { type: boolean, description: Image input/output requires existing image resource admission; this response neither reserves nor changes that budget. }
+    SelfModelConnection:
+      type: object
+      additionalProperties: false
+      required: [name, base_name, suffix, identity, versions, as_of_ms, cells]
+      properties:
+        name: { type: string }
+        base_name: { type: string }
+        suffix: { type: [string, 'null'] }
+        identity: { type: string, enum: [PHYSICAL, LOGICAL] }
+        versions: { $ref: '#/components/schemas/SelfConnectionVersions' }
+        as_of_ms: { type: integer, format: int64 }
+        cells: { type: array, minItems: 1, maxItems: 9, items: { $ref: '#/components/schemas/SelfConnectionCell' } }
+    SelfModelConnectionEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { const: 0 }
+        data: { $ref: '#/components/schemas/SelfModelConnection' }
+
+    SelfCreditCycleEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - local_cycle_key
+        - timezone
+        - starts_at
+        - ends_at
+        - id
+        - amount_picos
+        - currency
+        - execution_reason
+        - executed_at
+        - plan_version_id
+        - balance_before_picos
+      properties:
+        local_cycle_key:
+          type: string
+        timezone:
+          type: string
+        starts_at:
+          type: integer
+          format: int64
+          minimum: 0
+        ends_at:
+          type: integer
+          format: int64
+          minimum: 0
+        id:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        amount_picos:
+          type: string
+          pattern: ^[1-9][0-9]*$
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        execution_reason:
+          type: string
+          enum:
+            - SCHEDULED
+            - PLAN_ENABLED
+            - USER_ENABLED
+        executed_at:
+          type: integer
+          format: int64
+          minimum: 0
+        plan_version_id:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        balance_before_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+
+    SelfCreditCycles:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - next_cursor
+        - as_of_ms
+        - limit
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/SelfCreditCycleEntry"
+        next_cursor:
+          anyOf:
+            - type: string
+              maxLength: 65
+            - type: "null"
+        as_of_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+
+    SelfCreditCyclesEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - data
+      properties:
+        code:
+          const: 0
+        data:
+          $ref: "#/components/schemas/SelfCreditCycles"
+
+    SelfStatisticsRatio:
+      type: object
+      additionalProperties: false
+      required:
+        - numerator
+        - denominator
+      properties:
+        numerator:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        denominator:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+
+    SelfStatisticsOutputRate:
+      type: object
+      additionalProperties: false
+      required:
+        - output_tokens
+        - interval_ms
+        - valid_samples
+        - missing_samples
+        - not_applicable_samples
+        - tokens_per_second
+      properties:
+        output_tokens:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        interval_ms:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        valid_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        missing_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        not_applicable_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        tokens_per_second:
+          oneOf:
+            - $ref: "#/components/schemas/SelfStatisticsRatio"
+            - type: "null"
+
+    SelfBilling:
+      type: object
+      additionalProperties: false
+      required: [request_charge, tools, usage, images, pricing]
+      properties:
+        request_charge:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SavedRequestCharge" }
+        tools:
+          type: array
+          items: { $ref: "#/components/schemas/SelfBillingTool" }
+        usage:
+          type: array
+          items: { $ref: "#/components/schemas/SavedUsage" }
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/SavedImage" }
+        pricing:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SelfWalletPricing" }
+
+    SelfBillingTool:
+      type: object
+      additionalProperties: false
+      required: [tool_ordinal, tool_kind, model_name, usage, images, pricing]
+      properties:
+        tool_ordinal: { type: integer, minimum: 0 }
+        tool_kind: { type: string, enum: [IMAGE_MODEL, ADVISOR_MODEL, SEARCH] }
+        model_name: { type: [string, 'null'] }
+        usage: { type: array, items: { $ref: "#/components/schemas/SavedUsage" } }
+        images: { type: array, items: { $ref: "#/components/schemas/SavedImage" } }
+        pricing: { anyOf: [{ type: "null" }, { $ref: "#/components/schemas/SelfWalletPricing" }] }
+
+    SavedRequestCharge:
+      type: object
+      additionalProperties: false
+      required: [unit_amount_picos, amount_picos]
+      properties:
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+        unit_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+
+    SavedPricingIssue:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { $ref: "#/components/schemas/PricingIssueCode" }
+        selector: { $ref: "#/components/schemas/SavedUsageDimension" }
+        at_dispatch:
+          type: object
+          additionalProperties: false
+          required: []
+          properties:
+            input_total_tokens: { type: string }
+            image_spec: { $ref: "#/components/schemas/SavedImageSpec" }
+
+    PricingIssueCode:
+      type: string
+      enum: [COMPONENT_MISMATCH, MISSING_BINDING, MISSING_PRICE, UNKNOWN_SPEC, UNMATCHED_SPEC, TIER_BASIS_UNKNOWN, IMAGE_QUANTITY_CONFLICT, USAGE_CONFLICT, OVERFLOW]
+
+    SavedUsageDimension:
+      type: object
+      additionalProperties: false
+      required: [measure, direction, modality, cache_kind, purpose]
+      properties:
+        measure: { type: string, enum: [TOKEN, IMAGE] }
+        direction: { type: string, enum: [INPUT, OUTPUT, TOTAL] }
+        modality: { type: string, enum: [IMAGE, TEXT, ALL] }
+        cache_kind: { type: string, enum: [NOT_APPLICABLE, UNCACHED, READ, WRITE, AGGREGATE] }
+        purpose: { type: string, enum: [STANDARD, REASONING, REFERENCE_IMAGE, MASK_IMAGE, FINAL_IMAGE, PROVIDER_TOTAL] }
+
+    SavedImageSpec:
+      type: object
+      additionalProperties: false
+      required: []
+      properties:
+        dimensions:
+          type: object
+          additionalProperties: false
+          required: [width, height, source]
+          properties:
+            width: { type: integer }
+            height: { type: integer }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+        resolution:
+          type: object
+          additionalProperties: false
+          required: [value, source]
+          properties:
+            value: { type: string }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+        quality:
+          type: object
+          additionalProperties: false
+          required: [value, source]
+          properties:
+            value: { type: string }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+
+    SavedImageSpecSource:
+      type: string
+      enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED]
+
+    SelfBillingOwner:
+      type: object
+      additionalProperties: false
+      required: [usage, images, pricing]
+      properties:
+        usage:
+          type: array
+          items: { $ref: "#/components/schemas/SavedUsage" }
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/SavedImage" }
+        pricing:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SelfWalletPricing" }
+
+    SavedUsage:
+      type: object
+      additionalProperties: false
+      required: [measure, direction, modality, cache_kind, purpose]
+      properties:
+        accounting_role: { type: string, enum: [CHARGEABLE, DETAIL] }
+        quantity: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        source: { type: string, enum: [PROVIDER_REPORTED, GATEWAY_OBSERVED, CONTRACT_GUARANTEED, CALCULATED_RESIDUAL] }
+        unknown_reason: { type: string, enum: [NOT_OBSERVED, MISSING_PARTITION_MEMBER, CONFLICTING_OBSERVATION, ARITHMETIC_OVERFLOW, SNAPSHOT_REGRESSION, TERMINAL_NOT_OBSERVED] }
+        price: { $ref: "#/components/schemas/SavedPrice" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+        measure: { type: string, enum: [TOKEN, IMAGE] }
+        direction: { type: string, enum: [INPUT, OUTPUT, TOTAL] }
+        modality: { type: string, enum: [IMAGE, TEXT, ALL] }
+        cache_kind: { type: string, enum: [NOT_APPLICABLE, UNCACHED, READ, WRITE, AGGREGATE] }
+        purpose: { type: string, enum: [STANDARD, REASONING, REFERENCE_IMAGE, MASK_IMAGE, FINAL_IMAGE, PROVIDER_TOTAL] }
+      description: "A saved usage location. Known quantity/source excludes unknown_reason. Zero is known. DETAIL rows do not charge; absent price remains unavailable."
+
+    SavedPrice:
+      type: object
+      additionalProperties: false
+      required: [unit_amount_picos, amount_picos]
+      properties:
+        unit_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+
+    SavedImage:
+      type: object
+      additionalProperties: false
+      required: [result_id, result_class, source, downstream_materialized]
+      properties:
+        result_id: { type: string }
+        result_class: { type: string, enum: [PREVIEW, FINAL, THOUGHT] }
+        source: { type: string, enum: [PROVIDER_RESPONSE, STREAM_EVENT, GATEWAY_DECODED] }
+        downstream_materialized: { type: boolean }
+        spec: { $ref: "#/components/schemas/SavedImageSpec" }
+        price: { $ref: "#/components/schemas/SavedPrice" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+
+    SavedImageSource:
+      type: string
+      enum: [PROVIDER_RESPONSE, STREAM_EVENT, GATEWAY_DECODED]
+
+    SelfWalletPricing:
+      type: object
+      additionalProperties: false
+      required: [status, currency, subtotal_before_picos, subtotal_after_picos, usd_amount_picos, adjustment_factor_permille, issues, wallet_settlement_status, wallet_currency, wallet_amount_picos, fx]
+      properties:
+        status: { $ref: "#/components/schemas/PricingStatus" }
+        currency:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        subtotal_before_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+        subtotal_after_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19, description: Saved owner P; never recomputed from unit prices or adjustment. }
+        usd_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19, description: Saved owner U. }
+        adjustment_factor_permille:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
+        wallet_currency:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        fx:
+          anyOf:
+            - { type: "null" }
+            -
+              type: object
+              additionalProperties: false
+              required: [numerator, denominator]
+              properties:
+                numerator: { type: string }
+                denominator: { type: string }
+
+    PricingStatus:
+      type: string
+      enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE]
+
+    WalletSettlementStatus:
+      type: string
+      enum: [UNSETTLED, NOT_REQUIRED, SETTLED, PARTIALLY_SETTLED]
+
+    SelfStatisticsTimePreset: {"type": "string", "enum": ["LAST_HOUR", "LAST_TWENTY_FOUR_HOURS", "TODAY", "YESTERDAY", "LAST_SEVEN_DAYS", "LAST_THIRTY_DAYS", "THIS_MONTH", "LAST_MONTH"]}
+    SelfStatisticsTimeSelection: {"oneOf": [{"type": "object", "additionalProperties": false, "required": ["kind", "preset"], "properties": {"kind": {"const": "PRESET"}, "preset": {"$ref": "#/components/schemas/SelfStatisticsTimePreset"}}}, {"type": "object", "additionalProperties": false, "required": ["kind", "start_date", "end_date"], "properties": {"kind": {"const": "CUSTOM"}, "start_date": {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "end_date": {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}}], "description": "CUSTOM includes both dates, at most 31 local calendar dates, no future dates; today ends at as_of. Short ranges may cross month/quarter/year boundaries. Calendar comparisons use complete preceding local days or months, independent of the current cutoff; LAST_HOUR and LAST_TWENTY_FOUR_HOURS use adjacent rolling windows."}
+    SelfStatisticsResolveInput: {"type": "object", "additionalProperties": false, "required": [], "properties": {"time": {"$ref": "#/components/schemas/SelfStatisticsTimeSelection"}}}
+    SelfStatisticsReadInput: {"type": "object", "additionalProperties": false, "required": ["time", "as_of_ms"], "properties": {"time": {"$ref": "#/components/schemas/SelfStatisticsTimeSelection"}, "as_of_ms": {"type": "integer", "format": "int64", "minimum": 0, "multipleOf": 1000, "description": "Non-future whole-second server anchor from resolve; never persisted or accepted from URL."}, "filters": {"$ref": "#/components/schemas/SelfStatisticsFilters"}}}
+    SelfStatisticsModelsInput: {"type": "object", "additionalProperties": false, "required": ["time", "as_of_ms"], "properties": {"time": {"$ref": "#/components/schemas/SelfStatisticsTimeSelection"}, "as_of_ms": {"type": "integer", "format": "int64", "minimum": 0, "multipleOf": 1000, "description": "Non-future whole-second server anchor from resolve; never persisted or accepted from URL."}, "filters": {"$ref": "#/components/schemas/SelfStatisticsFilters"}, "grouping": {"type": "string", "enum": ["PHYSICAL", "LOGICAL"], "default": "PHYSICAL"}, "order": {"type": "string", "enum": ["REQUESTS", "TOTAL_TOKENS", "WALLET_DEBIT"], "default": "REQUESTS"}, "page": {"$ref": "#/components/schemas/SelfStatisticsPageInput"}}}
+    SelfStatisticsResolvedTime: {"type": "object", "additionalProperties": false, "required": ["time", "timezone", "as_of_ms", "current", "previous", "previous_unavailable", "granularity", "adjustments"], "properties": {"time": {"$ref": "#/components/schemas/SelfStatisticsTimeSelection"}, "timezone": {"type": "string"}, "as_of_ms": {"type": "integer", "format": "int64", "minimum": 0, "multipleOf": 1000}, "current": {"$ref": "#/components/schemas/SelfStatisticsRange"}, "previous": {"anyOf": [{"$ref": "#/components/schemas/SelfStatisticsRange"}, {"type": "null"}]}, "previous_unavailable": {"anyOf": [{"type": "string", "enum": ["BEFORE_EPOCH", "EMPTY_CALENDAR_PERIOD"]}, {"type": "null"}]}, "granularity": {"type": "string", "enum": ["MINUTE", "FIVE_MINUTE", "HOUR", "DAY"]}, "adjustments": {"type": "object", "additionalProperties": false, "required": ["ambiguous_offset_resolved", "nonexistent_time_shifted", "end_clamped_to_period", "length_differs"], "properties": {"ambiguous_offset_resolved": {"type": "boolean"}, "nonexistent_time_shifted": {"type": "boolean"}, "end_clamped_to_period": {"type": "boolean"}, "length_differs": {"type": "boolean"}}}}}
+    SelfStatisticsCoreSummary: {"type": "object", "additionalProperties": false, "required": ["request_count", "success_count", "total_tokens", "wallet"], "properties": {"request_count": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "success_count": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "total_tokens": {"$ref": "#/components/schemas/SelfStatisticsTotalTokenValue"}, "wallet": {"$ref": "#/components/schemas/SelfStatisticsWallet"}}}
+    SelfStatisticsCounts: {"type": "object", "additionalProperties": false, "required": ["total", "success", "error", "cancelled"], "properties": {"total": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "success": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "error": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "cancelled": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}}}
+    SelfStatisticsToday: {"type": "object", "additionalProperties": false, "required": ["timezone", "as_of_ms", "range", "query_complete", "summary", "input_tokens", "output_tokens"], "properties": {"timezone": {"type": "string"}, "as_of_ms": {"type": "integer", "format": "int64", "minimum": 0, "multipleOf": 1000}, "range": {"$ref": "#/components/schemas/SelfStatisticsRange"}, "query_complete": {"type": "boolean"}, "summary": {"$ref": "#/components/schemas/SelfStatisticsCoreSummary"}, "input_tokens": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "output_tokens": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}}}
+    SelfStatisticsLifetime: {"type": "object", "additionalProperties": false, "required": ["timezone", "as_of_ms", "range", "query_complete", "request_count", "total_tokens", "input_tokens", "output_tokens", "cache_ratio", "wallet"], "properties": {"timezone": {"type": "string"}, "as_of_ms": {"type": "integer", "format": "int64", "minimum": 0, "multipleOf": 1000}, "range": {"$ref": "#/components/schemas/SelfStatisticsRange"}, "query_complete": {"type": "boolean"}, "request_count": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "total_tokens": {"$ref": "#/components/schemas/SelfStatisticsTotalTokenValue"}, "input_tokens": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "output_tokens": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "cache_ratio": {"$ref": "#/components/schemas/SelfStatisticsCacheRatio"}, "wallet": {"$ref": "#/components/schemas/SelfStatisticsWallet"}}}
+    SelfStatisticsPrevious: {"type": "object", "additionalProperties": false, "required": ["timezone", "as_of_ms", "range", "query_complete", "filters", "summary"], "properties": {"timezone": {"type": "string"}, "as_of_ms": {"type": "integer", "format": "int64", "minimum": 0, "multipleOf": 1000}, "range": {"$ref": "#/components/schemas/SelfStatisticsRange"}, "query_complete": {"type": "boolean"}, "filters": {"$ref": "#/components/schemas/SelfStatisticsFilters"}, "summary": {"$ref": "#/components/schemas/SelfStatisticsCoreSummary"}}}
+    SelfStatisticsDetailedTokens: {"type": "object", "additionalProperties": false, "required": ["input", "output", "uncached_input", "cache_read_input", "cache_write_input", "cache_ratio"], "properties": {"input": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "output": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "uncached_input": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "cache_read_input": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "cache_write_input": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "cache_ratio": {"$ref": "#/components/schemas/SelfStatisticsCacheRatio"}}}
+    SelfStatisticsPerformance: {"type": "object", "additionalProperties": false, "required": ["average_ttft_ms", "average_duration_ms", "ttft_samples", "duration_samples", "generation_output_rate", "end_to_end_output_rate"], "properties": {"average_ttft_ms": {"anyOf": [{"$ref": "#/components/schemas/SelfStatisticsRatio"}, {"type": "null"}]}, "average_duration_ms": {"anyOf": [{"$ref": "#/components/schemas/SelfStatisticsRatio"}, {"type": "null"}]}, "ttft_samples": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "duration_samples": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "generation_output_rate": {"$ref": "#/components/schemas/SelfStatisticsOutputRate"}, "end_to_end_output_rate": {"$ref": "#/components/schemas/SelfStatisticsOutputRate"}}}
+    SelfStatisticsTrendPoint: {"type": "object", "additionalProperties": false, "required": ["start_ms", "end_ms", "local_start", "utc_offset_seconds", "partial_start", "partial_end", "requests", "input_tokens", "output_tokens", "wallet"], "properties": {"start_ms": {"type": "integer", "format": "int64", "minimum": 0}, "end_ms": {"type": "integer", "format": "int64", "minimum": 0}, "local_start": {"type": "string"}, "utc_offset_seconds": {"type": "integer"}, "partial_start": {"type": "boolean"}, "partial_end": {"type": "boolean"}, "requests": {"$ref": "#/components/schemas/SelfStatisticsCounts"}, "input_tokens": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "output_tokens": {"$ref": "#/components/schemas/SelfStatisticsTokenValue"}, "wallet": {"$ref": "#/components/schemas/SelfStatisticsWallet"}}}
+    SelfStatisticsCurrent: {"type": "object", "additionalProperties": false, "required": ["timezone", "as_of_ms", "range", "query_complete", "granularity", "filters", "summary", "requests", "tokens", "performance", "trend"], "properties": {"timezone": {"type": "string"}, "as_of_ms": {"type": "integer", "format": "int64", "minimum": 0, "multipleOf": 1000}, "range": {"$ref": "#/components/schemas/SelfStatisticsRange"}, "query_complete": {"type": "boolean"}, "granularity": {"type": "string", "enum": ["MINUTE", "FIVE_MINUTE", "HOUR", "DAY"]}, "filters": {"$ref": "#/components/schemas/SelfStatisticsFilters"}, "summary": {"$ref": "#/components/schemas/SelfStatisticsCoreSummary"}, "requests": {"$ref": "#/components/schemas/SelfStatisticsCounts"}, "tokens": {"$ref": "#/components/schemas/SelfStatisticsDetailedTokens"}, "performance": {"$ref": "#/components/schemas/SelfStatisticsPerformance"}, "trend": {"type": "array", "maxItems": 1000, "items": {"$ref": "#/components/schemas/SelfStatisticsTrendPoint"}}}}
+    SelfStatisticsModelRow: {"oneOf": [{"type": "object", "additionalProperties": false, "required": ["kind", "id", "name", "requests", "total_tokens", "wallet"], "properties": {"kind": {"const": "PHYSICAL"}, "id": {"$ref": "#/components/schemas/SelfStatisticsId"}, "name": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "requests": {"$ref": "#/components/schemas/SelfStatisticsCounts"}, "total_tokens": {"$ref": "#/components/schemas/SelfStatisticsTotalTokenValue"}, "wallet": {"$ref": "#/components/schemas/SelfStatisticsWallet"}}}, {"type": "object", "additionalProperties": false, "required": ["kind", "id", "name", "requests", "total_tokens", "wallet"], "properties": {"kind": {"const": "LOGICAL"}, "id": {"$ref": "#/components/schemas/SelfStatisticsId"}, "name": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "requests": {"$ref": "#/components/schemas/SelfStatisticsCounts"}, "total_tokens": {"$ref": "#/components/schemas/SelfStatisticsTotalTokenValue"}, "wallet": {"$ref": "#/components/schemas/SelfStatisticsWallet"}}}, {"type": "object", "additionalProperties": false, "required": ["kind", "name", "requests", "total_tokens", "wallet"], "properties": {"kind": {"const": "PHYSICAL_DIRECT"}, "name": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "requests": {"$ref": "#/components/schemas/SelfStatisticsCounts"}, "total_tokens": {"$ref": "#/components/schemas/SelfStatisticsTotalTokenValue"}, "wallet": {"$ref": "#/components/schemas/SelfStatisticsWallet"}}}, {"type": "object", "additionalProperties": false, "required": ["kind", "name", "requests", "total_tokens", "wallet"], "properties": {"kind": {"const": "UNKNOWN"}, "name": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "requests": {"$ref": "#/components/schemas/SelfStatisticsCounts"}, "total_tokens": {"$ref": "#/components/schemas/SelfStatisticsTotalTokenValue"}, "wallet": {"$ref": "#/components/schemas/SelfStatisticsWallet"}}}]}
+    SelfStatisticsModelPage: {"type": "object", "additionalProperties": false, "required": ["items", "total", "limit", "offset"], "properties": {"items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/SelfStatisticsModelRow"}}, "total": {"type": "integer", "format": "int64", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "offset": {"type": "integer", "format": "int64", "minimum": 0}}}
+    SelfStatisticsModels: {"type": "object", "additionalProperties": false, "required": ["timezone", "as_of_ms", "range", "query_complete", "filters", "grouping", "order", "models"], "properties": {"timezone": {"type": "string"}, "as_of_ms": {"type": "integer", "format": "int64", "minimum": 0, "multipleOf": 1000}, "range": {"$ref": "#/components/schemas/SelfStatisticsRange"}, "query_complete": {"type": "boolean"}, "filters": {"$ref": "#/components/schemas/SelfStatisticsFilters"}, "grouping": {"type": "string", "enum": ["PHYSICAL", "LOGICAL"]}, "order": {"type": "string", "enum": ["REQUESTS", "TOTAL_TOKENS", "WALLET_DEBIT"]}, "models": {"$ref": "#/components/schemas/SelfStatisticsModelPage"}}}
+    SelfStatisticsResolvedTimeEnvelope: {"type": "object", "additionalProperties": false, "required": ["code", "data"], "properties": {"code": {"const": 0}, "data": {"$ref": "#/components/schemas/SelfStatisticsResolvedTime"}}}
+    SelfStatisticsTodayEnvelope: {"type": "object", "additionalProperties": false, "required": ["code", "data"], "properties": {"code": {"const": 0}, "data": {"$ref": "#/components/schemas/SelfStatisticsToday"}}}
+    SelfStatisticsLifetimeEnvelope: {"type": "object", "additionalProperties": false, "required": ["code", "data"], "properties": {"code": {"const": 0}, "data": {"$ref": "#/components/schemas/SelfStatisticsLifetime"}}}
+    SelfStatisticsCurrentEnvelope: {"type": "object", "additionalProperties": false, "required": ["code", "data"], "properties": {"code": {"const": 0}, "data": {"$ref": "#/components/schemas/SelfStatisticsCurrent"}}}
+    SelfStatisticsPreviousEnvelope: {"type": "object", "additionalProperties": false, "required": ["code", "data"], "properties": {"code": {"const": 0}, "data": {"$ref": "#/components/schemas/SelfStatisticsPrevious"}}}
+    SelfStatisticsModelsEnvelope: {"type": "object", "additionalProperties": false, "required": ["code", "data"], "properties": {"code": {"const": 0}, "data": {"$ref": "#/components/schemas/SelfStatisticsModels"}}}
+    SelfStatisticsTotalTokenValue: {"type": "object", "additionalProperties": false, "required": ["known_sum", "known_samples", "unknown_samples", "partial_samples"], "properties": {"known_sum": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "known_samples": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "unknown_samples": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}, "partial_samples": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}}, "description": "Saved authoritative lower bound. partial_samples tracks incomplete/non-final usage even when the lower bound is known; do not calculate comparisons as complete usage when nonzero."}

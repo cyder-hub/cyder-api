@@ -1,0 +1,203 @@
+openapi: 3.1.0
+info:
+  title: Cyder Web Authentication API
+  version: 1.0.0-user-login
+  description: >-
+    Browser login for admin, manager, and ordinary Users. Successful
+    responses use {code: 0, data} and Cache-Control: no-store.
+servers:
+  - url: /
+x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
+x-cyder-browser-boundary:
+  requiredHeaders:
+    Origin: exact manager_auth.browser_origin (loopback development permits its explicit loopback origin)
+    Sec-Fetch-Site: same-origin
+    X-Cyder-Auth: '1'
+    Content-Type: application/json for POST requests
+  failureStatus: 403
+x-cyder-mediator-cookie:
+  productionName: __Secure-cyder_session
+  loopbackDevelopmentName: cyder_session_dev
+  path: /api/auth
+  attributes: [HttpOnly, SameSite=Strict, no Domain]
+  productionAttributes: [Secure]
+  browserVisibleRefreshToken: false
+x-cyder-session:
+  accessLifetimeSeconds: 600
+  refreshAbsoluteLifetimeSeconds: 2592000
+  refreshIdleLifetimeSeconds: 604800
+  authorization: access JWT plus current database User/session/epoch check on every protected request
+  oldManagerTokenDomain: rejected
+  securityCutover: Role change or assisted TOTP clear atomically advances both User revisions, rotates credential epoch and revokes all target sessions. Old access, mediator/refresh, one-use approvals and login/setup/recovery challenges cannot start new work after commit. Only replaced-epoch local state is evicted; no-change preserves current sessions.
+x-cyder-fixed-role-contract:
+  roles: [admin, manager, user]
+  soleAdmin: immutable; cannot be disabled, deleted, or converted
+  creationRole: user
+  roleChange: only manager/user; expected business and credential revisions are independent
+  reauthScopes:
+    self: [logout_all, change_password, totp_manage]
+    management: [secret_governance]
+    admin: [user_create, user_password_reset, user_role_change, user_totp_clear]
+  approvalBinding: current User, role, session, credential epoch, exact scope, and expiry
+  totp: Every enabled admin, manager and user owns its User-owned encrypted binding; role conversion preserves it. Provisioning names the immutable username. All bound accounts require TOTP at login and for secondary verification. Self scopes do not grant management authority.
+x-cyder-auth-errors:
+  '401': absent, invalid, expired, replayed, or revoked credential
+  '403': authenticated User lacks permission for the action or its own required second-factor approval
+  '409': bootstrap conflict or credential revision conflict
+  '429': bounded authentication work or attempt limit
+  '503': authentication storage or secret unavailable
+x-cyder-personal-security-audit:
+  identities: Personal self-service by admin, manager and ordinary user is excluded from management operation records.
+  ownership: Credential/session/recovery writes retain their original transaction, current User/epoch/session validation and accepted command ownership.
+  cancellation: Accepted security work completes persistence and session/challenge invalidation through its existing owner.
+  secrecy: No password, TOTP/recovery material, verifier, epoch, cookie or token enters operation records.
+paths:
+  /api/auth/bootstrap/status:
+    get:
+      operationId: getBootstrapStatus
+      security: []
+      responses:
+        '200': { description: Initialization state, content: { application/json: { schema: { $ref: '#/components/schemas/BootstrapStatusEnvelope' } } } }
+  /api/auth/bootstrap:
+    post:
+      operationId: bootstrapAdministrator
+      security: []
+      description: Creates the sole admin, its wallet, and its first session in one transaction.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/BootstrapRequest' } } } }
+      responses:
+        '200': { $ref: '#/components/responses/Authenticated' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/auth/login/password:
+    post:
+      operationId: loginPassword
+      security: []
+      description: Unknown username, absent password, disabled User, and wrong password share one public failure. Every enabled account with TOTP receives a User/role/epoch/source-bound challenge instead of a session.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/LoginRequest' } } } }
+      responses:
+        '200': { description: Authenticated session or TOTP challenge, content: { application/json: { schema: { $ref: '#/components/schemas/LoginEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/auth/login/totp:
+    post:
+      operationId: loginUserTotp
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TotpChallengeRequest' } } } }
+      responses:
+        '200': { $ref: '#/components/responses/Authenticated' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/auth/access:
+    post:
+      operationId: accessFromMediator
+      security: [{ mediatorCookie: [] }]
+      description: Rotates the server-side refresh family; the mediator cookie never authorizes /api/me or /api/admin directly.
+      responses:
+        '200': { $ref: '#/components/responses/Authenticated' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/auth/logout:
+    post:
+      operationId: logoutCurrentSession
+      security: [{ userAccessToken: [] }]
+      responses:
+        '200': { description: Current session revoked and mediator cookie deleted }
+  /api/auth/logout_all:
+    post:
+      operationId: logoutOwnSessions
+      security: [{ userAccessToken: [] }]
+      description: Every enabled identity may revoke only its own sessions using its current one-use logout_all approval.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ApprovalRequest' } } } }
+      responses:
+        '200': { description: Current User sessions revoked }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/auth/reauth:
+    post:
+      operationId: reauthenticateUser
+      security: [{ userAccessToken: [] }]
+      description: Issues a one-use, 300-second ticket bound to the current User, role, session, credential epoch, and scope. All identities may request logout_all, change_password and totp_manage for themselves. Admin and manager may request secret_governance; only admin may request account-governance scopes. Uses password if TOTP is disabled and TOTP if enabled; unavailable TOTP fails closed.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReauthRequest' } } } }
+      responses:
+        '200': { description: Approval ticket, content: { application/json: { schema: { $ref: '#/components/schemas/ApprovalEnvelope' } } } }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/auth/recovery/start:
+    post:
+      operationId: startUserRecovery
+      security: []
+      description: The exact username, current password and that User's one-use recovery code are required for every enabled identity. Consumption and revocation of that User's sessions are atomic. Recovery replaces the binding and all recovery codes, never logs them, and remains bound to User/epoch/source/TTL. Password reset preserves TOTP and invalidates old challenges.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RecoveryStartRequest' } } } }
+      responses:
+        '200': { $ref: '#/components/responses/TotpSetup' }
+  /api/auth/recovery/confirm:
+    post:
+      operationId: confirmUserRecovery
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TotpConfirmRequest' } } } }
+      responses:
+        '200': { description: New TOTP binding and replacement recovery codes }
+  /api/auth/totp/status:
+    get:
+      operationId: getUserTotpStatus
+      security: [{ userAccessToken: [] }]
+      responses:
+        '200': { description: Current User TOTP state }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/auth/totp/enroll/start:
+    post:
+      operationId: startUserTotpEnrollment
+      security: [{ userAccessToken: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Approval' }
+      responses:
+        '200': { $ref: '#/components/responses/TotpSetup' }
+  /api/auth/totp/enroll/confirm:
+    post:
+      operationId: confirmUserTotpEnrollment
+      security: []
+      description: The source-bound setup challenge carries prior own-session authorization. Its original User/epoch/session must still be active. A correct new TOTP code atomically replaces credentials and sessions.
+      requestBody: { $ref: '#/components/requestBodies/TotpConfirm' }
+      responses:
+        '200': { description: New TOTP binding, recovery codes, and replacement session }
+  /api/auth/totp/replace/start:
+    post:
+      operationId: startUserTotpReplacement
+      security: [{ userAccessToken: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Approval' }
+      responses:
+        '200': { $ref: '#/components/responses/TotpSetup' }
+  /api/auth/totp/replace/confirm:
+    post:
+      operationId: confirmUserTotpReplacement
+      security: []
+      description: The source-bound setup challenge carries prior own-session authorization. Its original User/epoch/session must still be active. A correct new TOTP code atomically replaces credentials and sessions.
+      requestBody: { $ref: '#/components/requestBodies/TotpConfirm' }
+      responses:
+        '200': { description: Replaced TOTP binding, recovery codes, and replacement session }
+  /api/auth/totp/disable:
+    post:
+      operationId: disableUserTotp
+      security: [{ userAccessToken: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Approval' }
+      responses:
+        '200': { description: TOTP disabled and replacement session }
+components:
+  securitySchemes:
+    userAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
+    mediatorCookie: { type: apiKey, in: cookie, name: __Secure-cyder_session }
+  requestBodies:
+    Approval: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ApprovalRequest' } } } }
+    TotpConfirm: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TotpConfirmRequest' } } } }
+  responses:
+    Authenticated: { description: Access token, current subject, and HttpOnly mediator cookie, content: { application/json: { schema: { $ref: '#/components/schemas/AuthenticatedEnvelope' } } } }
+    TotpSetup: { description: Short-lived setup challenge, manual secret, and otpauth URI, content: { application/json: { schema: { $ref: '#/components/schemas/TotpSetupEnvelope' } } } }
+    Error: { description: Authentication or authorization failure, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error: { type: object, required: [code, msg], properties: { code: { type: integer }, msg: { type: string } } }
+    Subject: { type: object, required: [user_id, username, nickname, role, is_enabled], properties: { user_id: { type: integer, format: int64 }, username: { type: string }, nickname: { type: string }, role: { type: string, enum: [admin, manager, user] }, is_enabled: { type: boolean } } }
+    BootstrapStatusEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [initialized], properties: { initialized: { type: boolean } } } } }
+    BootstrapRequest: { type: object, additionalProperties: false, required: [password], properties: { password: { type: string, writeOnly: true } } }
+    LoginRequest: { type: object, additionalProperties: false, required: [username, password], properties: { username: { type: string }, password: { type: string, writeOnly: true } } }
+    TotpChallengeRequest: { type: object, additionalProperties: false, required: [login_challenge, totp_code], properties: { login_challenge: { type: string, format: uuid }, totp_code: { type: string, writeOnly: true } } }
+    ApprovalRequest: { type: object, additionalProperties: false, required: [approval_ticket], properties: { approval_ticket: { type: string, format: uuid, writeOnly: true } } }
+    ReauthRequest: { type: object, additionalProperties: false, required: [scope, method], properties: { scope: { type: string, enum: [logout_all, change_password, user_create, user_password_reset, user_role_change, user_totp_clear, totp_manage, secret_governance] }, method: { type: string, enum: [password, totp] }, password: { type: string, writeOnly: true }, totp_code: { type: string, writeOnly: true } } }
+    RecoveryStartRequest: { type: object, additionalProperties: false, required: [username, password, recovery_code], properties: { username: { type: string, pattern: '^[a-z0-9_-]{1,64}$' }, password: { type: string, writeOnly: true }, recovery_code: { type: string, writeOnly: true } } }
+    TotpConfirmRequest: { type: object, additionalProperties: false, required: [setup_challenge, totp_code], properties: { setup_challenge: { type: string, format: uuid }, totp_code: { type: string, writeOnly: true } } }
+    AuthenticatedEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [access_token, subject, performance_log], properties: { access_token: { type: string }, subject: { $ref: '#/components/schemas/Subject' }, performance_log: { $ref: 'self-account.openapi.yaml#/components/schemas/ClientPerformanceSettings' } } } } }
+    LoginEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { oneOf: [ { type: object, required: [state, access_token, subject, performance_log], properties: { state: { const: authenticated }, access_token: { type: string }, subject: { $ref: '#/components/schemas/Subject' }, performance_log: { $ref: 'self-account.openapi.yaml#/components/schemas/ClientPerformanceSettings' } } }, { type: object, required: [state, login_challenge, expires_in], properties: { state: { const: totp_required }, login_challenge: { type: string, format: uuid }, expires_in: { type: integer } } } ] } } }
+    ApprovalEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [approval_ticket, expires_in], properties: { approval_ticket: { type: string, format: uuid }, expires_in: { type: integer, const: 300 } } } } }
+    TotpSetupEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [setup_challenge, manual_secret, otpauth_uri, expires_in], properties: { setup_challenge: { type: string, format: uuid }, manual_secret: { type: string }, otpauth_uri: { type: string }, expires_in: { type: integer } } } } }

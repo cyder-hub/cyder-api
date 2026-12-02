@@ -22,6 +22,11 @@
     "body": {"type":"error","error":{"type":"rate_limit_error","message":"Upstream provider rate limited the request.","code":"upstream_rate_limit_error"},"request_id":"$REQUEST_ID","upstream_error":{"status":429,"content_type":"application/json","body":{"error":{"message":"baseline throttled"}},"truncated":false,"captured_bytes":42,"limit_bytes":65536}},
     "cors": true
   },
+  "shutdown": {
+    "status": 503,
+    "body": {"type":"error","error":{"type":"api_error","message":"The gateway is shutting down.","code":"gateway_shutdown_error"},"request_id":"$REQUEST_ID"},
+    "cors": true
+  },
   "internal": {
     "status": 500,
     "body": {"type":"error","error":{"type":"api_error","message":"The gateway encountered an internal error.","code":"server_error"},"request_id":"$REQUEST_ID"},

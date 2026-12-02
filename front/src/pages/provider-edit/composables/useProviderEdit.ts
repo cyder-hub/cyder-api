@@ -1,17 +1,19 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
+import { useChannelDefinitionStore } from "@/store/channelDefinitionStore";
 
 import * as providerService from "@/services/providers";
 import { toastController } from "@/services/uiFeedback";
 import type { ProviderListItem } from "@/services/types";
 import type { EditingProviderData } from "../types";
 import { createEmptyEditingProviderData } from "./providerEditState";
-import { mapProviderApiKeySummary } from "./providerEditState";
+import { mapProviderCredentialSummary } from "./providerEditState";
 
 export function useProviderEdit() {
   const { t } = useI18n();
   const route = useRoute();
+  const channelDefinitions = useChannelDefinitionStore();
 
   const isLoading = ref(true);
   const errorMsg = ref<string | null>(null);
@@ -50,36 +52,53 @@ export function useProviderEdit() {
     }
   };
 
-  const getEmptyProvider = (): EditingProviderData => ({
-    ...createEmptyEditingProviderData(),
-  });
-
   const loadProvider = async () => {
     isLoading.value = true;
     errorMsg.value = null;
+
+    let definitions;
+    try {
+      definitions = await channelDefinitions.fetchDefinitions();
+    } catch {
+      errorMsg.value = t("providerEditPage.alert.channelDefinitionsFailed");
+      isLoading.value = false;
+      return;
+    }
+    const initialDefinition = definitions[0];
+    if (!initialDefinition) {
+      errorMsg.value = t("providerEditPage.alert.channelDefinitionsEmpty");
+      isLoading.value = false;
+      return;
+    }
 
     if (providerId.value) {
       const detail = await fetchProviderDetail(providerId.value);
       if (detail) {
         editingData.value = {
           id: detail.provider.id,
+          revision: detail.provider.revision,
           name: detail.provider.name,
           provider_key: detail.provider.provider_key,
           is_enabled: detail.provider.is_enabled,
-          provider_api_key_mode: detail.provider.provider_api_key_mode,
-          upstream_sources: detail.provider.upstream_sources.map((source) => ({ ...source })),
+          credential_selection_mode: detail.provider.credential_selection_mode,
+          channel_type: detail.provider.channel_type,
+          channel_config: detail.provider.channel_config,
           models: detail.models.map((m) => ({
-            id: m.model.id,
-            model_name: m.model.model_name,
-            real_model_name: m.model.real_model_name ?? null,
-            model_kind: m.model.model_kind,
-            source_config: m.source_config,
-            is_enabled: m.model.is_enabled,
+            id: m.id,
+            revision: m.revision,
+            public_name: m.public_name,
+            upstream_model_name: m.upstream_model_name,
+            capabilities: [...m.capabilities],
+            default_image_tool_model_id: m.default_image_tool_model_id,
+            billing_profiles: [...m.billing_profiles],
+            channel_operations: [...m.channel_operations],
+            is_enabled: m.is_enabled,
+            direct_access_enabled: m.direct_access_enabled,
             isEditing: false,
             checkStatus: "unchecked" as const,
           })),
-          provider_keys: detail.provider_keys
-            .map(mapProviderApiKeySummary)
+          provider_credentials: detail.provider_credentials
+            .map(mapProviderCredentialSummary)
             .filter((key): key is NonNullable<typeof key> => key !== null),
         };
       } else {
@@ -88,7 +107,7 @@ export function useProviderEdit() {
         });
       }
     } else {
-      editingData.value = getEmptyProvider();
+      editingData.value = createEmptyEditingProviderData(initialDefinition);
     }
 
     isLoading.value = false;

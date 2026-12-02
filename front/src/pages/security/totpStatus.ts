@@ -1,16 +1,16 @@
-import type { ManagerTotpState, ManagerTotpStatus } from "@/services/types";
+import type { UserTotpState, UserTotpStatus } from "@/services/types";
 
-export function effectiveManagerTotpState(
-  storeState: ManagerTotpState | null,
-  status: ManagerTotpStatus | null,
-): ManagerTotpState {
-  return storeState ?? status?.state ?? "unavailable";
+export function effectiveUserTotpState(
+  storeState: UserTotpState | null,
+  status: UserTotpStatus | null,
+): UserTotpState {
+  return storeState ?? (status ? (status.enabled ? "enabled" : "disabled") : "unavailable");
 }
 
-export function reconcileManagerTotpStatus(
-  storeState: ManagerTotpState | null,
-  status: ManagerTotpStatus | null,
-): ManagerTotpStatus | null {
-  if (!storeState || status?.state === storeState) return status;
-  return { state: storeState };
+export function reconcileUserTotpStatus(
+  storeState: UserTotpState | null,
+  status: UserTotpStatus | null,
+): UserTotpStatus | null {
+  if (!storeState || storeState === "unavailable" || status?.enabled === (storeState === "enabled")) return status;
+  return { enabled: storeState === "enabled" };
 }

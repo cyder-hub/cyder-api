@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@source not "../tests";
+@source not "../README.md";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -156,6 +158,19 @@
       calc(var(--app-page-y) + var(--app-safe-bottom));
   }
 
+  .app-page--fill {
+    display: flex;
+    min-height: 100%;
+    flex-direction: column;
+  }
+
+  @media (min-width: 768px) {
+    .app-page--fill {
+      height: 100%;
+      overflow: hidden;
+    }
+  }
+
   .app-page-shell {
     width: 100%;
     max-width: var(--app-content-max-width);
@@ -164,6 +179,11 @@
     display: flex;
     flex-direction: column;
     gap: var(--app-section-gap);
+  }
+
+  .app-page-shell--fill {
+    min-height: 0;
+    flex: 1 1 auto;
   }
 
   .app-page-shell--narrow {
@@ -175,6 +195,17 @@
     display: flex;
     flex-direction: column;
     gap: var(--app-section-gap);
+  }
+
+  .app-section--fill {
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+
+  .app-table-region {
+    min-width: 0;
+    min-height: 0;
+    flex: 1 1 auto;
   }
 
   .app-stack-sm {
@@ -198,5 +229,80 @@
 
   .app-safe-bottom {
     padding-bottom: calc(var(--app-page-y) + var(--app-safe-bottom));
+  }
+}
+
+/* Keep a single-code prompt on one center line on both phone and desktop. */
+.totp-prompt {
+  width: min(21rem, calc(100% - 2rem));
+  gap: 1.5rem;
+}
+
+.totp-prompt > [data-slot="dialog-header"] {
+  padding-inline: 1.25rem;
+  text-align: center;
+}
+
+.totp-prompt > [data-slot="dialog-footer"] {
+  flex-flow: row wrap;
+  justify-content: center;
+  margin-inline: 0;
+  padding: 0;
+  border: 0;
+}
+
+.totp-prompt > [data-slot="dialog-footer"] > button {
+  width: auto;
+}
+
+/* Shared consoles own the page inset and the only main vertical scroll area. */
+.console-header {
+  padding-inline: calc(var(--app-page-x) + var(--app-safe-left)) calc(var(--app-page-x) + var(--app-safe-right));
+}
+.console-content {
+  position: relative;
+  padding: var(--app-page-y) calc(var(--app-page-x) + var(--app-safe-right)) calc(var(--app-page-y) + var(--app-safe-bottom)) calc(var(--app-page-x) + var(--app-safe-left));
+  scrollbar-gutter: stable;
+}
+.console-page {
+  width: 100%;
+  min-width: 0;
+  max-width: var(--app-content-max-width);
+  margin-inline: auto;
+}
+.console-page .app-page {
+  padding: 0;
+}
+.console-page .app-page--fill {
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+.console-page .app-page-shell {
+  margin-inline: 0;
+}
+.console-content--fixed {
+  display: flex;
+  overflow: hidden;
+}
+.console-content--fixed > .console-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+@media (min-width: 768px) {
+  .console-content:has(> .console-page > .app-page--fill) {
+    display: flex;
+    overflow: hidden;
+  }
+  .console-content:has(> .console-page > .app-page--fill) > .console-page {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  .console-page > .app-page--fill {
+    flex: 1;
+    overflow: hidden;
   }
 }

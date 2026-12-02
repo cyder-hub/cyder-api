@@ -1,0 +1,1654 @@
+openapi: 3.1.0
+x-cyder-roles: [admin, manager]
+info:
+  title: Cyder management operation result records
+  version: "1"
+paths:
+  /api/admin/operation-records:
+    get:
+      operationId: operationRecordsPage
+      description: Current reader permissions filter before count, page, options and detail. Unknown query
+        fields are rejected. No actor role snapshot or execution stages. Missing or forbidden IDs
+        share the same 404 response.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/from_ms"
+        - $ref: "#/components/parameters/to_ms"
+        - $ref: "#/components/parameters/actor_user_id"
+        - $ref: "#/components/parameters/kind"
+        - $ref: "#/components/parameters/result"
+        - $ref: "#/components/parameters/target_kind"
+        - $ref: "#/components/parameters/target"
+        - $ref: "#/components/parameters/cursor"
+        - $ref: "#/components/parameters/limit"
+      responses:
+        "200":
+          description: "Authorized read-only snapshot; Cache-Control: no-store"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  data:
+                    $ref: "#/components/schemas/Page"
+        "400":
+          description: Invalid closed query
+        "401":
+          description: No current session
+        "403":
+          description: Reader cannot enter operation records
+        "404":
+          description: Missing or unavailable record
+  /api/admin/operation-records/options:
+    get:
+      operationId: operationRecordsOptions
+      description: Current reader permissions filter before count, page, options and detail. Unknown query
+        fields are rejected. No actor role snapshot or execution stages. Missing or forbidden IDs
+        share the same 404 response.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/from_ms"
+        - $ref: "#/components/parameters/to_ms"
+        - $ref: "#/components/parameters/actor_user_id"
+        - $ref: "#/components/parameters/kind"
+        - $ref: "#/components/parameters/result"
+        - $ref: "#/components/parameters/target_kind"
+        - $ref: "#/components/parameters/target"
+      responses:
+        "200":
+          description: "Authorized read-only snapshot; Cache-Control: no-store"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  data:
+                    $ref: "#/components/schemas/Options"
+        "400":
+          description: Invalid closed query
+        "401":
+          description: No current session
+        "403":
+          description: Reader cannot enter operation records
+        "404":
+          description: Missing or unavailable record
+  /api/admin/operation-records/{id}:
+    get:
+      operationId: operationRecordsDetail
+      description: Current reader permissions filter before count, page, options and detail. Unknown query
+        fields are rejected. No actor role snapshot or execution stages. Missing or forbidden IDs
+        share the same 404 response.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/EntityId"
+      responses:
+        "200":
+          description: "Authorized read-only snapshot; Cache-Control: no-store"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  data:
+                    $ref: "#/components/schemas/Detail"
+        "400":
+          description: Invalid closed query
+        "401":
+          description: No current session
+        "403":
+          description: Reader cannot enter operation records
+        "404":
+          description: Missing or unavailable record
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    from_ms:
+      name: from_ms
+      in: query
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+    to_ms:
+      name: to_ms
+      in: query
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+    actor_user_id:
+      name: actor_user_id
+      in: query
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    kind:
+      name: kind
+      in: query
+      schema:
+        $ref: "#/components/schemas/OperationKind"
+    result:
+      name: result
+      in: query
+      schema:
+        $ref: "#/components/schemas/OperationResult"
+    target_kind:
+      name: target_kind
+      in: query
+      schema:
+        $ref: "#/components/schemas/TargetKind"
+    target:
+      name: target
+      in: query
+      schema:
+        type: string
+        maxLength: 1024
+        description: Base64url without padding of a closed RecordTarget JSON object. Matches the root or an
+          explicit batch item target; never searches arbitrary JSON numbers.
+    cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+        maxLength: 128
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+  schemas:
+    EntityId:
+      type: string
+      pattern: ^[1-9][0-9]*$
+      maxLength: 19
+      description: Canonical positive signed-64-bit entity ID, represented exactly as decimal text.
+    OperationKind:
+      type: string
+      enum:
+        - PROVIDER_CREATE
+        - PROVIDER_UPDATE
+        - PROVIDER_DELETE
+        - PROVIDER_BOOTSTRAP
+        - PROVIDER_CREDENTIAL_CREATE
+        - PROVIDER_CREDENTIAL_UPDATE
+        - PROVIDER_CREDENTIAL_DELETE
+        - PROVIDER_CREDENTIAL_REVEAL
+        - MODEL_CREATE
+        - MODEL_UPDATE
+        - MODEL_DELETE
+        - MODEL_BILLING_UPDATE
+        - MODEL_IMPORT
+        - MODEL_BATCH_UPDATE
+        - LOGICAL_MODEL_CREATE
+        - LOGICAL_MODEL_UPDATE
+        - LOGICAL_MODEL_DELETE
+        - REQUEST_PATCH_CREATE
+        - REQUEST_PATCH_REPLACE
+        - REQUEST_PATCH_DELETE
+        - RATE_CARD_CREATE
+        - RATE_CARD_VERSION_CREATE
+        - RATE_CARD_VERSION_CANCEL
+        - PRICING_SCHEDULE_CREATE
+        - PRICING_SCHEDULE_UPDATE
+        - PRICING_SCHEDULE_VERSION_CREATE
+        - PRICING_SCHEDULE_VERSION_CANCEL
+        - PRICING_ADJUSTMENT_CREATE
+        - PRICING_ADJUSTMENT_STOP
+        - PRICING_ADJUSTMENT_DELETE
+        - FX_MANUAL_RECORD
+        - FX_SOURCE_CONFIGURE
+        - USER_CREATE
+        - USER_UPDATE
+        - USER_PASSWORD_RESET
+        - USER_ROLE_CHANGE
+        - USER_TOTP_CLEAR
+        - USER_GROUP_CREATE
+        - USER_GROUP_UPDATE
+        - USER_GROUP_DELETE
+        - USER_GROUP_MEMBERS_REPLACE
+        - DEFAULT_GROUP_SET
+        - USER_KEY_CREATE
+        - USER_KEY_UPDATE
+        - USER_KEY_ROTATE
+        - USER_KEY_SECRET_REPLACE
+        - USER_KEY_REVOKE
+        - USER_KEY_REVEAL
+        - KEY_POLICY_UPDATE
+        - USER_WALLET_ADJUST
+        - USER_PLAN_REPLACE
+        - USER_PLAN_ENABLE
+        - USER_PLAN_DISABLE
+        - DIAGNOSTIC_SETTINGS_UPDATE
+    TargetKind:
+      type: string
+      enum:
+        - PROVIDER
+        - PROVIDER_CREDENTIAL
+        - PHYSICAL_MODEL
+        - LOGICAL_MODEL
+        - REQUEST_PATCH
+        - RATE_CARD
+        - PRICING_SCHEDULE
+        - PRICING_ADJUSTMENT
+        - FX
+        - USER
+        - USER_KEY
+        - USER_WALLET
+        - USER_PLAN
+        - USER_GROUP
+        - GROUP_POLICY
+        - KEY_POLICY
+        - DIAGNOSTIC_SETTINGS
+        - MODEL_BATCH
+    OperationResult:
+      type: string
+      enum:
+        - SUCCESS
+        - PARTIAL
+        - FAILED
+        - UNKNOWN
+    FailureReason:
+      type: string
+      enum:
+        - CONFLICT
+        - NOT_FOUND
+        - BUSINESS_REJECTED
+        - DATABASE_FAILURE
+        - EXECUTION_FAILED
+        - CANCELLED_BEFORE_EXECUTION
+    UnknownReason:
+      type: string
+      enum:
+        - COMMIT_UNCONFIRMED
+        - COMPLETION_LOST
+        - RESULT_UNAVAILABLE
+    PostCommitFailure:
+      type: string
+      enum:
+        - CACHE_SYNCHRONIZATION_FAILED
+        - RESULT_READ_FAILED
+    RecordTarget:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - id
+      properties:
+        kind:
+          $ref: "#/components/schemas/TargetKind"
+        id:
+          anyOf:
+            - $ref: "#/components/schemas/EntityId"
+            - type: "null"
+    BatchCounts:
+      type: object
+      additionalProperties: false
+      required:
+        - modified
+        - noop
+        - failed
+        - unknown
+      properties:
+        modified:
+          type: integer
+          format: int64
+          minimum: 0
+        noop:
+          type: integer
+          format: int64
+          minimum: 0
+        failed:
+          type: integer
+          format: int64
+          minimum: 0
+        unknown:
+          type: integer
+          format: int64
+          minimum: 0
+    VersionKind:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - PROVIDER
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - PHYSICAL_MODEL
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - LOGICAL_MODEL
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - REQUEST_PATCH
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - RATE_CARD
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - PRICING_SCHEDULE
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - USER_PLAN
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - scene
+          properties:
+            kind:
+              type: string
+              enum:
+                - MODEL_BILLING_PROFILE
+            scene:
+              type: string
+              enum:
+                - CONVERSATION
+                - IMAGE_GENERATION
+                - IMAGE_EDIT
+                - EMBEDDING
+                - RERANK
+                - COUNT_TOKENS
+                - HOSTED_IMAGE_TOOL
+    VersionReference:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - change
+            - version_kind
+            - before
+            - after
+          properties:
+            change:
+              type: string
+              enum:
+                - ADVANCED
+            version_kind:
+              $ref: "#/components/schemas/VersionKind"
+            before:
+              anyOf:
+                - $ref: "#/components/schemas/EntityId"
+                - type: "null"
+            after:
+              $ref: "#/components/schemas/EntityId"
+        - type: object
+          additionalProperties: false
+          required:
+            - change
+            - version_kind
+            - id
+          properties:
+            change:
+              type: string
+              enum:
+                - RETAINED
+            version_kind:
+              $ref: "#/components/schemas/VersionKind"
+            id:
+              $ref: "#/components/schemas/EntityId"
+    FinancialReference:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - adjustment_receipt_id
+            - transaction_id
+          properties:
+            kind:
+              type: string
+              enum:
+                - WALLET_ADJUSTMENT
+            adjustment_receipt_id:
+              type: string
+              format: uuid
+            transaction_id:
+              anyOf:
+                - $ref: "#/components/schemas/EntityId"
+                - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - fact_id
+          properties:
+            kind:
+              type: string
+              enum:
+                - MANUAL_FX
+            fact_id:
+              $ref: "#/components/schemas/EntityId"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - cycle_id
+            - transaction_id
+          properties:
+            kind:
+              type: string
+              enum:
+                - PLAN_GRANT
+            cycle_id:
+              $ref: "#/components/schemas/EntityId"
+            transaction_id:
+              $ref: "#/components/schemas/EntityId"
+    FieldChange:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - NAME
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - NICKNAME
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - PROVIDER_KEY
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - PUBLIC_NAME
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - PATCH_SUFFIX
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: string
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - ENABLED
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: boolean
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: boolean
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - FX_AUTOMATIC_ENABLED
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: boolean
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: boolean
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - ADMISSION_RPM
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - ADMISSION_CONCURRENCY
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - MAX_KEYS
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - ADJUSTMENT_FACTOR_PERMILLE
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                      maximum: 1000000
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                      maximum: 1000000
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - KEY_EXPIRES_AT
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - STARTS_AT
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - ENDS_AT
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - DEFAULT_GROUP
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - $ref: "#/components/schemas/EntityId"
+                    - type: "null"
+                after:
+                  anyOf:
+                    - $ref: "#/components/schemas/EntityId"
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - DIAGNOSTIC_CONSUMER_KEY
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - $ref: "#/components/schemas/EntityId"
+                    - type: "null"
+                after:
+                  anyOf:
+                    - $ref: "#/components/schemas/EntityId"
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - ROLE
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - admin
+                        - manager
+                        - user
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - admin
+                        - manager
+                        - user
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - GROUP_DEFAULT_ACTION
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - ALLOW
+                        - DENY
+                    - type: "null"
+                after:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - ALLOW
+                        - DENY
+                    - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+          properties:
+            field:
+              type: string
+              enum:
+                - DESCRIPTION_EDITED
+    GroupRule:
+      type: object
+      additionalProperties: false
+      required:
+        - effect
+        - target
+      properties:
+        effect:
+          type: string
+          enum:
+            - ALLOW
+            - DENY
+        target:
+          $ref: "#/components/schemas/RecordTarget"
+    SetFieldChange:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - MODEL_CAPABILITIES
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - added
+                - removed
+              properties:
+                added:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - CONVERSATION
+                      - IMAGE_GENERATION
+                      - IMAGE_EDIT
+                      - EMBEDDING
+                      - RERANK
+                      - COUNT_TOKENS
+                      - CONVERSATION_IMAGE_OUTPUT
+                      - HOSTED_IMAGE_TOOL
+                removed:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - CONVERSATION
+                      - IMAGE_GENERATION
+                      - IMAGE_EDIT
+                      - EMBEDDING
+                      - RERANK
+                      - COUNT_TOKENS
+                      - CONVERSATION_IMAGE_OUTPUT
+                      - HOSTED_IMAGE_TOOL
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - USER_GROUPS
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - added
+                - removed
+              properties:
+                added:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/EntityId"
+                removed:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/EntityId"
+        - type: object
+          additionalProperties: false
+          required:
+            - field
+            - change
+          properties:
+            field:
+              type: string
+              enum:
+                - GROUP_RULES
+            change:
+              type: object
+              additionalProperties: false
+              required:
+                - added
+                - removed
+              properties:
+                added:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/GroupRule"
+                removed:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/GroupRule"
+    RelatedOwner:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - id
+          properties:
+            kind:
+              type: string
+              enum:
+                - PROVIDER
+            id:
+              $ref: "#/components/schemas/EntityId"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - id
+          properties:
+            kind:
+              type: string
+              enum:
+                - PHYSICAL_MODEL
+            id:
+              $ref: "#/components/schemas/EntityId"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - id
+          properties:
+            kind:
+              type: string
+              enum:
+                - USER
+            id:
+              $ref: "#/components/schemas/EntityId"
+    SecretChange:
+      type: object
+      additionalProperties: false
+      required:
+        - field
+        - action
+      properties:
+        field:
+          type: string
+          enum:
+            - PROVIDER_CREDENTIAL
+            - USER_PASSWORD
+            - USER_TOTP
+            - USER_KEY
+        action:
+          type: string
+          enum:
+            - SET
+            - REPLACED
+            - CLEARED
+    Changes:
+      type: object
+      additionalProperties: false
+      required: []
+      properties:
+        owner:
+          $ref: "#/components/schemas/RelatedOwner"
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/FieldChange"
+        sets:
+          type: array
+          items:
+            $ref: "#/components/schemas/SetFieldChange"
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/VersionReference"
+        lifecycle:
+          type: array
+          items:
+            type: string
+            enum:
+              - CREATED
+              - DELETED
+              - REVOKED
+              - ARCHIVED
+              - STOPPED
+              - VERSION_CANCELLED
+              - SESSIONS_INVALIDATED
+        secrets:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecretChange"
+        financial:
+          type: array
+          items:
+            $ref: "#/components/schemas/FinancialReference"
+    BatchItemOutcome:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - changes
+          properties:
+            kind:
+              type: string
+              enum:
+                - APPLIED
+            changes:
+              $ref: "#/components/schemas/Changes"
+            post_commit_failure:
+              $ref: "#/components/schemas/PostCommitFailure"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - NOOP
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - reason
+          properties:
+            kind:
+              type: string
+              enum:
+                - FAILED
+            reason:
+              $ref: "#/components/schemas/FailureReason"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - reason
+          properties:
+            kind:
+              type: string
+              enum:
+                - UNKNOWN
+            reason:
+              $ref: "#/components/schemas/UnknownReason"
+    BatchItem:
+      type: object
+      additionalProperties: false
+      required:
+        - target
+        - outcome
+      properties:
+        target:
+          $ref: "#/components/schemas/RecordTarget"
+        unresolved_public_name:
+          type: string
+        outcome:
+          $ref: "#/components/schemas/BatchItemOutcome"
+    RecordContent:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - changes
+          properties:
+            kind:
+              type: string
+              enum:
+                - APPLIED
+            changes:
+              $ref: "#/components/schemas/Changes"
+            post_commit_failure:
+              $ref: "#/components/schemas/PostCommitFailure"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - reason
+          properties:
+            kind:
+              type: string
+              enum:
+                - FAILED
+            reason:
+              $ref: "#/components/schemas/FailureReason"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - reason
+          properties:
+            kind:
+              type: string
+              enum:
+                - UNKNOWN
+            reason:
+              $ref: "#/components/schemas/UnknownReason"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - SECRET_RELEASED
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - items
+          properties:
+            kind:
+              type: string
+              enum:
+                - BATCH
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/BatchItem"
+              minItems: 1
+    RecordDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - content
+      properties:
+        content:
+          $ref: "#/components/schemas/RecordContent"
+    AssociationReference:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - ROOT
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - RELATED
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - version_kind
+            - id
+          properties:
+            kind:
+              type: string
+              enum:
+                - VERSION
+            version_kind:
+              $ref: "#/components/schemas/VersionKind"
+            id:
+              $ref: "#/components/schemas/EntityId"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - adjustment_receipt_id
+            - transaction_id
+          properties:
+            kind:
+              type: string
+              enum:
+                - WALLET_ADJUSTMENT
+            adjustment_receipt_id:
+              type: string
+              format: uuid
+            transaction_id:
+              anyOf:
+                - $ref: "#/components/schemas/EntityId"
+                - type: "null"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - fact_id
+          properties:
+            kind:
+              type: string
+              enum:
+                - MANUAL_FX
+            fact_id:
+              $ref: "#/components/schemas/EntityId"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - cycle_id
+            - transaction_id
+          properties:
+            kind:
+              type: string
+              enum:
+                - PLAN_GRANT
+            cycle_id:
+              $ref: "#/components/schemas/EntityId"
+            transaction_id:
+              $ref: "#/components/schemas/EntityId"
+    Association:
+      type: object
+      additionalProperties: false
+      required:
+        - target
+        - reference
+        - name
+        - available
+        - href
+      properties:
+        target:
+          $ref: "#/components/schemas/RecordTarget"
+        reference:
+          $ref: "#/components/schemas/AssociationReference"
+        name:
+          anyOf:
+            - type: string
+            - type: "null"
+        available:
+          type: boolean
+        href:
+          anyOf:
+            - type: string
+              pattern: ^/app/admin/
+            - type: "null"
+    Item:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - occurred_at
+        - actor_user_id
+        - actor_username
+        - operation_kind
+        - result
+        - target_kind
+        - target_id
+        - target
+        - batch_counts
+        - post_commit_failure_count
+      properties:
+        id:
+          $ref: "#/components/schemas/EntityId"
+        occurred_at:
+          type: integer
+          format: int64
+          minimum: 0
+        actor_user_id:
+          $ref: "#/components/schemas/EntityId"
+        actor_username:
+          anyOf:
+            - type: string
+            - type: "null"
+        operation_kind:
+          $ref: "#/components/schemas/OperationKind"
+        result:
+          $ref: "#/components/schemas/OperationResult"
+        target_kind:
+          $ref: "#/components/schemas/TargetKind"
+        target_id:
+          anyOf:
+            - $ref: "#/components/schemas/EntityId"
+            - type: "null"
+        target:
+          $ref: "#/components/schemas/Association"
+        batch_counts:
+          anyOf:
+            - $ref: "#/components/schemas/BatchCounts"
+            - type: "null"
+        post_commit_failure_count:
+          type: integer
+          format: int64
+          minimum: 0
+    DetailRecord:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - occurred_at
+        - actor_user_id
+        - actor_username
+        - operation_kind
+        - result
+        - target_kind
+        - target_id
+        - target
+        - batch_counts
+        - post_commit_failure_count
+        - detail_json
+      properties:
+        id:
+          $ref: "#/components/schemas/EntityId"
+        occurred_at:
+          type: integer
+          format: int64
+          minimum: 0
+        actor_user_id:
+          $ref: "#/components/schemas/EntityId"
+        actor_username:
+          anyOf:
+            - type: string
+            - type: "null"
+        operation_kind:
+          $ref: "#/components/schemas/OperationKind"
+        result:
+          $ref: "#/components/schemas/OperationResult"
+        target_kind:
+          $ref: "#/components/schemas/TargetKind"
+        target_id:
+          anyOf:
+            - $ref: "#/components/schemas/EntityId"
+            - type: "null"
+        target:
+          $ref: "#/components/schemas/Association"
+        batch_counts:
+          anyOf:
+            - $ref: "#/components/schemas/BatchCounts"
+            - type: "null"
+        post_commit_failure_count:
+          type: integer
+          format: int64
+          minimum: 0
+        detail_json:
+          $ref: "#/components/schemas/RecordDetail"
+    Page:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - total
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Item"
+          maxItems: 100
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        next_cursor:
+          anyOf:
+            - type: string
+            - type: "null"
+    Detail:
+      type: object
+      additionalProperties: false
+      required:
+        - record
+        - associations
+      properties:
+        record:
+          $ref: "#/components/schemas/DetailRecord"
+        associations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Association"
+    ActorOption:
+      type: object
+      additionalProperties: false
+      required:
+        - user_id
+        - username
+      properties:
+        user_id:
+          $ref: "#/components/schemas/EntityId"
+        username:
+          anyOf:
+            - type: string
+            - type: "null"
+    TargetOption:
+      type: object
+      additionalProperties: false
+      required:
+        - value
+        - target
+        - association
+      properties:
+        value:
+          type: string
+        target:
+          $ref: "#/components/schemas/RecordTarget"
+        association:
+          $ref: "#/components/schemas/Association"
+    Options:
+      type: object
+      additionalProperties: false
+      required:
+        - actors
+        - actors_truncated
+        - targets
+        - targets_truncated
+        - kinds
+        - results
+      properties:
+        actors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActorOption"
+          maxItems: 100
+        actors_truncated:
+          type: boolean
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/TargetOption"
+          maxItems: 100
+        targets_truncated:
+          type: boolean
+        kinds:
+          type: array
+          items:
+            $ref: "#/components/schemas/OperationKind"
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/OperationResult"

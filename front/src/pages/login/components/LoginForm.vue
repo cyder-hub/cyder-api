@@ -1,16 +1,30 @@
 <template>
-  <div class="rounded-lg border border-gray-200 bg-white p-5 sm:p-8">
-    <div class="mb-6 sm:mb-8">
+  <div class="rounded-2xl border border-gray-200/80 bg-white p-6 shadow-xs sm:p-8">
+    <div class="mb-6 flex flex-col items-center sm:mb-8">
+      <div class="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-gray-900 text-sm font-semibold text-white">
+        C
+      </div>
       <h1 class="text-center text-xl font-semibold tracking-tight text-gray-900 sm:text-2xl">
         {{ $t(titleKey) }}
       </h1>
-      <p class="mt-2 text-center text-sm leading-6 text-gray-500">
+      <p v-if="descriptionKey" class="mt-2 text-center text-sm leading-6 text-gray-500">
         {{ $t(descriptionKey) }}
       </p>
     </div>
 
     <form class="space-y-5 sm:space-y-6" @submit.prevent="$emit('submit')">
       <template v-if="stage === 'password'">
+        <div class="space-y-2">
+          <Label class="block text-sm font-medium text-gray-700">{{ $t("loginPage.usernameLabel") }}</Label>
+          <Input
+            v-model="usernameModel"
+            :disabled="isLoading"
+            required
+            autocomplete="username"
+            :placeholder="$t('loginPage.usernamePlaceholder')"
+            class="w-full"
+          />
+        </div>
         <PasswordField
           v-model="passwordModel"
           :disabled="isLoading"
@@ -24,7 +38,6 @@
           v-model="totpCodeModel"
           :disabled="isLoading"
           :label="$t('loginPage.totpLabel')"
-          :placeholder="$t('loginPage.totpPlaceholder')"
         />
         <p class="text-center text-xs text-gray-500">
           {{ $t("loginPage.challengeExpires", { seconds: remainingSeconds }) }}
@@ -32,6 +45,18 @@
       </template>
 
       <template v-else-if="stage === 'recovery_credentials'">
+        <div class="flex flex-col gap-2">
+          <Label for="recovery-username" class="block text-sm font-medium text-gray-700">{{ $t("loginPage.usernameLabel") }}</Label>
+          <Input
+            id="recovery-username"
+            v-model="usernameModel"
+            :disabled="isLoading"
+            required
+            autocomplete="username"
+            :placeholder="$t('loginPage.usernamePlaceholder')"
+            class="w-full"
+          />
+        </div>
         <PasswordField
           v-model="recoveryPasswordModel"
           :disabled="isLoading"
@@ -39,9 +64,9 @@
           :placeholder="$t('loginPage.passwordPlaceholder')"
         />
         <div class="space-y-2">
-          <label class="block text-sm font-medium text-gray-700">
+          <Label class="block text-sm font-medium text-gray-700">
             {{ $t("loginPage.recoveryCodeLabel") }}
-          </label>
+          </Label>
           <Input
             v-model="recoveryCodeModel"
             :disabled="isLoading"
@@ -79,7 +104,6 @@
           v-model="totpCodeModel"
           :disabled="isLoading"
           :label="$t('loginPage.newTotpLabel')"
-          :placeholder="$t('loginPage.totpPlaceholder')"
         />
         <p class="text-center text-xs text-gray-500">
           {{ $t("loginPage.challengeExpires", { seconds: remainingSeconds }) }}
@@ -87,14 +111,6 @@
       </template>
 
       <template v-else>
-        <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
-          <p class="text-sm font-medium text-amber-900">
-            {{ $t("securityPage.setup.recoveryWarningTitle") }}
-          </p>
-          <p class="mt-1 text-sm leading-6 text-amber-800">
-            {{ $t("securityPage.setup.recoveryWarning") }}
-          </p>
-        </div>
         <ul class="space-y-2">
           <li
             v-for="code in recoveryCodes"
@@ -114,12 +130,12 @@
             {{ $t("securityPage.setup.downloadRecovery") }}
           </Button>
         </div>
-        <label class="flex cursor-pointer items-start gap-3 border-t border-gray-100 pt-4">
+        <Label class="flex cursor-pointer items-start gap-3 border-t border-gray-100 pt-4">
           <Checkbox v-model="recoveryCodesSavedModel" class="mt-0.5" />
           <span class="text-sm leading-6 text-gray-700">
             {{ $t("securityPage.setup.recoverySaved") }}
           </span>
-        </label>
+        </Label>
       </template>
 
       <div
@@ -162,16 +178,6 @@
         </Button>
       </div>
 
-      <Button
-        v-else-if="stage === 'password'"
-        type="button"
-        variant="ghost"
-        class="w-full text-gray-600"
-        :disabled="isLoading"
-        @click="$emit('begin-recovery')"
-      >
-        {{ $t("loginPage.cannotUseAuthenticator") }}
-      </Button>
     </form>
   </div>
 </template>
@@ -183,6 +189,7 @@ import { useAppI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { toastController } from "@/services/uiFeedback";
 import { copyText } from "@/utils/clipboard";
 import type { LoginStage } from "../types";
@@ -191,6 +198,7 @@ import TotpField from "./TotpField.vue";
 
 const props = defineProps<{
   stage: LoginStage;
+  username: string;
   password: string;
   totpCode: string;
   recoveryPassword: string;
@@ -206,6 +214,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: "update:password", value: string): void;
+  (event: "update:username", value: string): void;
   (event: "update:totpCode", value: string): void;
   (event: "update:recoveryPassword", value: string): void;
   (event: "update:recoveryCode", value: string): void;
@@ -221,6 +230,10 @@ let recoveryDownloadUrl = "";
 const passwordModel = computed({
   get: () => props.password,
   set: (value: string) => emit("update:password", value),
+});
+const usernameModel = computed({
+  get: () => props.username,
+  set: (value: string) => emit("update:username", value),
 });
 const totpCodeModel = computed({
   get: () => props.totpCode,
@@ -260,7 +273,7 @@ const downloadRecoveryCodes = () => {
   recoveryDownloadUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = recoveryDownloadUrl;
-  link.download = "cyder-manager-recovery-codes.txt";
+  link.download = "cyder-recovery-codes.txt";
   link.click();
   setTimeout(revokeDownloadUrl, 0);
 };
@@ -279,7 +292,7 @@ const titleKey = computed(() => {
 
 const descriptionKey = computed(() => {
   if (props.stage === "password") return "loginPage.description";
-  if (props.stage === "totp") return "loginPage.totpDescription";
+  if (props.stage === "totp") return null;
   if (props.stage === "recovery_credentials") {
     return "loginPage.recoveryDescription";
   }

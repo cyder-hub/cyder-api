@@ -1,0 +1,266 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager System Living Contract
+  version: 1.0.0-pre.1
+  description: Read-only system overview and dashboard contracts for admin and fixed manager identities.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-default-cache-control: no-store
+x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
+x-cyder-access-guard-error-codes: [1410, 1411, 1414]
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
+paths:
+  /api/admin/system/overview:
+    get:
+      operationId: getSystemOverview
+      description: Returns database resource counts, runtime-backend status, and one current-process supervised-task snapshot. Query parameters are rejected.
+      x-cyder-error-codes: [0, 1001, 1002, 1100, 1410, 1411, 1414]
+      responses:
+        "200": { $ref: "#/components/responses/SystemOverviewSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/system/dashboard:
+    get:
+      operationId: getSystemDashboard
+      description: Database resource counts, today's request counts and Provider history share one read-only transaction. Runtime status, Transform diagnostics and supervision retain their current-process contracts. Query parameters are rejected.
+      x-cyder-error-codes: [0, 1001, 1002, 1100, 1410, 1411, 1414]
+      responses:
+        "200": { $ref: "#/components/responses/SystemDashboardSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+components:
+  securitySchemes:
+    managerAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    NoStore:
+      description: Manager API responses must not be cached.
+      schema: { type: string, const: no-store }
+  responses:
+    SystemOverviewSuccess:
+      description: System overview with current task supervision
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SystemOverviewEnvelope" }
+    SystemDashboardSuccess:
+      description: All-or-nothing operational dashboard with current task supervision
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SystemDashboardEnvelope" }
+    ManagerError:
+      description: Stable Manager error envelope. Domain codes are declared per operation.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  schemas:
+    SystemOverviewEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/SystemOverview" }
+    SystemDashboardEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/SystemDashboard" }
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, msg]
+      properties:
+        code: { type: integer }
+        msg: { type: string }
+    UtcMillis:
+      type: integer
+      format: int64
+      minimum: 0
+    NullableUtcMillis:
+      type: [integer, "null"]
+      format: int64
+      minimum: 0
+    NullableString:
+      type: [string, "null"]
+    NullableNumber:
+      type: [number, "null"]
+    NonNegativeCount:
+      type: integer
+      format: int64
+      minimum: 0
+    SystemOverview:
+      type: object
+      additionalProperties: false
+      required: [provider_count, enabled_provider_count, model_count, enabled_model_count, provider_credential_count, enabled_provider_credential_count, user_count, enabled_user_count, runtime_state_backend, task_supervision]
+      properties:
+        provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        model_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_model_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        provider_credential_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_provider_credential_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        user_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_user_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        runtime_state_backend: { $ref: "#/components/schemas/RuntimeStateBackend" }
+        task_supervision: { $ref: "#/components/schemas/TaskSupervision" }
+    SystemDashboard:
+      type: object
+      additionalProperties: false
+      required: [overview, today, provider_runtime, runtime_state_backend, transform_diagnostics, task_supervision, generated_at]
+      properties:
+        overview: { $ref: "#/components/schemas/DashboardOverview" }
+        today: { $ref: "#/components/schemas/DashboardToday" }
+        provider_runtime:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderRuntimeMetric" }
+        runtime_state_backend: { $ref: "#/components/schemas/RuntimeStateBackend" }
+        transform_diagnostics: { $ref: "#/components/schemas/TransformDiagnostics" }
+        task_supervision: { $ref: "#/components/schemas/TaskSupervision" }
+        generated_at: { $ref: "#/components/schemas/UtcMillis" }
+    RuntimeStateBackend:
+      type: object
+      additionalProperties: false
+      required: [catalog_cache_backend, catalog_cache_configured_backend, catalog_cache_effective_backend, catalog_cache_fallback_reason, runtime_configured_backend, runtime_effective_backend, runtime_degraded, fallback_reason, last_error, last_checked_at]
+      properties:
+        catalog_cache_backend: { type: string }
+        catalog_cache_configured_backend: { type: string }
+        catalog_cache_effective_backend: { type: string }
+        catalog_cache_fallback_reason: { $ref: "#/components/schemas/NullableString" }
+        runtime_configured_backend: { type: string }
+        runtime_effective_backend: { type: string }
+        runtime_degraded: { type: boolean }
+        fallback_reason: { $ref: "#/components/schemas/NullableString" }
+        last_error: { $ref: "#/components/schemas/NullableString" }
+        last_checked_at: { $ref: "#/components/schemas/UtcMillis" }
+    DashboardOverview:
+      type: object
+      additionalProperties: false
+      required: [provider_count, enabled_provider_count, model_count, enabled_model_count, provider_credential_count, enabled_provider_credential_count, user_count, enabled_user_count]
+      properties:
+        provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        model_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_model_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        provider_credential_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_provider_credential_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        user_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_user_count: { $ref: "#/components/schemas/NonNegativeCount" }
+    DashboardToday:
+      type: object
+      additionalProperties: false
+      required: [request_count, success_count, error_count, cancelled_count]
+      properties:
+        request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        success_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        error_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        cancelled_count: { $ref: "#/components/schemas/NonNegativeCount" }
+    ProviderRuntimeMetric:
+      type: object
+      additionalProperties: false
+      required: [provider_id, request_count, success_count, error_count, cancelled_count, last_request_at, last_error_at]
+      properties:
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        success_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        error_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        cancelled_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        last_request_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        last_error_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+    TransformDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [window, window_start, window_end, scope_request_count, classified_request_count, not_reached_request_count, attention_request_count, outcomes, top_issues]
+      properties:
+        window: { type: string, enum: [15m, 1h, 6h, 24h] }
+        window_start: { $ref: "#/components/schemas/UtcMillis" }
+        window_end: { $ref: "#/components/schemas/UtcMillis" }
+        scope_request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        classified_request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        not_reached_request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        attention_request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        outcomes:
+          type: array
+          items: { $ref: "#/components/schemas/TransformOutcome" }
+        top_issues:
+          type: array
+          items: { $ref: "#/components/schemas/TransformIssue" }
+    TransformOutcome:
+      type: object
+      additionalProperties: false
+      required: [outcome, request_count]
+      properties:
+        outcome: { type: string }
+        request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+    TransformIssue:
+      type: object
+      additionalProperties: false
+      required: [downstream_protocol, upstream_protocol, outcome, action, reason_code, failure_origin, affected_request_count, occurrence_count]
+      properties:
+        downstream_protocol: { type: string }
+        upstream_protocol: { $ref: "#/components/schemas/NullableString" }
+        outcome: { type: string }
+        action: { type: string }
+        reason_code: { type: string }
+        failure_origin: { $ref: "#/components/schemas/NullableString" }
+        affected_request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        occurrence_count: { $ref: "#/components/schemas/NonNegativeCount" }
+    TaskSupervision:
+      type: object
+      additionalProperties: false
+      required: [evaluated_at, summary, tasks]
+      properties:
+        evaluated_at: { $ref: "#/components/schemas/UtcMillis" }
+        summary: { $ref: "#/components/schemas/TaskSupervisionSummary" }
+        tasks:
+          type: array
+          minItems: 13
+          maxItems: 13
+          items: { $ref: "#/components/schemas/SupervisedTask" }
+    TaskSupervisionSummary:
+      type: object
+      additionalProperties: false
+      required: [total, disabled, running, degraded, failed, stopping, stopped]
+      properties:
+        total: { type: integer, const: 13 }
+        disabled: { $ref: "#/components/schemas/NonNegativeCount" }
+        running: { $ref: "#/components/schemas/NonNegativeCount" }
+        degraded: { $ref: "#/components/schemas/NonNegativeCount" }
+        failed: { $ref: "#/components/schemas/NonNegativeCount" }
+        stopping: { $ref: "#/components/schemas/NonNegativeCount" }
+        stopped: { $ref: "#/components/schemas/NonNegativeCount" }
+    SupervisedTask:
+      type: object
+      additionalProperties: false
+      required: [task_id, policy, state, started_at, last_success_at, last_failure_at, failure_category]
+      properties:
+        task_id:
+          type: string
+          enum: [request_evidence_persistence, request_evidence_post_commit, request_artifact_writer, request_artifact_reconciler, catalog_memory_cache_cleanup, fx_rate_refresh, credit_replenishment, credit_runtime_reconciliation, manager_session_cleanup, performance_log_writer]
+        policy: { type: string, enum: [CRITICAL, DEGRADABLE] }
+        state: { type: string, enum: [DISABLED, STARTING, RUNNING, DEGRADED, FAILED, STOPPING, STOPPED] }
+        started_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        last_success_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        last_failure_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        failure_category:
+          type: [string, "null"]
+          enum: [TICK_FAILED, UNEXPECTED_RETURN, PANIC, JOIN_FAILED, null]

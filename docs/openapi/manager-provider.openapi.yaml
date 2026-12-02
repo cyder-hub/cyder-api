@@ -1,1744 +1,1383 @@
 openapi: 3.1.0
 info:
-  title: Cyder Manager Logical Provider Living Contract
-  version: 1.0.0-pre.5
-  description: Logical Provider, zero-to-many Upstream Source aggregate, deterministic Source selection, and Provider-owned opaque credential lifecycle contract for the single-manager gateway.
+  title: Cyder Manager Provider, Model, and Request Patch API
+  version: 1.0.0-r10.5-r10.9
+  description: >
+    Living contract for admin/manager Channel-based Provider and
+    Model control plane. Channel APIs are code-owned and read-only. There is no
+    Source/Profile CRUD, utility API enable switch, request-path override, or
+    reported-cost input. Each instance configures one enabled default generation API and its disabled generation APIs.
 servers:
   - url: /
 security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
-x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
-x-cyder-secret-governance-reauth-operation-ids: [revealProviderKeySecret]
-x-cyder-provider-mutation-operation-ids-without-totp: [createProviderKey, updateProviderKeyMetadata, replaceProviderKeySecret, deleteProviderKey]
+x-cyder-secret-governance-reauth-operation-ids: [revealProviderCredentialSecret]
+x-cyder-sensitive-access-audit:
+  authorization: Credential reveal retains current one-use secret_governance approval and membership validation.
+  result: One best-effort result records authorized server Secret release, without the Secret value. It is not proof of client receipt or human reading. No audit release barrier or response stage exists.
+x-cyder-secret-governance-authorization: Admin or manager must consume their own current one-use secret_governance ticket; User, role, session, epoch and scope are bound. An administrator ticket cannot approve another manager.
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
+x-cyder-provider-operation-audit:
+  actor: Current verified management session; request bodies cannot supply identity or role.
+  result: Selected Provider and credential changes attempt one independent completed result after the business result. Logging failure warns safely and never rolls back work or changes the response. Ordinary Noop creates no record.
+  content: Typed actual fields, sets, lifecycle/secret actions and exact versions; no credential, body, URL or arbitrary error text.
+  committed-error: HTTP 503/code 1202 RUNTIME_SYNC_FAILED retains committed=true and resource.type=PROVIDER. The receipt keeps actual resource_kind (provider or provider_credential), resource_id and revision (nullable for credentials or deletion). Read saved state; do not replay creation automatically.
+x-cyder-model-operation-audit:
+  actor: Current verified management session supplies identity.
+  result: Model, accounting-profile and Patch changes record actual completed results independently of the business transaction. Real CAS, Registry final-state validation and catalog publication remain authoritative.
+  batches: One result contains every item as APPLIED, NOOP, FAILED or UNKNOWN, with no parent or child operation records. Overall SUCCESS, PARTIAL, FAILED or UNKNOWN follows known item facts. All Noop is success with zero changes.
+  content: Exact immutable model/billing versions, typed changes and post-commit failures; no whole DTO or Patch values. Preview/explain and entrance authorization or parse rejection create no record.
+  committed-error: HTTP 503/code 1202 RUNTIME_SYNC_FAILED keeps committed=true and the actual MODEL or REQUEST_PATCH receipt. Applied changes remain applied; read saved state before another command.
 paths:
-  /ai/manager/api/model:
+  /api/admin/model/batch-update/preview:
     post:
-      operationId: createModel
-      description: Creates a Provider-scoped Model and optionally commits its complete Source Config in the same transaction. Omitting source_config persists INHERIT_ALL with no bindings.
+      operationId: previewModelBatchUpdate
+      summary: Preview selected model switches without writing
+      description: "Strict 256 KiB request, 1 to 100 distinct explicit model IDs.
+        Choose MODEL_STATE or ACCOUNTING for one supported scene; the two classes
+        cannot mix. At least one boolean switch must be present, omission
+        preserves it, and null is invalid. Every target requires a model revision;
+        ACCOUNTING also requires the profile revision. No name, capability,
+        Logical target or Rate Card binding patch is accepted.
+        AccountingMode.from_switches combines selected and retained switches,
+        preserving the card and other scenes. Wallet-enabled target configurations
+        require a bound card, sharing the single-item Manager validation; retained
+        bad configurations remain readable and dispatch keeps effective-price
+        checks. Read-only: no catalog publication, business writes or upstream
+        calls. READY, NOOP or FAILED. Predicted revisions are advisory; preview
+        neither locks nor authorizes apply."
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/ModelCreate" }
+            schema:
+              $ref: "#/components/schemas/ModelBatchRequest"
       responses:
-        "200": { $ref: "#/components/responses/Model" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/list:
-    get:
-      operationId: listModels
-      description: Returns active and historical Model rows with batched Source Config summaries.
-      responses:
-        "200": { $ref: "#/components/responses/ModelList" }
-  /ai/manager/api/model/summary/list:
-    get:
-      operationId: listModelSummaries
-      description: Returns Model summary rows with batched Source Config summaries.
-      responses:
-        "200": { $ref: "#/components/responses/ModelSummaryList" }
-  /ai/manager/api/model/{id}:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    put:
-      operationId: updateModel
-      description: Updates only Model core fields. Source Config is changed through its dedicated complete-replacement endpoint.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ModelUpdate" }
-      responses:
-        "200": { $ref: "#/components/responses/ModelCore" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteModel
-      responses:
-        "200": { $ref: "#/components/responses/Empty" }
-  /ai/manager/api/model/{id}/detail:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    get:
-      operationId: getModelDetail
-      responses:
-        "200": { $ref: "#/components/responses/ModelDetail" }
-  /ai/manager/api/model/{id}/source-config:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    get:
-      operationId: getModelSourceConfig
-      responses:
-        "200": { $ref: "#/components/responses/ModelSourceConfig" }
-    put:
-      operationId: replaceModelSourceConfig
-      description: Atomically replaces the complete Model Source Config. INHERIT_ALL requires an empty bindings array; EXPLICIT may be empty and may contain at most one default.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ModelSourceConfig" }
-      responses:
-        "200": { $ref: "#/components/responses/ModelSourceConfig" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{id}/source-config/explain:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    get:
-      operationId: explainModelSourceConfig
-      description: Explains deterministic Source selection for OpenAI, Responses, Anthropic, and Gemini without selecting credentials or making an upstream call.
-      responses:
-        "200": { $ref: "#/components/responses/ModelSourceExplain" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{model_id}/request_patch:
-    parameters:
-      - $ref: "#/components/parameters/ModelRouteId"
-    get:
-      operationId: listModelRequestPatchOverview
-      description: Returns all active Request Patch Variants owned by a Model, including zero-rule disabled tombstones.
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchModelOverview" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{model_id}/sources/{source_id}/request_patch:
-    parameters:
-      - $ref: "#/components/parameters/ModelRouteId"
-      - $ref: "#/components/parameters/SourceId"
-    get:
-      operationId: listModelSourceRequestPatchVariants
-      description: Returns active Model+Source Request Patch Variants, including zero-rule disabled tombstones.
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantList" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/variants:
-    parameters:
-      - $ref: "#/components/parameters/ModelRouteId"
-      - $ref: "#/components/parameters/SourceId"
+        "200":
+          description: Ordered per-item preview
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  data:
+                    $ref: "#/components/schemas/ModelBatchResponse"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "403":
+          $ref: "#/components/responses/ManagerError"
+        "413":
+          $ref: "#/components/responses/ManagerError"
+  /api/admin/model/batch-update:
     post:
-      operationId: createModelSourceRequestPatchVariant
+      operationId: applyModelBatchUpdate
+      summary: Apply selected switches with per-item revision checks
+      description: Strict 256 KiB request, 1 to 100 distinct explicit model IDs.
+        Choose MODEL_STATE or ACCOUNTING for one supported scene; the two classes
+        cannot mix. At least one boolean switch must be present, omission
+        preserves it, and null is invalid. Every target requires a model revision;
+        ACCOUNTING also requires the profile revision. No name, capability,
+        Logical target or Rate Card binding patch is accepted.
+        AccountingMode.from_switches combines selected and retained switches,
+        preserving the card and other scenes. Wallet-enabled target configurations
+        require a bound card, sharing the single-item Manager validation; retained
+        bad configurations remain readable and dispatch keeps effective-price
+        checks. Each item re-reads current models/profiles inside the existing
+        Accounting/Catalog writer fences and revalidates revisions, scene and
+        binding. One existing entity transaction per item. APPLIED, NOOP, FAILED
+        or COMMITTED_SYNC_FAILED. NOOP appends no version; changing two accounting
+        switches appends one profile version. Successes survive later failures.
+        Owned writer finishes a started item after disconnect, while subsequent
+        items stop. No background job or whole-batch transaction.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/RequestPatchVariantInput" }
+            schema:
+              $ref: "#/components/schemas/ModelBatchRequest"
       responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/variants/{variant_id}:
-    parameters:
-      - $ref: "#/components/parameters/ModelRouteId"
-      - $ref: "#/components/parameters/SourceId"
-      - $ref: "#/components/parameters/RequestPatchVariantId"
-    put:
-      operationId: updateModelSourceRequestPatchVariant
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RequestPatchVariantInput" }
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteModelSourceRequestPatchVariant
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/preview:
-    parameters:
-      - $ref: "#/components/parameters/ModelRouteId"
-      - $ref: "#/components/parameters/SourceId"
+        "200":
+          description: Ordered per-item results, including committed synchronization failures
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  data:
+                    $ref: "#/components/schemas/ModelBatchResponse"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "403":
+          $ref: "#/components/responses/ManagerError"
+        "413":
+          $ref: "#/components/responses/ManagerError"
+  /api/admin/provider/{id}/models/import:
+    parameters: [{ $ref: "#/components/parameters/ProviderId" }]
     post:
-      operationId: previewModelSourceRequestPatchVariant
-      description: Validates and reports dangerous targets, cross-layer conflicts, and affected model count without mutation, audit, or cache invalidation.
+      operationId: importDefaultProviderModels
+      summary: Create selected exact upstream IDs with the fixed initial configuration
+      description: >-
+        Strict 512 KiB request, 1 to 100 input IDs, duplicate IDs processed once
+        in their first input order. Independent management default-create
+        command: no directory receipt, credential, network call or upstream
+        existence/permission proof is required. Every item rechecks the current
+        Provider revision and live upstream/public names after acquiring the
+        existing Catalog and Accounting writer fences. Disabled live models
+        match; deleted models do not. An existing upstream returns EXISTS without
+        writing versions; a public name collision fails without overwriting.
+        CREATED is enabled, direct access enabled, CONVERSATION only, COST_ONLY
+        with no Rate Card and no default image tool. Existing User Group rules
+        govern immediate visibility/calling; the primary does not debit wallets,
+        and its unbound internal amounts remain unknown. Model and default
+        profile commit in one item transaction. Failed items preserve preceding
+        successes. COMMITTED_SYNC_FAILED retains committed ID/revision and the
+        existing fail-closed recovery state; refresh before retrying. The owned
+        writer finishes any started item after disconnect, while the caller
+        stops starting subsequent items. No global upstream unique constraint or
+        persistent import job/idempotency token is introduced.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/RequestPatchPreviewInput" }
+            schema: { $ref: "#/components/schemas/ImportModelsRequest" }
       responses:
-        "200": { $ref: "#/components/responses/RequestPatchPreview" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/explain:
-    parameters:
-      - $ref: "#/components/parameters/ModelRouteId"
-      - $ref: "#/components/parameters/SourceId"
-    get:
-      operationId: explainModelSourceRequestPatchVariants
-      description: Returns the bounded four-layer Request Patch evaluation for one Model, Source, and optional suffix.
-      parameters:
-        - $ref: "#/components/parameters/RequestPatchSuffix"
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchExplain" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch:
-    parameters:
-      - $ref: "#/components/parameters/ProviderRouteId"
-      - $ref: "#/components/parameters/SourceId"
-    get:
-      operationId: listSourceRequestPatchVariants
-      description: Returns active Source Request Patch Variants, including zero-rule disabled tombstones.
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantList" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/variants:
-    parameters:
-      - $ref: "#/components/parameters/ProviderRouteId"
-      - $ref: "#/components/parameters/SourceId"
+        "200":
+          description: Ordered per-item results; failures do not roll back successes
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, data]
+                properties:
+                  code: { type: integer, const: 0 }
+                  data: { $ref: "#/components/schemas/ImportModelsResponse" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "403": { $ref: "#/components/responses/ManagerError" }
+        "413": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/provider/{id}/model-discovery:
+    parameters: [{ $ref: "#/components/parameters/ProviderId" }]
     post:
-      operationId: createSourceRequestPatchVariant
+      operationId: readProviderModelDirectory
+      summary: Read the fixed saved Provider directory with optional public-catalog credentials
+      description: >-
+        Strict 4 KiB request; accepts no URL or Secret. Global concurrency 2,
+        per Provider 1, immediate busy response. Fixed paths, no redirects or
+        retries. All pages share the existing auxiliary HTTP deadline. Raw and
+        decoded limits are independently 4 MiB per page and 16 MiB overall;
+        at most 50 pages, 5000 unique IDs, 4096 bytes per ID, and a 16 MiB public
+        response projection. Identity/gzip decoding is explicit. Upstream errors
+        return safe structured reasons without raw bodies. COMPLETE includes an
+        empty directory and indicates only that the directory was read fully;
+        it proves neither generation support nor account/plan permissions.
+        Public catalogs accept a missing/null credential_id and never decrypt
+        or send a Secret. Any explicitly supplied credential is still validated.
+        CLINEPASS includes only its clinePass recommendations. COMMAND_CODE and
+        OLLAMA_CLOUD read their public OpenAI-format catalogs. Other catalogs
+        require a saved enabled Key.
+        VERTEX_AI returns INCOMPLETE /
+        UNSUPPORTED; its existing manual configuration remains available.
+        Invalid names remain exact and unselectable; missing IDs are counted.
+        Matching includes disabled live models of the same Provider, excludes
+        deleted models, and is advisory. Import rechecks independently.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/RequestPatchVariantInput" }
+            schema: { $ref: "#/components/schemas/ModelDiscoveryRequest" }
       responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/variants/{variant_id}:
-    parameters:
-      - $ref: "#/components/parameters/ProviderRouteId"
-      - $ref: "#/components/parameters/SourceId"
-      - $ref: "#/components/parameters/RequestPatchVariantId"
-    put:
-      operationId: updateSourceRequestPatchVariant
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RequestPatchVariantInput" }
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteSourceRequestPatchVariant
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/preview:
-    parameters:
-      - $ref: "#/components/parameters/ProviderRouteId"
-      - $ref: "#/components/parameters/SourceId"
-    post:
-      operationId: previewSourceRequestPatchVariant
-      description: Validates and reports dangerous targets, cross-layer conflicts, and affected model count without mutation, audit, or cache invalidation.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RequestPatchPreviewInput" }
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchPreview" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/explain:
-    parameters:
-      - $ref: "#/components/parameters/ProviderRouteId"
-      - $ref: "#/components/parameters/SourceId"
+        "200":
+          description: Complete or explicitly incomplete safe directory projection
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, data]
+                properties:
+                  code: { type: integer, const: 0 }
+                  data: { $ref: "#/components/schemas/ModelDiscoveryResponse" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "403": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "413": { $ref: "#/components/responses/ManagerError" }
+        "429": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/provider/channel-definitions:
     get:
-      operationId: explainSourceRequestPatchVariants
-      description: Returns the bounded four-layer Source Request Patch evaluation for an optional suffix.
-      parameters:
-        - $ref: "#/components/parameters/RequestPatchSuffix"
+      operationId: listChannelDefinitions
+      summary: List the nineteen code-owned Channel definitions and their APIs
       responses:
-        "200": { $ref: "#/components/responses/RequestPatchExplain" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider:
+        "200": { $ref: "#/components/responses/ChannelDefinitions" }
+  /api/admin/provider:
     post:
       operationId: createProvider
-      description: Creates one Logical Provider. The optional initial_source creates one explicit Source in the same transaction; a Provider may legitimately have zero Sources. Legacy top-level endpoint, provider_type, and use_proxy fields are rejected.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/ProviderUpsert" }
+            schema: { $ref: "#/components/schemas/ProviderCreate" }
       responses:
-        "200": { $ref: "#/components/responses/ProviderAggregate" }
+        "200": { $ref: "#/components/responses/Provider" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/list:
-    get:
-      operationId: listProviders
-      responses:
-        "200": { $ref: "#/components/responses/ProviderAggregateList" }
-  /ai/manager/api/provider/summary/list:
-    get:
-      operationId: listProviderSummaries
-      responses:
-        "200": { $ref: "#/components/responses/ProviderSummaryList" }
-  /ai/manager/api/provider/bootstrap:
+  /api/admin/provider/bootstrap:
     post:
       operationId: bootstrapProvider
-      description: Atomically creates the Logical Provider, its required enabled default initial Source, one Provider credential, and one model. The credential is an opaque Provider-owned string interpreted by the selected Source Profile.
+      summary: Atomically create one Provider and initial credential
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ProviderBootstrap" }
       responses:
-        "200": { $ref: "#/components/responses/ProviderBootstrap" }
+        "200": { $ref: "#/components/responses/DataObject" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}:
+  /api/admin/provider/list:
+    get:
+      operationId: listProviders
+      responses:
+        "200": { $ref: "#/components/responses/DataArray" }
+  /api/admin/provider/summary/list:
+    get:
+      operationId: listProviderSummaries
+      responses:
+        "200": { $ref: "#/components/responses/DataArray" }
+  /api/admin/provider/detail/list:
+    get:
+      operationId: listProviderDetails
+      responses:
+        "200": { $ref: "#/components/responses/DataArray" }
+  /api/admin/provider/balances/query:
+    post:
+      operationId: queryProviderBalances
+      description: Read-only allowance facts for DeepSeek, OpenRouter, Cline, New API, OpenCode Go, Command Code and Ollama Cloud. Ollama Cloud uses the fixed GET https://ollama.com/api/balance with a saved Bearer credential, returning included and purchased USD balances as separate ACCOUNT/MONEY metrics. OpenRouter independently queries current Key budget and account credits with the same saved credential; account balance is exact total_credits minus total_usage. Each endpoint has its own permission/error result, with successful facts retained when the other fails; no Management-Key configuration or static Key-type gate is added. Unknown ownership stays separate. No editable URL/auth/expression inputs. One shared 16-flow admission limit, a 5-second deadline for each complete flow after admission, and 64-KiB raw/decoded body limits. All and directed queries use the same current configuration and credential checks; queries never write request or financial facts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                provider_id: { type: [integer, 'null'], minimum: 1, maximum: 9223372036854775807 }
+      responses:
+        "200":
+          description: HttpResult with allowance batch. Directed disabled/unsupported/no-credential targets return one FAILED item with empty keys; absent or deleted targets return 404.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data]
+                properties:
+                  code: { type: integer }
+                  data: { $ref: "#/components/schemas/ProviderAllowanceBatch" }
+        "400": { description: Invalid or unknown request fields }
+        "401": { description: No current authenticated browser session }
+        "403": { description: ProviderManagement permission or same-origin check rejected }
+        "404": { description: Directed Provider is absent or deleted }
+        "503": { description: Process has begun shutdown }
+  /api/admin/provider/{id}:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     get:
       operationId: getProvider
       responses:
-        "200": { $ref: "#/components/responses/ProviderAggregate" }
+        "200": { $ref: "#/components/responses/Provider" }
     put:
       operationId: updateProvider
-      description: Updates only Logical Provider fields. It never creates, deletes, enables, selects, or changes the Profile of a Source.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ProviderUpdate" }
       responses:
-        "200": { $ref: "#/components/responses/ProviderAggregate" }
+        "200": { $ref: "#/components/responses/Provider" }
+        "409": { $ref: "#/components/responses/ManagerError" }
         "422": { $ref: "#/components/responses/ManagerError" }
     delete:
       operationId: deleteProvider
       responses:
-        "200": { $ref: "#/components/responses/Empty" }
-  /ai/manager/api/provider/{id}/detail:
+        "200": { $ref: "#/components/responses/DataObject" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/provider/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     get:
       operationId: getProviderDetail
-      description: Returns the Provider aggregate with its active Models, Provider credential summaries, and request patch summaries.
+      description: Read the current Provider, models, masked credential summaries, saved Patch rules and balance_query_available for the seven fixed strategies. No credential reveal or Patch explain is performed. The browser reads /app/admin/provider/{id} with fixed base/allowance/models/credentials/request-patch sections; formal diagnostics remain separately authorized and metered.
       responses:
-        "200": { $ref: "#/components/responses/ProviderDetail" }
-  /ai/manager/api/provider/detail/list:
-    get:
-      operationId: listProviderDetails
-      description: Returns the aggregate detail rows used by management selectors and Record Source flattening.
-      responses:
-        "200": { $ref: "#/components/responses/ProviderDetailList" }
-  /ai/manager/api/provider/{id}/sources:
+        "200": { $ref: "#/components/responses/DataObject" }
+        "403": { description: Current identity lacks ProviderManagement }
+        "404": { description: Provider is absent or deleted }
+  /api/admin/provider/{id}/channel-switch/preview:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     post:
-      operationId: createProviderSource
-      description: Creates a Source with an immutable Profile. Source identity is source_id; no legacy key or implicit default alias is exposed.
+      operationId: previewProviderChannelSwitch
+      summary: Preview type-specific field clearing and Model/Patch applicability
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/UpstreamSourceInput" }
+            schema:
+              type: object
+              additionalProperties: false
+              required: [target_channel_config]
+              properties:
+                target_channel_config: { $ref: "#/components/schemas/ChannelConfig" }
       responses:
-        "200": { $ref: "#/components/responses/UpstreamSource" }
+        "200":
+          description: Type and instance policy preview; policy conflicts require an explicit correction before save.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [generation_policy_switch, proposed_config, patches, cleared_fields]
+                    properties:
+                      generation_policy_switch: { $ref: "#/components/schemas/ChannelSwitchGenerationPolicyImpact" }
+                      proposed_config: { $ref: "#/components/schemas/ChannelConfig" }
+                      cleared_fields:
+                        type: array
+                        items: { type: string, enum: [BASE_URL, PROJECT, LOCATION, FIXED_SESSION_ID] }
+                      patches:
+                        type: array
+                        items: { $ref: "#/components/schemas/ChannelSwitchPatchImpact" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}/sources/{source_id}:
+  /api/admin/provider/{id}/check:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/SourceId"
-    put:
-      operationId: updateProviderSource
-      description: Updates Source base URL, Profile-allowed operation settings, proxy, enabled, and default target state. Profile is immutable and is rejected when supplied.
+    post:
+      operationId: checkProvider
+      summary: Check the Provider default generation contract exactly once
+      description: >-
+        Saved Provider/Model/Credential input is a compatibility adapter over formal model
+        diagnostics and therefore creates normal RequestRecord, usage, cost, settlement, and
+        native request-source/transform evidence under the configured consumer API Key. A request carrying
+        unsaved draft_channel input remains a temporary connection probe and does not create
+        formal evidence or wallet charges.
+        Neither path creates a management operation record or audit admission barrier.
+        The saved path retains normal request/financial ownership and cancellation.
+        Temporary probes create no formal request evidence or wallet charge.
+        Missing receipts remain unknown; no automatic replay is performed.
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
+        "422": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/provider/{id}/credentials:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    get:
+      operationId: listProviderCredentials
+      responses:
+        "200": { $ref: "#/components/responses/DataArray" }
+    post:
+      operationId: createProviderCredential
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/UpstreamSourceUpdate" }
+            schema: { $ref: "#/components/schemas/ProviderCredentialCreate" }
       responses:
-        "200": { $ref: "#/components/responses/UpstreamSource" }
+        "200": { $ref: "#/components/responses/DataObject" }
+  /api/admin/provider/{id}/credentials/{key_id}:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+      - $ref: "#/components/parameters/CredentialId"
+    get:
+      operationId: getProviderCredential
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+    put:
+      operationId: updateProviderCredentialMetadata
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProviderCredentialUpdate" }
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+    delete:
+      operationId: deleteProviderCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProviderCredentialDelete" }
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/provider/{id}/credentials/{key_id}/reveal:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+      - $ref: "#/components/parameters/CredentialId"
+    post:
+      operationId: revealProviderCredentialSecret
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+
+  /api/admin/model:
+    post:
+      operationId: createModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ModelCreate" }
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
+  /api/admin/model/{id}/price-simulation:
+    parameters: [{ $ref: "#/components/parameters/ModelId" }]
+    post:
+      operationId: simulateSavedModelPrice
+      summary: Calculate the current saved scene price, including its active model adjustment
+      description: Read-only; admin and manager may execute, including for disabled models. Uses the current binding at the supplied epoch-millisecond price time, never a historical binding reconstruction. Model/profile revision and pricing/accounting publication generation conflicts return HTTP 409, symbol PRICE_SIMULATION_CONTEXT_CONFLICT. No wallet, cost, FX, writes, or upstream generation. Maximum body 4 MiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "manager-rate-card.openapi.yaml#/components/schemas/ModelPriceSimulationRequest" }
+      responses:
+        "200": { $ref: "manager-rate-card.openapi.yaml#/components/responses/PriceSimulation" }
         "400": { $ref: "#/components/responses/ManagerError" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteProviderSource
-      description: Soft-deletes the addressed Source, including the final or default Source; no replacement is required.
-      responses:
-        "200": { $ref: "#/components/responses/Empty" }
-  /ai/manager/api/provider/{id}/sources/{source_id}/model-impact:
-    parameters:
-      - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/SourceId"
-    post:
-      operationId: previewProviderSourceModelImpact
-      description: Previews bounded Model Source selection impact for a Source mutation. This endpoint has no side effects and never returns Model IDs or request payloads.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SourceImpactRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/SourceImpact" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}/sources/{source_id}/check:
-    parameters:
-      - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/SourceId"
-    post:
-      operationId: checkProviderSource
-      description: Checks the explicitly addressed Source with an explicitly selected saved Provider credential or draft opaque credential and Model.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ProviderCheck" }
-      responses:
-        "200": { $ref: "#/components/responses/SourceEvidence" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}/provider_keys:
-    parameters:
-      - $ref: "#/components/parameters/ProviderId"
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "403": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "413": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/model/list:
     get:
-      operationId: listProviderKeys
-      x-cyder-error-codes: [1002, 1100]
+      operationId: listModels
       responses:
-        "200":
-          $ref: "#/components/responses/ProviderKeyList"
-    post:
-      operationId: createProviderKey
-      description: Encrypts a new credential. The plaintext is never returned. This operation does not accept or require TOTP reauthentication.
-      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1201]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ProviderKeyCreate"
-      responses:
-        "200":
-          $ref: "#/components/responses/ProviderKeySummary"
-        "503":
-          $ref: "#/components/responses/RuntimeRefreshFailed"
-  /ai/manager/api/provider/{id}/provider_keys/{key_id}:
+        "200": { $ref: "#/components/responses/DataArray" }
+  /api/admin/model/{id}:
     parameters:
-      - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/ProviderKeyId"
+      - $ref: "#/components/parameters/ModelId"
     get:
-      operationId: getProviderKey
-      x-cyder-error-codes: [1002, 1100]
+      operationId: getModelDetail
       responses:
-        "200":
-          $ref: "#/components/responses/ProviderKeySummary"
+        "200": { $ref: "#/components/responses/DataObject" }
     put:
-      operationId: updateProviderKeyMetadata
-      description: Updates only description and enabled state; it never accepts a credential or TOTP reauthentication.
-      x-cyder-error-codes: [1001, 1002, 1100, 1201]
+      operationId: updateModel
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              $ref: "#/components/schemas/ProviderKeyMetadataUpdate"
+            schema: { $ref: "#/components/schemas/ModelUpdate" }
       responses:
-        "200":
-          $ref: "#/components/responses/ProviderKeySummary"
-        "503":
-          $ref: "#/components/responses/RuntimeRefreshFailed"
+        "200": { $ref: "#/components/responses/DataObject" }
     delete:
-      operationId: deleteProviderKey
-      description: Soft-deletes the key and irreversibly clears its encrypted secret material. This operation does not accept or require TOTP reauthentication.
-      x-cyder-error-codes: [1002, 1100, 1201]
-      responses:
-        "200":
-          $ref: "#/components/responses/Empty"
-        "503":
-          $ref: "#/components/responses/RuntimeRefreshFailed"
-  /ai/manager/api/provider/{id}/provider_keys/{key_id}/replace:
-    parameters:
-      - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/ProviderKeyId"
-    post:
-      operationId: replaceProviderKeySecret
-      description: Replaces the credential while preserving key identity, metadata, and enabled state. It does not accept or require TOTP reauthentication. Do not replay automatically.
-      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1201]
+      operationId: deleteModel
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProviderKeyReplace"
+              type: object
+              additionalProperties: false
+              required: [expected_revision]
+              properties:
+                expected_revision: { type: integer, format: int64, minimum: 0 }
       responses:
-        "200":
-          $ref: "#/components/responses/ProviderKeySummary"
-        "503":
-          $ref: "#/components/responses/RuntimeRefreshFailed"
-  /ai/manager/api/provider/{id}/provider_keys/{key_id}/reveal:
+        "200": { $ref: "#/components/responses/DataObject" }
+  /api/admin/model/{id}/billing-profile/{scene}:
     parameters:
-      - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/ProviderKeyId"
-    post:
-      operationId: revealProviderKeySecret
-      description: Returns the plaintext credential under the current manager session after a secret_governance reauthentication grant has been established. This request has no body.
-      x-cyder-error-codes: [1002, 1005, 1100, 1479, 1480, 1491]
+      - $ref: "#/components/parameters/ModelId"
+      - name: scene
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/BillingScene" }
+    put:
+      operationId: updateModelBillingProfile
+      description: >-
+        Manager writes require a bound Rate Card whenever the resulting policy
+        debits wallets. This is shared with create and batch writes; retained
+        configurations remain readable. Effective prices and FX are still checked
+        by dispatch. No-op updates append no profile version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ModelBillingProfileUpdate" }
       responses:
-        "200":
-          $ref: "#/components/responses/ProviderKeyReveal"
-        "401":
-          $ref: "#/components/responses/ManagerError"
-        "409":
-          $ref: "#/components/responses/ProviderRevealConflict"
-        "422":
-          $ref: "#/components/responses/ManagerError"
-        "403":
-          $ref: "#/components/responses/ManagerError"
-        "503":
-          $ref: "#/components/responses/ManagerError"
+        "200": { $ref: "#/components/responses/DataObject" }
+
+  /api/admin/provider/{provider_id}/request-patches:
+    $ref: "#/components/pathItems/ProviderPatches"
+  /api/admin/provider/{provider_id}/request-patches/explain:
+    $ref: "#/components/pathItems/PatchExplain"
+  /api/admin/provider/{provider_id}/request-patches/{variant_id}:
+    $ref: "#/components/pathItems/PatchVariant"
+  /api/admin/provider/{provider_id}/models/{model_id}/request-patches:
+    $ref: "#/components/pathItems/ModelPatches"
+  /api/admin/provider/{provider_id}/models/{model_id}/request-patches/explain:
+    $ref: "#/components/pathItems/PatchExplain"
+  /api/admin/provider/{provider_id}/models/{model_id}/request-patches/{variant_id}:
+    $ref: "#/components/pathItems/PatchVariant"
+
 components:
   securitySchemes:
     managerAccessToken:
       type: http
       scheme: bearer
+      bearerFormat: JWT
   parameters:
-    ProviderId:
-      name: id
-      in: path
-      required: true
-      schema: { type: integer, format: int64 }
-    ProviderKeyId:
-      name: key_id
-      in: path
-      required: true
-      schema: { type: integer, format: int64 }
-    SourceId:
-      name: source_id
-      in: path
-      required: true
-      schema: { type: integer, format: int64 }
-    ModelId:
-      name: id
-      in: path
-      required: true
-      schema: { type: integer, format: int64 }
-    ProviderRouteId:
-      name: provider_id
-      in: path
-      required: true
-      schema: { type: integer, format: int64 }
-    ModelRouteId:
-      name: model_id
-      in: path
-      required: true
-      schema: { type: integer, format: int64 }
-    RequestPatchVariantId:
-      name: variant_id
-      in: path
-      required: true
-      schema: { type: integer, format: int64 }
-    RequestPatchSuffix:
-      name: suffix
-      in: query
-      required: false
-      schema: { type: string, minLength: 1 }
-  headers:
-    NoStore:
-      required: true
-      schema: { type: string, const: no-store }
+    ProviderId: { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    ModelId: { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    CredentialId: { name: key_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    ProviderRouteId: { name: provider_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    ModelRouteId: { name: model_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    VariantId: { name: variant_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
   schemas:
-    UpstreamProfileType:
+    AllowanceStatus:
       type: string
-      enum: [OPENAI, OPENAI_COMPATIBLE, GEMINI, VERTEX, ANTHROPIC, RESPONSES, GEMINI_OPENAI]
-    SourceLifecycleInput:
-      type: object
+      enum: [SUCCESS, PARTIAL, FAILED]
+    AllowanceAmount:
+      type: string
+      pattern: '^-?[0-9]+(\.[0-9]{1,28})?$'
+      description: Exact normalized decimal; consumers must not parse money or points as binary floating point.
+    AllowanceError:
+      type: [object, 'null']
+      required: [code, message, http_status]
       properties:
-        use_proxy: { type: boolean, default: false }
-        is_enabled: { type: boolean, default: true }
-        is_default: { type: boolean, default: false }
-    OpenAiSourceInput:
-      allOf:
-        - $ref: "#/components/schemas/SourceLifecycleInput"
-        - type: object
-          required: [profile_type]
-          properties:
-            profile_type: { type: string, const: OPENAI }
-            base_url: { type: [string, "null"], format: uri, minLength: 1, description: Null or omission persists the official OpenAI base URL. }
-            chat_completions_enabled: { type: [boolean, "null"], default: true }
-            chat_completions_path_override: { type: [string, "null"], minLength: 1 }
-            embeddings_enabled: { type: [boolean, "null"], default: true }
-            embeddings_path_override: { type: [string, "null"], minLength: 1 }
-      unevaluatedProperties: false
-    GeminiOpenAiSourceInput:
-      allOf:
-        - $ref: "#/components/schemas/SourceLifecycleInput"
-        - type: object
-          required: [profile_type]
-          properties:
-            profile_type: { type: string, const: GEMINI_OPENAI }
-            base_url: { type: [string, "null"], format: uri, minLength: 1, description: Null or omission persists the official Gemini OpenAI-compatible base URL. }
-            chat_completions_enabled: { type: [boolean, "null"], default: true }
-            chat_completions_path_override: { type: [string, "null"], minLength: 1 }
-            embeddings_enabled: { type: [boolean, "null"], default: true }
-            embeddings_path_override: { type: [string, "null"], minLength: 1 }
-      unevaluatedProperties: false
-    OpenAiCompatibleSourceInput:
-      allOf:
-        - $ref: "#/components/schemas/SourceLifecycleInput"
-        - type: object
-          required: [profile_type, base_url]
-          properties:
-            profile_type: { type: string, const: OPENAI_COMPATIBLE }
-            base_url: { type: string, format: uri, minLength: 1 }
-            chat_completions_enabled: { type: [boolean, "null"], default: true }
-            chat_completions_path_override: { type: [string, "null"], minLength: 1 }
-            embeddings_enabled: { type: [boolean, "null"], default: false }
-            embeddings_path_override: { type: [string, "null"], minLength: 1 }
-            rerank_enabled: { type: [boolean, "null"], default: false }
-            rerank_path_override: { type: [string, "null"], minLength: 1 }
-      unevaluatedProperties: false
-    NativeSourceInput:
-      allOf:
-        - $ref: "#/components/schemas/SourceLifecycleInput"
-        - type: object
-          required: [profile_type, base_url]
-          properties:
-            profile_type: { type: string, enum: [GEMINI, VERTEX, ANTHROPIC, RESPONSES] }
-            base_url: { type: string, format: uri, minLength: 1 }
-      unevaluatedProperties: false
-    UpstreamSourceInput:
+        code:
+          type: string
+          enum: [CREDENTIAL_UNAVAILABLE, PROXY_NOT_CONFIGURED, AUTH_FAILED, QUERY_PERMISSION_DENIED, RATE_LIMITED, CONTEXT_CHANGED, PROVIDER_DISABLED, NO_ENABLED_CREDENTIALS, UNSUPPORTED_CHANNEL, TIMEOUT, CONNECT_ERROR, UPSTREAM_HTTP_ERROR, RESPONSE_TOO_LARGE, UNSUPPORTED_ENCODING, INVALID_JSON, INVALID_RESPONSE, UPSTREAM_BUSINESS_ERROR, CANCELLED, INTERNAL_ERROR, SUM_OVERFLOW]
+        message: { type: string, description: Code-owned safe diagnostic. UI maps code to its own closed messages. }
+        http_status: { type: [integer, 'null'] }
+    AllowanceMetric:
+      type: object
+      required: [metric_id, scope, state, kind, data, error]
+      properties:
+        metric_id: { type: string }
+        scope: { type: string, enum: [ACCOUNT, KEY, SUBSCRIPTION] }
+        state: { type: string, enum: [AVAILABLE, UNLIMITED, NOT_SUBSCRIBED, UNKNOWN, FAILED] }
+        error: { $ref: "#/components/schemas/AllowanceError" }
       oneOf:
-        - $ref: "#/components/schemas/OpenAiSourceInput"
-        - $ref: "#/components/schemas/OpenAiCompatibleSourceInput"
-        - $ref: "#/components/schemas/GeminiOpenAiSourceInput"
-        - $ref: "#/components/schemas/NativeSourceInput"
-      discriminator:
-        propertyName: profile_type
-        mapping:
-          OPENAI: "#/components/schemas/OpenAiSourceInput"
-          OPENAI_COMPATIBLE: "#/components/schemas/OpenAiCompatibleSourceInput"
-          GEMINI_OPENAI: "#/components/schemas/GeminiOpenAiSourceInput"
-          GEMINI: "#/components/schemas/NativeSourceInput"
-          VERTEX: "#/components/schemas/NativeSourceInput"
-          ANTHROPIC: "#/components/schemas/NativeSourceInput"
-          RESPONSES: "#/components/schemas/NativeSourceInput"
-    UpstreamSourceUpdate:
+        - properties:
+            kind: { const: MONEY }
+            data:
+              type: [object, 'null']
+              required: [currency, remaining, categories]
+              properties:
+                currency: { type: string, pattern: '^[A-Z]{3}$' }
+                remaining: { $ref: "#/components/schemas/AllowanceAmount" }
+                categories:
+                  type: array
+                  items:
+                    type: object
+                    required: [category_id, amount]
+                    properties:
+                      category_id: { type: string }
+                      amount: { $ref: "#/components/schemas/AllowanceAmount" }
+        - properties:
+            kind: { const: POINTS }
+            data:
+              type: [object, 'null']
+              required: [unit_code, pool_code, remaining]
+              properties:
+                unit_code: { type: string, enum: [CLINE_CREDITS, NEW_API_QUOTA, COMMAND_CREDITS] }
+                pool_code: { type: string }
+                remaining: { $ref: "#/components/schemas/AllowanceAmount" }
+        - properties:
+            kind: { const: WINDOW }
+            data:
+              type: [object, 'null']
+              required: [window_code, remaining_percent, resets_at, reset_state, upstream_limited]
+              properties:
+                window_code: { type: string }
+                remaining_percent: { $ref: "#/components/schemas/AllowanceAmount" }
+                resets_at: { type: [integer, 'null'], description: UTC Unix milliseconds }
+                reset_state: { type: string, enum: [KNOWN, NOT_PROVIDED, INVALID] }
+                upstream_limited: { type: [boolean, 'null'] }
+    ProviderAllowanceKey:
       type: object
-      additionalProperties: false
+      required: [credential_id, description, key_mask, attempted_at, completed_at, duration_ms, status, metrics, error]
       properties:
-        profile_type: { $ref: "#/components/schemas/UpstreamProfileType", description: Immutable; the server rejects this field when present. }
-        base_url: { type: [string, "null"], format: uri, minLength: 1 }
-        use_proxy: { type: [boolean, "null"] }
-        chat_completions_enabled: { type: [boolean, "null"] }
-        chat_completions_path_override: { type: [string, "null"], minLength: 1 }
-        embeddings_enabled: { type: [boolean, "null"] }
-        embeddings_path_override: { type: [string, "null"], minLength: 1 }
-        rerank_enabled: { type: [boolean, "null"] }
-        rerank_path_override: { type: [string, "null"], minLength: 1 }
-        is_enabled: { type: [boolean, "null"] }
-        is_default: { type: [boolean, "null"] }
-    SourceCommon:
+        credential_id: { type: integer }
+        description: { type: [string, 'null'] }
+        key_mask: { type: string }
+        attempted_at: { type: integer }
+        completed_at: { type: integer }
+        duration_ms: { type: integer }
+        status: { $ref: "#/components/schemas/AllowanceStatus" }
+        metrics: { type: array, items: { $ref: "#/components/schemas/AllowanceMetric" } }
+        error: { $ref: "#/components/schemas/AllowanceError" }
+    ProviderAllowanceItem:
       type: object
-      required: [id, provider_id, base_url, base_url_is_default, use_proxy, is_enabled, is_default, deleted_at, created_at, updated_at]
+      required: [provider_id, provider_revision, status, success_count, partial_count, failure_count, keys, groups, error]
       properties:
-        id: { type: integer, format: int64 }
-        provider_id: { type: integer, format: int64 }
-        base_url: { type: string, format: uri }
-        base_url_is_default: { type: boolean }
-        use_proxy: { type: boolean }
-        is_enabled: { type: boolean }
-        is_default: { type: boolean }
-        deleted_at: { type: [integer, "null"], format: int64 }
-        created_at: { type: integer, format: int64 }
-        updated_at: { type: integer, format: int64 }
-    OpenAiSource:
-      allOf:
-        - $ref: "#/components/schemas/SourceCommon"
-        - type: object
-          required: [profile_type, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override]
-          properties:
-            profile_type: { type: string, const: OPENAI }
-            chat_completions_enabled: { type: boolean }
-            chat_completions_path_override: { type: [string, "null"] }
-            embeddings_enabled: { type: boolean }
-            embeddings_path_override: { type: [string, "null"] }
-      unevaluatedProperties: false
-    GeminiOpenAiSource:
-      allOf:
-        - $ref: "#/components/schemas/SourceCommon"
-        - type: object
-          required: [profile_type, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override]
-          properties:
-            profile_type: { type: string, const: GEMINI_OPENAI }
-            chat_completions_enabled: { type: boolean }
-            chat_completions_path_override: { type: [string, "null"] }
-            embeddings_enabled: { type: boolean }
-            embeddings_path_override: { type: [string, "null"] }
-      unevaluatedProperties: false
-    OpenAiCompatibleSource:
-      allOf:
-        - $ref: "#/components/schemas/SourceCommon"
-        - type: object
-          required: [profile_type, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override, rerank_enabled, rerank_path_override]
-          properties:
-            profile_type: { type: string, const: OPENAI_COMPATIBLE }
-            chat_completions_enabled: { type: boolean }
-            chat_completions_path_override: { type: [string, "null"] }
-            embeddings_enabled: { type: boolean }
-            embeddings_path_override: { type: [string, "null"] }
-            rerank_enabled: { type: boolean }
-            rerank_path_override: { type: [string, "null"] }
-      unevaluatedProperties: false
-    NativeSource:
-      allOf:
-        - $ref: "#/components/schemas/SourceCommon"
-        - type: object
-          required: [profile_type]
-          properties:
-            profile_type: { type: string, enum: [GEMINI, VERTEX, ANTHROPIC, RESPONSES] }
-      unevaluatedProperties: false
-    UpstreamSource:
-      oneOf:
-        - $ref: "#/components/schemas/OpenAiSource"
-        - $ref: "#/components/schemas/OpenAiCompatibleSource"
-        - $ref: "#/components/schemas/GeminiOpenAiSource"
-        - $ref: "#/components/schemas/NativeSource"
-      discriminator:
-        propertyName: profile_type
-    ProviderAggregate:
-      type: object
-      additionalProperties: false
-      required: [id, provider_key, name, is_enabled, deleted_at, created_at, updated_at, provider_api_key_mode, upstream_sources]
-      properties:
-        id: { type: integer, format: int64 }
-        provider_key: { type: string }
-        name: { type: string }
-        is_enabled: { type: boolean }
-        deleted_at: { type: [integer, "null"], format: int64 }
-        created_at: { type: integer, format: int64 }
-        updated_at: { type: integer, format: int64 }
-        provider_api_key_mode: { type: string, enum: [QUEUE, RANDOM] }
-        upstream_sources:
+        provider_id: { type: integer }
+        provider_revision: { type: integer }
+        status: { $ref: "#/components/schemas/AllowanceStatus" }
+        success_count: { type: integer }
+        partial_count: { type: integer }
+        failure_count: { type: integer }
+        keys: { type: array, items: { $ref: "#/components/schemas/ProviderAllowanceKey" } }
+        groups:
           type: array
-          items: { $ref: "#/components/schemas/UpstreamSource" }
-    ProviderSummary:
+          items:
+            type: object
+            required: [group_id, credential_ids, aggregation, metric]
+            properties:
+              group_id: { type: string }
+              credential_ids: { type: array, items: { type: integer } }
+              aggregation: { type: string, enum: [SINGLE, DEDUPLICATED, SUMMED] }
+              metric: { $ref: "#/components/schemas/AllowanceMetric" }
+        error: { $ref: "#/components/schemas/AllowanceError" }
+    ProviderAllowanceBatch:
+      type: object
+      required: [started_at, completed_at, items]
+      properties:
+        started_at: { type: integer }
+        completed_at: { type: integer }
+        items: { type: array, items: { $ref: "#/components/schemas/ProviderAllowanceItem" } }
+    AccountingMode:
+      type: string
+      enum:
+        - VALUATION_ONLY
+        - WALLET_ONLY
+        - COST_ONLY
+        - WALLET_AND_COST
+    ModelBatchTarget:
       type: object
       additionalProperties: false
-      required: [id, provider_key, name, is_enabled, source_count, enabled_source_count, default_source_id, default_source_profile_type]
+      required:
+        - model_id
+        - expected_revision
       properties:
-        id: { type: integer, format: int64 }
-        provider_key: { type: string }
-        name: { type: string }
-        is_enabled: { type: boolean }
-        source_count: { type: integer, format: int64, minimum: 0 }
-        enabled_source_count: { type: integer, format: int64, minimum: 0 }
-        default_source_id: { type: [integer, "null"], format: int64 }
-        default_source_profile_type:
+        model_id: &a1
+          type: integer
+          format: int64
+          minimum: 1
+        expected_revision: &a2
+          type: integer
+          format: int64
+          minimum: 0
+    ModelBatchProfileTarget:
+      type: object
+      additionalProperties: false
+      required:
+        - model_id
+        - expected_revision
+        - expected_profile_revision
+      properties:
+        model_id: *a1
+        expected_revision: *a2
+        expected_profile_revision: *a2
+    ModelBatchStatePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        is_enabled:
+          type: boolean
+        direct_access_enabled:
+          type: boolean
+    ModelBatchAccountingPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        wallet_debit_enabled:
+          type: boolean
+        cost_included:
+          type: boolean
+    ModelBatchRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - targets
+            - patch
+          properties:
+            kind:
+              const: MODEL_STATE
+            targets:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                $ref: "#/components/schemas/ModelBatchTarget"
+            patch:
+              $ref: "#/components/schemas/ModelBatchStatePatch"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - targets
+            - scene
+            - patch
+          properties:
+            kind:
+              const: ACCOUNTING
+            targets:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                $ref: "#/components/schemas/ModelBatchProfileTarget"
+            scene:
+              $ref: "#/components/schemas/BillingScene"
+            patch:
+              $ref: "#/components/schemas/ModelBatchAccountingPatch"
+    ModelBatchProfile:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - revision
+        - scene
+        - accounting_mode
+        - rate_card_id
+      properties:
+        id: *a1
+        revision: *a2
+        scene:
+          $ref: "#/components/schemas/BillingScene"
+        accounting_mode:
+          $ref: "#/components/schemas/AccountingMode"
+        rate_card_id:
           anyOf:
-            - $ref: "#/components/schemas/UpstreamProfileType"
+            - *a1
             - type: "null"
-    ProviderUpsert:
+    ModelBatchValues:
       type: object
       additionalProperties: false
-      required: [name, key]
+      required:
+        - model_revision
+        - is_enabled
+        - direct_access_enabled
+        - profile
       properties:
-        name: { type: string, minLength: 1 }
-        key: { type: string, minLength: 1 }
-        initial_source: { $ref: "#/components/schemas/UpstreamSourceInput" }
-        provider_api_key_mode: { type: [string, "null"], enum: [QUEUE, RANDOM, null] }
-        is_enabled: { type: [boolean, "null"] }
+        model_revision: *a2
+        is_enabled:
+          type: boolean
+        direct_access_enabled:
+          type: boolean
+        profile:
+          anyOf:
+            - $ref: "#/components/schemas/ModelBatchProfile"
+            - type: "null"
+    ModelBatchResult:
+      type: object
+      additionalProperties: false
+      required:
+        - model_id
+        - public_name
+        - provider_id
+        - status
+        - reason
+        - before
+        - after
+      properties:
+        model_id: *a1
+        public_name:
+          anyOf:
+            - type: string
+            - type: "null"
+        provider_id:
+          anyOf:
+            - *a1
+            - type: "null"
+        status:
+          type: string
+          enum:
+            - READY
+            - APPLIED
+            - NOOP
+            - FAILED
+            - COMMITTED_SYNC_FAILED
+        reason:
+          anyOf:
+            - type: string
+              enum:
+                - MODEL_NOT_FOUND
+                - MODEL_REVISION_CONFLICT
+                - PROFILE_REVISION_CONFLICT
+                - SCENE_UNSUPPORTED
+                - PROFILE_MISSING
+                - WALLET_REQUIRES_RATE_CARD
+                - INVALID_CONFIGURATION
+                - PERSISTENCE
+                - RUNTIME_SYNC
+                - UNAVAILABLE
+            - type: "null"
+        before:
+          anyOf:
+            - $ref: "#/components/schemas/ModelBatchValues"
+            - type: "null"
+        after:
+          anyOf:
+            - $ref: "#/components/schemas/ModelBatchValues"
+            - type: "null"
+      description: FAILED has null before/after and a safe reason.
+        COMMITTED_SYNC_FAILED retains the exact committed projection, including the
+        actual profile revision; refresh before retrying. Preview returns no
+        synthetic future version ID.
+    ModelBatchResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - results
+      properties:
+        results:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ModelBatchResult"
+    ChannelType:
+      type: string
+      enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, OPENROUTER, OPENCODE_ZEN, XAI, NEW_API, OPENCODE_GO, COMMAND_CODE, OLLAMA_CLOUD]
+    ApiRequestContractId:
+      type: string
+      enum: [CHAT_COMPLETIONS, RESPONSES, IMAGES_GENERATIONS, IMAGES_EDITS, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, GEMINI_COUNT_TOKENS, OPENAI_EMBEDDINGS, COMPATIBLE_RERANK, SILICONFLOW_IMAGES, OPENROUTER_IMAGES, XAI_IMAGES_GENERATIONS, XAI_IMAGES_EDITS]
+    GenerationApiPolicy:
+      type: object
+      additionalProperties: false
+      required: [default_api, disabled_apis]
+      description: Default must be a declared, enabled generation API; utilities cannot be disabled here and at least one generation API must remain enabled.
+      properties:
+        default_api: { $ref: "#/components/schemas/ChannelApiId" }
+        disabled_apis:
+          type: array
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/ChannelApiId" }
+    ChannelApiId:
+      type: string
+      enum: [chat_completions, responses, images_generations, images_edits, messages, generate_content, openai_chat, embeddings, openai_embeddings, rerank, count_tokens]
+    ChannelOptionsShape:
+      type: string
+      description: Code-owned typed option set for the channel. `NONE` means the channel has no typed options and must not carry an `options` object; `OPENROUTER_PARAMETER_SUPPORT` owns OpenRouter's `enforce_parameter_support`; `OPENCODE_GO_FIXED_SESSION` owns Go's optional `fixed_session_id`.
+      enum: [NONE, OPENROUTER_PARAMETER_SUPPORT, OPENCODE_GO_FIXED_SESSION]
+    ChannelApiDefinition:
+      type: object
+      additionalProperties: false
+      required: [id, request_contract, operations, supports_streaming, is_default_generation, auth, endpoint, constraint_policy, response_adapter]
+      properties:
+        id: { $ref: "#/components/schemas/ChannelApiId" }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
+        operations:
+          type: array
+          uniqueItems: true
+          description: Exactly the operations this channel API publishes. A request contract may describe more operations than a channel publishes, so a reused contract never grants independent image or Utility capability to a channel that does not declare it.
+          items: { type: string, enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS] }
+        supports_streaming: { type: boolean }
+        is_default_generation: { type: boolean }
+        auth: { type: string, enum: [BEARER_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, VERTEX_OAUTH_BEARER] }
+        endpoint: { type: string }
+        constraint_policy: { type: string }
+        response_adapter: { type: string }
+    ImportModelsRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_provider_revision, upstream_ids]
+      properties:
+        expected_provider_revision: { type: integer, minimum: 0 }
+        upstream_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Exact case-sensitive IDs. No trimming, price/capability input, or automatic name repair; invalid names fail individually.
+          items: { type: string }
+    ImportModelsResponse:
+      type: object
+      additionalProperties: false
+      required: [provider_id, expected_provider_revision, results]
+      properties:
+        provider_id: { type: integer }
+        expected_provider_revision: { type: integer, minimum: 0 }
+        results:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/ImportModelResult" }
+    ImportModelResult:
+      type: object
+      additionalProperties: false
+      required: [upstream_id, status, reason, model_id, model_revision]
+      properties:
+        upstream_id: { type: string }
+        status: { type: string, enum: [CREATED, EXISTS, FAILED, COMMITTED_SYNC_FAILED] }
+        reason: { type: [string, "null"], enum: [null, INVALID_NAME, PUBLIC_NAME_CONFLICT, PROVIDER_NOT_FOUND, PROVIDER_REVISION_CONFLICT, PERSISTENCE, RUNTIME_SYNC, UNAVAILABLE] }
+        model_id: { type: [integer, "null"] }
+        model_revision: { type: [integer, "null"], minimum: 0 }
+      allOf:
+        - if: { properties: { status: { enum: [CREATED, EXISTS] } } }
+          then: { properties: { reason: { type: "null" }, model_id: { type: integer }, model_revision: { type: integer } } }
+        - if: { properties: { status: { const: COMMITTED_SYNC_FAILED } } }
+          then: { properties: { reason: { const: RUNTIME_SYNC }, model_id: { type: integer }, model_revision: { type: integer } } }
+        - if: { properties: { status: { const: FAILED } } }
+          then: { properties: { reason: { type: string }, model_id: { type: "null" }, model_revision: { type: "null" } } }
+    ModelDiscoveryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        credential_id: { type: [integer, "null"], minimum: 1, description: Optional for public catalogs; otherwise an enabled saved credential is required. }
+    ModelDiscoveryResponse:
+      type: object
+      additionalProperties: false
+      required: [provider_id, provider_revision, credential_id, channel_type, public_catalog, completeness, reason, upstream_status, pages_read, duplicates, missing_ids, models]
+      properties:
+        provider_id: { type: integer }
+        provider_revision: { type: integer, minimum: 0 }
+        credential_id: { type: [integer, "null"] }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        public_catalog: { type: boolean }
+        completeness: { type: string, enum: [COMPLETE, INCOMPLETE] }
+        reason:
+          type: [string, "null"]
+          enum: [null, UNSUPPORTED, INVALID_CONFIGURATION, INVALID_CREDENTIAL, INVALID_STRUCTURE, ID_TOO_LONG, INVALID_CURSOR, REPEATED_CURSOR, NO_PROGRESS, PAGE_LIMIT, ENTRY_LIMIT, TIMEOUT, TRANSPORT, UPSTREAM_HTTP, INVALID_JSON, INVALID_BODY, RAW_BODY_LIMIT, DECODED_BODY_LIMIT, TOTAL_RAW_BODY_LIMIT, TOTAL_DECODED_BODY_LIMIT, PROJECTION_LIMIT, CONTEXT_CHANGED]
+        upstream_status: { type: [integer, "null"], minimum: 100, maximum: 599 }
+        pages_read: { type: integer, minimum: 0, maximum: 50 }
+        duplicates: { type: integer, minimum: 0 }
+        missing_ids: { type: integer, minimum: 0 }
+        models:
+          type: array
+          maxItems: 5000
+          items: { $ref: "#/components/schemas/ModelDiscoveryEntry" }
+    ModelDiscoveryEntry:
+      type: object
+      additionalProperties: false
+      required: [id, issue, existing_model_id, existing_model_revision, public_name_conflict]
+      properties:
+        id: { type: string, maxLength: 4096, description: Exact upstream ID after stripping only one Gemini models/ resource prefix. Maximum UTF-8 byte length 4096; invalid names are never trimmed or repaired. }
+        issue: { type: [string, "null"], enum: [null, INVALID_NAME] }
+        existing_model_id: { type: [integer, "null"] }
+        existing_model_revision: { type: [integer, "null"], minimum: 0 }
+        public_name_conflict: { type: boolean }
+    ChannelDefinition:
+      type: object
+      additionalProperties: false
+      required: [channel_type, credential_form, config_shape, options_shape, default_base_url, allows_base_url_override, model_discovery, apis, generation_api_priority]
+      properties:
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        credential_form: { type: string, enum: [API_KEY, VERTEX_SERVICE_ACCOUNT] }
+        config_shape: { type: string, enum: [KNOWN_API_ROOT, COMPATIBLE_API_ROOT, DEPLOYMENT_ROOT, VERTEX_DEPLOYMENT] }
+        options_shape: { $ref: "#/components/schemas/ChannelOptionsShape" }
+        default_base_url: { type: [string, "null"], format: uri }
+        allows_base_url_override: { type: boolean }
+        model_discovery:
+          type: object
+          additionalProperties: false
+          required: [supported, public_catalog]
+          properties:
+            supported: { type: boolean, description: Fixed directory contract. False only for VERTEX_AI; manual configuration and execution remain available. }
+            public_catalog: { type: boolean, description: "True for CLINEPASS, COMMAND_CODE and OLLAMA_CLOUD. Public catalogs need no credential secret and do not prove model or plan access." }
+        apis:
+          type: array
+          items: { $ref: "#/components/schemas/ChannelApiDefinition" }
+        generation_api_priority:
+          type: array
+          description: Fixed tie-break order used only after same-wire and default-api selection.
+          items: { $ref: "#/components/schemas/ChannelApiId" }
+    KnownApiRootConfig:
+      type: object
+      additionalProperties: false
+      required: [use_proxy, generation_api_policy]
+      properties:
+        generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        base_url_override: { type: [string, "null"], format: uri }
+        use_proxy: { type: boolean }
+    CompatibleApiRootConfig:
+      type: object
+      additionalProperties: false
+      required: [base_url, use_proxy, generation_api_policy]
+      properties:
+        generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        base_url: { type: string, format: uri }
+        use_proxy: { type: boolean }
+    DeploymentRootConfig:
+      type: object
+      additionalProperties: false
+      required: [base_url, use_proxy, generation_api_policy]
+      description: CLIProxyAPI deployment root. It must not end in /v1 or /v1beta because Cyder appends the selected code-owned API path.
+      properties:
+        generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        base_url: { type: string, format: uri }
+        use_proxy: { type: boolean }
+    OpenRouterOptions:
+      type: object
+      additionalProperties: false
+      description: >-
+        OpenRouter-only typed option set. A missing `options` object or a
+        missing `enforce_parameter_support` normalizes to true; an explicit
+        false is preserved; null, a wrong type, an unknown sibling option and
+        this option carried by any other channel are rejected.
+      properties:
+        enforce_parameter_support: { type: boolean, default: true }
+    OpenRouterChannelConfig:
+      type: object
+      additionalProperties: false
+      required: [use_proxy, generation_api_policy]
+      properties:
+        generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        base_url_override: { type: [string, "null"], format: uri }
+        use_proxy: { type: boolean }
+        options: { $ref: "#/components/schemas/OpenRouterOptions" }
+    OpencodeGoOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        fixed_session_id:
+          type: [string, "null"]
+          maxLength: 256
+          description: Optional Go generation session header. Missing, null and empty normalize to unconfigured. Nonempty values require 1–256 UTF-8 bytes, a valid HTTP HeaderValue, no control characters or surrounding whitespace. Directory and allowance requests never use it.
+    OpencodeGoChannelConfig:
+      type: object
+      additionalProperties: false
+      required: [use_proxy, generation_api_policy]
+      properties:
+        generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        base_url_override: { type: [string, "null"], format: uri }
+        use_proxy: { type: boolean }
+        options: { $ref: "#/components/schemas/OpencodeGoOptions" }
+    VertexDeploymentConfig:
+      type: object
+      additionalProperties: false
+      required: [project, location, use_proxy, generation_api_policy]
+      properties:
+        generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        project: { type: string, minLength: 1, maxLength: 128 }
+        location: { type: string, minLength: 1, maxLength: 63 }
+        use_proxy: { type: boolean }
+    ChannelSwitchGenerationPolicyImpact:
+      type: object
+      additionalProperties: false
+      required: [policy, cleared_apis, default_reset, issues]
+      properties:
+        policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        cleared_apis:
+          type: array
+          items: { $ref: "#/components/schemas/ChannelApiId" }
+        default_reset: { type: boolean }
+        issues: { type: array, items: { type: string } }
+    ChannelSwitchPatchImpact:
+      type: object
+      additionalProperties: false
+      required: [variant_id, request_contract, model_id, suffix, enabled, expose_in_models, current_applicability, applicability, current_api_enabled, api_enabled, public_name_reserved, directory_visibility_may_change]
+      properties:
+        variant_id: { type: integer, format: int64 }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
+        model_id: { type: [integer, "null"], format: int64 }
+        suffix: { type: [string, "null"] }
+        enabled: { type: boolean }
+        expose_in_models: { type: boolean }
+        current_applicability: { type: string, enum: [APPLICABLE, UNSUPPORTED_REQUEST_CONTRACT, DUPLICATE_SCOPE, INVALID_RULES] }
+        applicability: { type: string, enum: [APPLICABLE, UNSUPPORTED_REQUEST_CONTRACT, DUPLICATE_SCOPE, INVALID_RULES] }
+        current_api_enabled: { type: boolean }
+        api_enabled: { type: boolean, description: Whether the proposed instance policy enables this Patch's API; disabling it preserves the Patch. }
+        public_name_reserved: { type: boolean }
+        directory_visibility_may_change: { type: boolean }
+    ChannelConfig:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, SILICONFLOW, XAI, COMMAND_CODE, OLLAMA_CLOUD] }
+            config: { $ref: "#/components/schemas/KnownApiRootConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, enum: [OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE] }
+            config: { $ref: "#/components/schemas/CompatibleApiRootConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, enum: [CLIPROXYAPI, NEW_API] }
+            config: { $ref: "#/components/schemas/DeploymentRootConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, const: VERTEX_AI }
+            config: { $ref: "#/components/schemas/VertexDeploymentConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, const: OPENROUTER }
+            config: { $ref: "#/components/schemas/OpenRouterChannelConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, const: OPENCODE_ZEN }
+            config: { $ref: "#/components/schemas/KnownApiRootConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, const: OPENCODE_GO }
+            config: { $ref: "#/components/schemas/OpencodeGoChannelConfig" }
+      discriminator:
+        propertyName: channel_type
+    ProviderCreate:
+      type: object
+      additionalProperties: false
+      required: [name, provider_key, channel_type, channel_config]
+      properties:
+        name: { type: string }
+        provider_key: { type: string }
+        is_enabled: { type: boolean, default: true }
+        credential_selection_mode: { type: string, enum: [QUEUE, RANDOM], default: QUEUE }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        channel_config: { $ref: "#/components/schemas/ChannelConfig" }
     ProviderUpdate:
       type: object
       additionalProperties: false
-      required: [name]
+      required: [expected_revision, name, is_enabled, credential_selection_mode, channel_type, channel_config]
       properties:
-        name: { type: string, minLength: 1 }
-        is_enabled: { type: [boolean, "null"] }
-        provider_api_key_mode: { type: [string, "null"], enum: [QUEUE, RANDOM, null] }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        name: { type: string }
+        is_enabled: { type: boolean }
+        credential_selection_mode: { type: string, enum: [QUEUE, RANDOM] }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        channel_config: { $ref: "#/components/schemas/ChannelConfig" }
     ProviderBootstrap:
       type: object
       additionalProperties: false
-      required: [initial_source, api_key, model_name, model_kind, key]
+      required: [provider_key, name, channel_type, channel_config, credential]
       properties:
-        initial_source: { $ref: "#/components/schemas/UpstreamSourceInput" }
-        api_key: { type: string, minLength: 1 }
-        model_name: { type: string, minLength: 1 }
-        model_kind: { $ref: "#/components/schemas/ModelKind" }
-        name: { type: [string, "null"] }
-        key: { type: string, minLength: 1 }
-        real_model_name: { type: [string, "null"] }
-        save_and_test: { type: boolean, default: false }
-        api_key_description: { type: [string, "null"] }
-    ProviderCheck:
-      description: Exactly one saved CHAT model or ephemeral CHAT draft model. Draft models are neither persisted nor bound and do not select Model-level or suffix Patch variants.
-      oneOf:
-        - $ref: "#/components/schemas/ProviderCheckSavedModel"
-        - $ref: "#/components/schemas/ProviderCheckDraftModel"
-    ProviderCheckSavedModel:
+        provider_key: { type: string }
+        name: { type: string }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        channel_config: { $ref: "#/components/schemas/ChannelConfig" }
+        credential_selection_mode: { type: string, enum: [QUEUE, RANDOM], default: QUEUE }
+        credential: { type: string, writeOnly: true }
+        credential_description: { type: [string, "null"] }
+        perform_check: { type: boolean, default: false }
+    ProviderCredentialCreate:
       type: object
       additionalProperties: false
-      required: [model_id]
-      anyOf:
-        - required: [provider_api_key_id]
-        - required: [provider_api_key]
+      required: [api_key]
       properties:
-        model_id: { type: integer, format: int64 }
-        provider_api_key_id: { type: [integer, "null"], format: int64 }
-        provider_api_key: { type: [string, "null"] }
-    ProviderCheckDraftModel:
+        api_key: { type: string, writeOnly: true }
+        description: { type: [string, "null"] }
+    ProviderCredentialSummary:
       type: object
       additionalProperties: false
-      required: [draft_model]
-      anyOf:
-        - required: [provider_api_key_id]
-        - required: [provider_api_key]
+      required: [id, provider_id, credential_form, description, key_mask, revision, is_enabled, created_at, updated_at]
       properties:
-        draft_model: { $ref: "#/components/schemas/ProviderCheckDraftModelValue" }
-        provider_api_key_id: { type: [integer, "null"], format: int64 }
-        provider_api_key: { type: [string, "null"] }
-    ProviderCheckDraftModelValue:
-      type: object
-      additionalProperties: false
-      required: [model_kind, upstream_model_name]
-      properties:
-        model_kind:
-          type: string
-          const: CHAT
-        upstream_model_name: { type: string, minLength: 1 }
-    SourceEvidence:
-      type: object
-      additionalProperties: false
-      required: [source_id, profile_type, provider_api_key_id]
-      properties:
-        source_id: { type: integer, format: int64 }
-        profile_type: { $ref: "#/components/schemas/UpstreamProfileType" }
-        provider_api_key_id: { type: [integer, "null"], format: int64 }
-    DownstreamProtocol:
-      type: string
-      enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
-    UpstreamProtocol:
-      type: string
-      enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
-    ModelSourceSelectionMode:
-      type: string
-      enum: [INHERIT_ALL, EXPLICIT]
-    ModelKind:
-      type: string
-      enum: [CHAT, EMBEDDING, RERANK]
-    ModelSourceBinding:
-      type: object
-      additionalProperties: false
-      required: [source_id]
-      properties:
-        source_id: { type: integer, format: int64, minimum: 1 }
-        is_default: { type: boolean, default: false }
-    ModelSourceBindingSummary:
-      type: object
-      additionalProperties: false
-      required: [source_id, is_default, profile_type, is_enabled]
-      properties:
-        source_id: { type: integer, format: int64 }
-        is_default: { type: boolean }
-        profile_type: { $ref: "#/components/schemas/UpstreamProfileType" }
+        id: { type: integer, format: int64 }
+        provider_id: { type: integer, format: int64 }
+        credential_form: { type: string, enum: [API_KEY, VERTEX_SERVICE_ACCOUNT] }
+        description: { type: [string, "null"] }
+        key_mask: { type: string, readOnly: true }
+        revision: { type: integer, format: int64, minimum: 1, readOnly: true }
         is_enabled: { type: boolean }
-    ModelSourceConfig:
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    ProviderCredentialUpdate:
       type: object
       additionalProperties: false
-      required: [source_selection_mode, bindings]
+      required: [expected_revision, description, is_enabled]
       properties:
-        source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
-        bindings:
-          type: array
-          items: { $ref: "#/components/schemas/ModelSourceBinding" }
-    ModelSourceConfigSummary:
+        expected_revision: { type: integer, format: int64, minimum: 1 }
+        description: { type: [string, "null"] }
+        is_enabled: { type: boolean }
+    ProviderCredentialDelete:
       type: object
       additionalProperties: false
-      required: [source_selection_mode, bindings, declared_source_count, enabled_source_count, model_default_source_id, warnings]
+      required: [expected_revision]
       properties:
-        source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
-        bindings:
-          type: array
-          items: { $ref: "#/components/schemas/ModelSourceBindingSummary" }
-        declared_source_count: { type: integer, minimum: 0 }
-        enabled_source_count: { type: integer, minimum: 0 }
-        model_default_source_id: { type: [integer, "null"], format: int64 }
-        warnings:
-          type: array
-          items: { type: string }
-    SourceSelectionTraceEntry:
-      type: object
-      additionalProperties: false
-      required: [key, source_ids]
-      properties:
-        key: { type: string }
-        source_ids:
-          type: array
-          items: { type: integer, format: int64 }
-    ModelSourceProtocolExplain:
-      type: object
-      additionalProperties: false
-      required: [downstream_protocol, selection_status, source_id, profile_type, upstream_protocol, selection_reason, transform_required, decision_trace, failure_reason, generation_execution_status, generation_execution_reason]
-      properties:
-        downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
-        selection_status: { type: string, enum: [selected, unselectable] }
-        source_id: { type: [integer, "null"], format: int64 }
-        profile_type:
-          anyOf:
-            - $ref: "#/components/schemas/UpstreamProfileType"
-            - type: "null"
-        upstream_protocol:
-          anyOf:
-            - $ref: "#/components/schemas/UpstreamProtocol"
-            - type: "null"
-        selection_reason:
-          type: [string, "null"]
-          enum: [protocol_match, provider_default_transform, model_default_transform, null]
-        transform_required: { type: [boolean, "null"] }
-        decision_trace:
-          type: array
-          items: { $ref: "#/components/schemas/SourceSelectionTraceEntry" }
-        failure_reason: { type: [string, "null"] }
-        generation_execution_status: { type: string }
-        generation_execution_reason: { type: string }
-    ModelSourceExplain:
-      type: object
-      additionalProperties: false
-      required: [model_id, provider_id, source_selection_mode, provider_enabled, model_enabled, declared_source_count, enabled_source_count, model_default_source_id, warnings, protocols]
-      properties:
-        model_id: { type: integer, format: int64 }
-        provider_id: { type: integer, format: int64 }
-        source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
-        provider_enabled: { type: boolean }
-        model_enabled: { type: boolean }
-        declared_source_count: { type: integer, minimum: 0 }
-        enabled_source_count: { type: integer, minimum: 0 }
-        model_default_source_id: { type: [integer, "null"], format: int64 }
-        warnings:
-          type: array
-          items: { type: string }
-        protocols:
-          type: array
-          minItems: 4
-          maxItems: 4
-          items: { $ref: "#/components/schemas/ModelSourceProtocolExplain" }
+        expected_revision: { type: integer, format: int64, minimum: 1 }
     ModelCreate:
+      description: Missing supported scene profiles default to COST_ONLY with no card. Any explicitly wallet-enabled profile must bind a Rate Card.
       type: object
       additionalProperties: false
-      required: [provider_id, model_name, model_kind]
+      required: [provider_id, public_name, upstream_model_name, capabilities]
       properties:
-        provider_id: { type: integer, format: int64 }
-        model_name: { type: string, minLength: 1 }
-        real_model_name: { type: [string, "null"] }
-        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        public_name: { type: string, minLength: 1, maxLength: 255 }
+        upstream_model_name: { type: string, minLength: 1, maxLength: 1024 }
+        capabilities:
+          type: array
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/ModelCapability" }
+        default_image_tool_model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         is_enabled: { type: boolean, default: true }
-        source_config: { $ref: "#/components/schemas/ModelSourceConfig" }
+        direct_access_enabled: { type: boolean, default: true }
+        billing_profiles:
+          type: array
+          items: { $ref: "#/components/schemas/ModelBillingProfile" }
     ModelUpdate:
       type: object
       additionalProperties: false
-      required: [model_name, is_enabled, cost_catalog_id]
+      required: [expected_revision, public_name, upstream_model_name, capabilities, is_enabled, direct_access_enabled]
       properties:
-        model_name: { type: string, minLength: 1 }
-        real_model_name: { type: [string, "null"] }
-        model_kind: { $ref: "#/components/schemas/ModelKind", description: Immutable; the server rejects this field when present. }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        public_name: { type: string, minLength: 1, maxLength: 255 }
+        upstream_model_name: { type: string, minLength: 1, maxLength: 1024 }
+        capabilities:
+          type: array
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/ModelCapability" }
+        default_image_tool_model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         is_enabled: { type: boolean }
-        cost_catalog_id: { type: [integer, "null"], format: int64 }
-    Model:
+        direct_access_enabled: { type: boolean }
+    ModelCapability:
+      type: string
+      enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, CONVERSATION_IMAGE_OUTPUT, HOSTED_IMAGE_TOOL]
+    BillingScene:
+      type: string
+      enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, HOSTED_IMAGE_TOOL]
+    ModelBillingProfile:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, cost_catalog_id, source_selection_mode, deleted_at, is_enabled, created_at, updated_at]
+      required: [scene, accounting_mode]
       properties:
-        id: { type: integer, format: int64 }
-        provider_id: { type: integer, format: int64 }
-        model_name: { type: string }
-        real_model_name: { type: [string, "null"] }
-        model_kind: { $ref: "#/components/schemas/ModelKind" }
-        cost_catalog_id: { type: [integer, "null"], format: int64 }
-        source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
-        deleted_at: { type: [integer, "null"], format: int64 }
-        is_enabled: { type: boolean }
-        created_at: { type: integer, format: int64 }
-        updated_at: { type: integer, format: int64 }
-    ModelResponse:
+        scene: { $ref: "#/components/schemas/BillingScene" }
+        accounting_mode: { $ref: "#/components/schemas/AccountingMode" }
+        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root; omitted or null means unbound. Wallet-enabled writes require a binding. The effective immutable Version is resolved at dispatch. }
+    ModelBillingProfileUpdate:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, cost_catalog_id, source_selection_mode, deleted_at, is_enabled, created_at, updated_at, source_config]
+      required: [expected_revision, accounting_mode]
       properties:
-        id: { type: integer, format: int64 }
-        provider_id: { type: integer, format: int64 }
-        model_name: { type: string }
-        real_model_name: { type: [string, "null"] }
-        model_kind: { $ref: "#/components/schemas/ModelKind" }
-        cost_catalog_id: { type: [integer, "null"], format: int64 }
-        source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
-        deleted_at: { type: [integer, "null"], format: int64 }
-        is_enabled: { type: boolean }
-        created_at: { type: integer, format: int64 }
-        updated_at: { type: integer, format: int64 }
-        source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
-    ModelSummary:
-      type: object
-      additionalProperties: false
-      required: [id, provider_id, provider_key, provider_name, model_name, real_model_name, model_kind, source_selection_mode, is_enabled, source_config]
-      properties:
-        id: { type: integer, format: int64 }
-        provider_id: { type: integer, format: int64 }
-        provider_key: { type: string }
-        provider_name: { type: string }
-        model_name: { type: string }
-        real_model_name: { type: [string, "null"] }
-        model_kind: { $ref: "#/components/schemas/ModelKind" }
-        source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
-        is_enabled: { type: boolean }
-        source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
-    RequestPatchPlacement:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        accounting_mode: { $ref: "#/components/schemas/AccountingMode" }
+        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root; omitted or null clears the binding and is rejected for wallet-enabled policy. Dispatch also requires an effective Version. }
+    PatchRequestContractId:
       type: string
-      enum: [HEADER, QUERY, BODY]
-    RequestPatchOperation:
-      type: string
-      enum: [SET, REMOVE]
-    RequestPatchVariantOrigin:
-      type: string
-      enum: [SourceBase, ModelBase, SourceSuffix, ModelSuffix]
-    RequestPatchExplainStatus:
-      type: string
-      enum: [Effective, Overridden, Conflicted, Masked, Dormant]
-    RequestPatchScalarValue:
-      type: [string, number, boolean, "null"]
-    RequestPatchRuleInput:
-      type: object
-      additionalProperties: false
-      required: [placement, target, operation]
-      properties:
-        placement: { $ref: "#/components/schemas/RequestPatchPlacement" }
-        target: { type: string, minLength: 1 }
-        operation: { $ref: "#/components/schemas/RequestPatchOperation" }
-        value_json: { $ref: "#/components/schemas/RequestPatchScalarValue" }
-        description: { type: [string, "null"] }
+      enum: [CHAT_COMPLETIONS, RESPONSES, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, IMAGES_GENERATIONS, IMAGES_EDITS, SILICONFLOW_IMAGES, OPENROUTER_IMAGES]
     RequestPatchVariantInput:
       type: object
       additionalProperties: false
-      required: [source_id, enabled, expose_in_models, rules]
+      required: [provider_id, request_contract, enabled, expose_in_models, rules]
       properties:
-        source_id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        request_contract: { $ref: "#/components/schemas/PatchRequestContractId" }
         model_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        suffix: { type: [string, "null"], minLength: 1 }
+        suffix: { type: [string, "null"] }
         enabled: { type: boolean }
         expose_in_models: { type: boolean }
         rules:
           type: array
-          items: { $ref: "#/components/schemas/RequestPatchRuleInput" }
-    RequestPatchPreviewInput:
+          items:
+            type: object
+            additionalProperties: false
+            required: [placement, target, operation]
+            properties:
+              placement: { type: string, enum: [HEADER, QUERY, BODY] }
+              target: { type: string }
+              operation: { type: string, enum: [SET, REMOVE] }
+              value_json: {}
+              description: { type: [string, "null"] }
+    RequestPatchRuleRead:
       type: object
       additionalProperties: false
-      required: [source_id, enabled, expose_in_models, rules]
+      required: [version_id, ordinal, placement, target, operation, value_json, description]
+      description: Rules retain the real immutable version and ordinal. value_json is normalized JSON text on reads; writes accept an actual JSON value. Derived rule timestamps are omitted, including Explain rules.
       properties:
-        variant_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        source_id: { type: integer, format: int64, minimum: 1 }
-        model_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        suffix: { type: [string, "null"], minLength: 1 }
-        enabled: { type: boolean }
-        expose_in_models: { type: boolean }
-        rules:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchRuleInput" }
-    RequestPatchVariant:
-      type: object
-      additionalProperties: false
-      required: [id, source_id, model_id, suffix, enabled, expose_in_models, deleted_at, created_at, updated_at]
-      properties:
-        id: { type: integer, format: int64 }
-        source_id: { type: integer, format: int64 }
-        model_id: { type: [integer, "null"], format: int64 }
-        suffix: { type: [string, "null"] }
-        enabled: { type: boolean }
-        expose_in_models: { type: boolean }
-        deleted_at: { type: [integer, "null"], format: int64 }
-        created_at: { type: integer, format: int64 }
-        updated_at: { type: integer, format: int64 }
-    RequestPatchRule:
-      type: object
-      additionalProperties: false
-      required: [id, variant_id, placement, target, operation, value_json, description, deleted_at, created_at, updated_at]
-      properties:
-        id: { type: integer, format: int64 }
-        variant_id: { type: integer, format: int64 }
-        placement: { $ref: "#/components/schemas/RequestPatchPlacement" }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        ordinal: { type: integer, minimum: 1 }
+        placement: { type: string, enum: [HEADER, QUERY, BODY] }
         target: { type: string }
-        operation: { $ref: "#/components/schemas/RequestPatchOperation" }
+        operation: { type: string, enum: [SET, REMOVE] }
         value_json: { type: [string, "null"] }
         description: { type: [string, "null"] }
-        deleted_at: { type: [integer, "null"], format: int64 }
-        created_at: { type: integer, format: int64 }
-        updated_at: { type: integer, format: int64 }
-    RequestPatchVariantAggregate:
+    ManagerError:
       type: object
-      additionalProperties: false
-      required: [variant, rules]
-      properties:
-        variant: { $ref: "#/components/schemas/RequestPatchVariant" }
-        rules:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchRule" }
-    RequestPatchVariantListData:
-      type: object
-      additionalProperties: false
-      required: [source_id, model_id, variants, variant_count, rule_count]
-      properties:
-        source_id: { type: integer, format: int64 }
-        model_id: { type: [integer, "null"], format: int64 }
-        variants:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchVariantAggregate" }
-        variant_count: { type: integer, minimum: 0 }
-        rule_count: { type: integer, minimum: 0 }
-    ModelRequestPatchOverviewData:
-      type: object
-      additionalProperties: false
-      required: [model_id, variants, variant_count, rule_count]
-      properties:
-        model_id: { type: integer, format: int64 }
-        variants:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchVariantAggregate" }
-        variant_count: { type: integer, minimum: 0 }
-        rule_count: { type: integer, minimum: 0 }
-    RequestPatchPreviewConflict:
-      type: object
-      additionalProperties: false
-      required: [existing_variant_id, existing_model_id, existing_suffix, placement, candidate_target, existing_target, reason]
-      properties:
-        existing_variant_id: { type: integer, format: int64 }
-        existing_model_id: { type: [integer, "null"], format: int64 }
-        existing_suffix: { type: [string, "null"] }
-        placement: { $ref: "#/components/schemas/RequestPatchPlacement" }
-        candidate_target: { type: string }
-        existing_target: { type: string }
-        reason: { type: string }
-    RequestPatchVariantPreview:
-      type: object
-      additionalProperties: false
-      required: [suffix, rule_count, conflicts, affected_model_count, valid, failure_reason]
-      properties:
-        suffix: { type: [string, "null"] }
-        rule_count: { type: integer, minimum: 0 }
-        conflicts:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchPreviewConflict" }
-        affected_model_count: { type: integer, minimum: 0 }
-        valid: { type: boolean }
-        failure_reason: { type: [string, "null"] }
-    RequestPatchCacheRule:
-      type: object
-      additionalProperties: false
-      required: [id, variant_id, placement, target, operation, value_json, description, created_at, updated_at]
-      properties:
-        id: { type: integer, format: int64 }
-        variant_id: { type: integer, format: int64 }
-        placement: { $ref: "#/components/schemas/RequestPatchPlacement" }
-        target: { type: string }
-        operation: { $ref: "#/components/schemas/RequestPatchOperation" }
-        value_json: { type: [string, "null"] }
-        description: { type: [string, "null"] }
-        created_at: { type: integer, format: int64 }
-        updated_at: { type: integer, format: int64 }
-    RequestPatchLayerState:
-      type: object
-      additionalProperties: false
-      required: [origin, variant_id, enabled, rule_count, expose_in_models, status, reason]
-      properties:
-        origin: { $ref: "#/components/schemas/RequestPatchVariantOrigin" }
-        variant_id: { type: [integer, "null"], format: int64 }
-        enabled: { type: boolean }
-        rule_count: { type: integer, minimum: 0 }
-        expose_in_models: { type: boolean }
-        status: { $ref: "#/components/schemas/RequestPatchExplainStatus" }
-        reason: { type: [string, "null"] }
-    RequestPatchEffectiveRule:
-      type: object
-      additionalProperties: false
-      required: [placement, target, operation, value_json, source_variant_id, source_rule_id, source_origin, overridden_rule_ids, description]
-      properties:
-        placement: { $ref: "#/components/schemas/RequestPatchPlacement" }
-        target: { type: string }
-        operation: { $ref: "#/components/schemas/RequestPatchOperation" }
-        value_json: { type: [string, "null"] }
-        source_variant_id: { type: integer, format: int64 }
-        source_rule_id: { type: integer, format: int64 }
-        source_origin: { $ref: "#/components/schemas/RequestPatchVariantOrigin" }
-        overridden_rule_ids:
-          type: array
-          items: { type: integer, format: int64 }
-        description: { type: [string, "null"] }
-    RequestPatchExplainEntry:
-      type: object
-      additionalProperties: false
-      required: [rule, origin, status, effective_rule_id, conflict_with_rule_ids, message]
-      properties:
-        rule: { $ref: "#/components/schemas/RequestPatchCacheRule" }
-        origin: { $ref: "#/components/schemas/RequestPatchVariantOrigin" }
-        status: { $ref: "#/components/schemas/RequestPatchExplainStatus" }
-        effective_rule_id: { type: [integer, "null"], format: int64 }
-        conflict_with_rule_ids:
-          type: array
-          items: { type: integer, format: int64 }
-        message: { type: [string, "null"] }
-    RequestPatchConflict:
-      type: object
-      additionalProperties: false
-      required: [lower_priority_variant_id, higher_priority_variant_id, lower_priority_origin, higher_priority_origin, placement, lower_priority_target, higher_priority_target, reason]
-      properties:
-        lower_priority_variant_id: { type: integer, format: int64 }
-        higher_priority_variant_id: { type: integer, format: int64 }
-        lower_priority_origin: { $ref: "#/components/schemas/RequestPatchVariantOrigin" }
-        higher_priority_origin: { $ref: "#/components/schemas/RequestPatchVariantOrigin" }
-        placement: { $ref: "#/components/schemas/RequestPatchPlacement" }
-        lower_priority_target: { type: string }
-        higher_priority_target: { type: string }
-        reason: { type: string }
-    RequestPatchEvaluation:
-      type: object
-      additionalProperties: false
-      required: [source_id, model_id, suffix, layers, effective_rules, explain, conflicts, has_conflicts, exposed_in_models, executable, failure_reason]
-      properties:
-        source_id: { type: integer, format: int64 }
-        model_id: { type: [integer, "null"], format: int64 }
-        suffix: { type: [string, "null"] }
-        layers:
-          type: array
-          minItems: 4
-          maxItems: 4
-          items: { $ref: "#/components/schemas/RequestPatchLayerState" }
-        effective_rules:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchEffectiveRule" }
-        explain:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchExplainEntry" }
-        conflicts:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchConflict" }
-        has_conflicts: { type: boolean }
-        exposed_in_models: { type: boolean }
-        executable: { type: boolean }
-        failure_reason: { type: [string, "null"] }
-    RequestPatchPreviewData:
-      type: object
-      additionalProperties: false
-      required: [historical_snapshot, preview, evaluation]
-      properties:
-        historical_snapshot: { type: boolean, const: false }
-        preview: { $ref: "#/components/schemas/RequestPatchVariantPreview" }
-        evaluation:
-          oneOf:
-            - $ref: "#/components/schemas/RequestPatchEvaluation"
-            - type: "null"
-    RequestPatchExplainData:
-      type: object
-      additionalProperties: false
-      required: [historical_snapshot, source_id, model_id, suffix, evaluation]
-      properties:
-        historical_snapshot: { type: boolean, const: false }
-        source_id: { type: integer, format: int64 }
-        model_id: { type: [integer, "null"], format: int64 }
-        suffix: { type: [string, "null"] }
-        evaluation: { $ref: "#/components/schemas/RequestPatchEvaluation" }
-    ModelDetail:
-      type: object
-      additionalProperties: false
-      required: [model, request_patch_variants, source_config]
-      properties:
-        model: { $ref: "#/components/schemas/Model" }
-        request_patch_variants:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchVariantAggregate" }
-        source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
-    ProviderModelDetail:
-      allOf:
-        - $ref: "#/components/schemas/ModelDetail"
-    SourceImpactAction:
-      type: string
-      enum: [DISABLE, DELETE, SET_DEFAULT, UNSET_DEFAULT]
-    SourceImpactRequest:
-      type: object
-      additionalProperties: false
-      required: [action]
-      properties:
-        action: { $ref: "#/components/schemas/SourceImpactAction" }
-    SourceImpactProtocolSummary:
-      type: object
-      additionalProperties: false
-      required: [downstream_protocol, selection_changed_count, would_become_unselectable_count]
-      properties:
-        downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
-        selection_changed_count: { type: integer, minimum: 0 }
-        would_become_unselectable_count: { type: integer, minimum: 0 }
-    SourceImpactReport:
-      type: object
-      additionalProperties: false
-      required: [action, provider_id, source_id, inherit_all_model_count, explicit_binding_model_count, explicit_default_model_count, protocols]
-      properties:
-        action: { $ref: "#/components/schemas/SourceImpactAction" }
-        provider_id: { type: integer, format: int64 }
-        source_id: { type: integer, format: int64 }
-        inherit_all_model_count: { type: integer, minimum: 0 }
-        explicit_binding_model_count: { type: integer, minimum: 0 }
-        explicit_default_model_count: { type: integer, minimum: 0 }
-        protocols:
-          type: array
-          minItems: 4
-          maxItems: 4
-          items: { $ref: "#/components/schemas/SourceImpactProtocolSummary" }
-    BootstrapCheckResult:
-      type: object
-      additionalProperties: false
-      required: [status, message]
-      properties:
-        status: { type: string, enum: [success, failed, check_skipped] }
-        message: { type: string }
-    ProviderBootstrapResult:
-      type: object
-      additionalProperties: false
-      required: [provider, created_key, created_model, provider_name, provider_key, check_result]
-      properties:
-        provider: { $ref: "#/components/schemas/ProviderAggregate" }
-        created_key: { $ref: "#/components/schemas/ProviderKeySummary" }
-        created_model: { $ref: "#/components/schemas/Model" }
-        provider_name: { type: string }
-        provider_key: { type: string }
-        check_result:
-          anyOf:
-            - $ref: "#/components/schemas/BootstrapCheckResult"
-            - type: "null"
-    ProviderKeyCreate:
-      type: object
-      additionalProperties: false
-      required: [api_key]
-      properties:
-        api_key: { type: string, minLength: 1 }
-        description: { type: [string, "null"] }
-    ProviderKeyReplace:
-      type: object
-      additionalProperties: false
-      required: [api_key]
-      properties:
-        api_key: { type: string, minLength: 1 }
-    ProviderKeyMetadataUpdate:
-      type: object
-      additionalProperties: false
-      required: [description, is_enabled]
-      properties:
-        description: { type: [string, "null"] }
-        is_enabled: { type: boolean }
-    ProviderKeySummary:
-      type: object
-      additionalProperties: false
-      required: [id, provider_id, description, key_prefix, key_last4, is_enabled, created_at, updated_at]
-      properties:
-        id: { type: integer, format: int64 }
-        provider_id: { type: integer, format: int64 }
-        description: { type: [string, "null"] }
-        key_prefix: { type: string }
-        key_last4: { type: string }
-        is_enabled: { type: boolean }
-        created_at: { type: integer, format: int64 }
-        updated_at: { type: integer, format: int64 }
-    ProviderKeyReveal:
-      allOf:
-        - $ref: "#/components/schemas/ProviderKeySummary"
-        - type: object
-          required: [api_key]
-          properties:
-            api_key: { type: string }
-    ModelEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ModelResponse" }
-    ModelListEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data:
-          type: array
-          items: { $ref: "#/components/schemas/ModelResponse" }
-    ModelSummaryListEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data:
-          type: array
-          items: { $ref: "#/components/schemas/ModelSummary" }
-    ModelCoreEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/Model" }
-    ModelDetailEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ModelDetail" }
-    RequestPatchVariantListEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/RequestPatchVariantListData" }
-    RequestPatchModelOverviewEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ModelRequestPatchOverviewData" }
-    RequestPatchVariantAggregateEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/RequestPatchVariantAggregate" }
-    RequestPatchPreviewEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/RequestPatchPreviewData" }
-    RequestPatchExplainEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/RequestPatchExplainData" }
-    ModelSourceConfigEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
-    ModelSourceExplainEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ModelSourceExplain" }
-    SourceImpactEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/SourceImpactReport" }
-    ProviderAggregateEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ProviderAggregate" }
-    ProviderAggregateListEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data:
-          type: array
-          items: { $ref: "#/components/schemas/ProviderAggregate" }
-    ProviderDetail:
-      type: object
-      additionalProperties: false
-      required: [provider, models, provider_keys, request_patch_variants]
-      properties:
-        provider: { $ref: "#/components/schemas/ProviderAggregate" }
-        models:
-          type: array
-          items: { $ref: "#/components/schemas/ProviderModelDetail" }
-        provider_keys:
-          type: array
-          items: { $ref: "#/components/schemas/ProviderKeySummary" }
-        request_patch_variants:
-          type: array
-          items: { $ref: "#/components/schemas/RequestPatchVariantAggregate" }
-    ProviderDetailEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ProviderDetail" }
-    ProviderDetailListEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data:
-          type: array
-          items: { $ref: "#/components/schemas/ProviderDetail" }
-    ProviderSummaryListEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data:
-          type: array
-          items: { $ref: "#/components/schemas/ProviderSummary" }
-    ProviderBootstrapEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ProviderBootstrapResult" }
-    UpstreamSourceEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/UpstreamSource" }
-    SourceEvidenceEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/SourceEvidence" }
-    ProviderKeySummaryEnvelope:
-      type: object
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ProviderKeySummary" }
-    ProviderKeyListEnvelope:
-      type: object
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data:
-          type: array
-          items: { $ref: "#/components/schemas/ProviderKeySummary" }
-    ProviderKeyRevealEnvelope:
-      type: object
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ProviderKeyReveal" }
-    EmptyEnvelope:
-      type: object
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { type: "null" }
-    Error:
-      type: object
+      additionalProperties: true
       required: [code, msg]
       properties:
         code: { type: integer }
+        symbol: { type: string }
         msg: { type: string }
+  pathItems:
+    ProviderPatches:
+      parameters: [{ $ref: "#/components/parameters/ProviderRouteId" }]
+      get: { operationId: listProviderRequestPatches, responses: { "200": { $ref: "#/components/responses/DataObject" } } }
+      post:
+        operationId: createProviderRequestPatch
+        requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RequestPatchVariantInput" } } } }
+        responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" }, "503": { $ref: "#/components/responses/ManagerError" } }
+    ModelPatches:
+      parameters: [{ $ref: "#/components/parameters/ProviderRouteId" }, { $ref: "#/components/parameters/ModelRouteId" }]
+      get: { operationId: listModelRequestPatches, responses: { "200": { $ref: "#/components/responses/DataObject" } } }
+      post:
+        operationId: createModelRequestPatch
+        requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RequestPatchVariantInput" } } } }
+        responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" }, "503": { $ref: "#/components/responses/ManagerError" } }
+    PatchExplain:
+      get:
+        operationId: explainRequestPatch
+        description: Current effective plan with real Registry identity and rule versions; no historical_snapshot or derived rule timestamps.
+        parameters:
+          - { name: request_contract, in: query, required: true, schema: { $ref: "#/components/schemas/PatchRequestContractId" } }
+          - { name: suffix, in: query, required: false, schema: { type: string } }
+        responses: { "200": { $ref: "#/components/responses/DataObject" } }
+    PatchVariant:
+      parameters: [{ $ref: "#/components/parameters/VariantId" }]
+      put:
+        operationId: replaceRequestPatch
+        description: Replace the current configuration. Re-enabling the same root preserves its rules and does not implicitly restore model exposure.
+        requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RequestPatchVariantInput" } } } }
+        responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" }, "503": { $ref: "#/components/responses/ManagerError" } }
+      delete:
+        operationId: deleteRequestPatch
+        description: Delete this current configuration without a body. Deleting a model configuration restores Provider inheritance.
+        responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" }, "503": { $ref: "#/components/responses/ManagerError" } }
   responses:
-    Model:
-      description: Model core and batched Source Config summary.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
+    ChannelDefinitions:
+      description: Code-owned Channel definitions in ChannelType order; the client renders typed controls from this response and never invents defaults.
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/ModelEnvelope" }
-    ModelList:
-      description: Model rows with batched Source Config summaries.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
+          schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: "#/components/schemas/ChannelDefinition" } } } }
+    Provider:
+      description: Current Provider aggregate
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/ModelListEnvelope" }
-    ModelSummaryList:
-      description: Model summary rows with batched Source Config summaries.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
+          schema: { type: object, required: [data], properties: { data: { type: object } } }
+    DataObject:
+      description: Authenticated Manager data envelope
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/ModelSummaryListEnvelope" }
-    ModelCore:
-      description: Updated Model core without Source Config mutation.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
+          schema: { type: object, required: [data], properties: { data: { type: object } } }
+    DataArray:
+      description: Authenticated Manager list envelope
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/ModelCoreEnvelope" }
-    ModelDetail:
-      description: Model detail with request patch diagnostics and Source Config summary.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ModelDetailEnvelope" }
-    RequestPatchVariantList:
-      description: Active Source or Model+Source Request Patch Variant aggregates, including zero-rule disabled tombstones.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/RequestPatchVariantListEnvelope" }
-    RequestPatchModelOverview:
-      description: Active Model-owned Request Patch Variant aggregates and bounded counts.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/RequestPatchModelOverviewEnvelope" }
-    RequestPatchVariantAggregate:
-      description: Persisted Request Patch Variant aggregate with its owned Rules.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/RequestPatchVariantAggregateEnvelope" }
-    RequestPatchPreview:
-      description: Side-effect-free Request Patch validation, danger confirmation, conflict, and impact preview.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/RequestPatchPreviewEnvelope" }
-    RequestPatchExplain:
-      description: Side-effect-free bounded four-layer Request Patch evaluation and explanation.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/RequestPatchExplainEnvelope" }
-    ModelSourceConfig:
-      description: Complete visible Model Source Config summary; deleted Sources are omitted.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ModelSourceConfigEnvelope" }
-    ModelSourceExplain:
-      description: Deterministic four-protocol Source selection explanation with bounded trace and failure reasons.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ModelSourceExplainEnvelope" }
-    SourceImpact:
-      description: Bounded Source mutation impact counts by mode and downstream protocol.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/SourceImpactEnvelope" }
-    ProviderAggregate:
-      description: Logical Provider with zero-to-many nested Upstream Sources.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderAggregateEnvelope" }
-    ProviderAggregateList:
-      description: Logical Providers with zero-to-many nested Upstream Sources each.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderAggregateListEnvelope" }
-    ProviderSummaryList:
-      description: Provider summaries with Source counts and optional default metadata.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderSummaryListEnvelope" }
-    ProviderDetail:
-      description: Provider aggregate detail with active Models, Provider credential summaries, and request patch summaries.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderDetailEnvelope" }
-    ProviderDetailList:
-      description: Provider aggregate detail list used by management and Record Source selectors.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderDetailListEnvelope" }
-    ProviderBootstrap:
-      description: Atomically bootstrapped Provider aggregate, Provider credential summary, model, and optional check result.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderBootstrapEnvelope" }
-    SourceEvidence:
-      description: Exact Source addressed by the Provider check.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/SourceEvidenceEnvelope" }
-    UpstreamSource:
-      description: Complete active or soft-deleted Source record identified only by source_id.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/UpstreamSourceEnvelope" }
-    ProviderKeyList:
-      description: Safe provider key summaries without plaintext or encrypted secret fields.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderKeyListEnvelope" }
-    ProviderKeySummary:
-      description: Safe provider key summary without plaintext or encrypted secret fields.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderKeySummaryEnvelope" }
-    ProviderKeyReveal:
-      description: Provider credential plaintext returned only by POST Reveal.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ProviderKeyRevealEnvelope" }
-    Empty:
-      description: Mutation completed.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/EmptyEnvelope" }
-    ProviderSecretUnavailable:
-      description: Stored provider credential cannot be safely decrypted.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema:
-            allOf:
-              - $ref: "#/components/schemas/Error"
-              - properties:
-                  code: { const: 1005 }
+          schema: { type: object, required: [data], properties: { data: { type: array, items: { type: object } } } }
     ManagerError:
-      description: Stable manager command, authentication, or sensitive TOTP error.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      description: Stable Manager error envelope
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-    ProviderRevealConflict:
-      description: Either the stored provider credential is unavailable or the current secret-governance reauthentication grant is stale or replayed.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/Error"
-    RuntimeRefreshFailed:
-      description: The database mutation committed, but the provider is fail-closed because a trustworthy runtime refresh failed. Do not replay automatically.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema:
-            allOf:
-              - $ref: "#/components/schemas/Error"
-              - properties:
-                  code: { const: 1201 }
+          schema: { $ref: "#/components/schemas/ManagerError" }

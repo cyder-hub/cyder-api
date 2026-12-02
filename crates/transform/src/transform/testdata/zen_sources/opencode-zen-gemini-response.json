@@ -1,0 +1,19 @@
+{
+  "_fixture": "synthetic OpenCode Zen native generateContent response",
+  "_source": "https://opencode.ai/docs/en/zen/ ; pinned source 8bf288ecb15263f6a6bf4a82fa806975c6261046",
+  "candidates": [
+    {
+      "content": { "role": "model", "parts": [{ "text": "Synthetic Zen answer." }] },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "modelVersion": "example-vendor/example-chat-model",
+  "responseId": "zen-gemini-synthetic-0001",
+  "usageMetadata": {
+    "promptTokenCount": 40,
+    "candidatesTokenCount": 12,
+    "totalTokenCount": 52,
+    "cachedContentTokenCount": 8
+  }
+}

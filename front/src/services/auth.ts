@@ -3,56 +3,68 @@ import type { AxiosRequestConfig } from "axios";
 import { request } from "./http";
 import type {
   LogoutAllResult,
-  ManagerAuthAccess,
+  UserAuthAccess,
   ManagerBootstrapStatus,
-  ManagerPasswordLoginResult,
+  UserPasswordLoginResult,
   ManagerReauthRequest,
   ManagerReauthStatus,
-  ManagerTotpLifecycleResult,
-  ManagerTotpRecoveryResult,
-  ManagerTotpRecoverySetup,
-  ManagerTotpSetup,
-  ManagerTotpStatus,
+  UserTotpLifecycleResult,
+  UserTotpRecoveryResult,
+  UserTotpRecoverySetup,
+  UserTotpSetup,
+  UserTotpStatus,
 } from "./types";
 import { createAuthSessionActions } from "./authSession";
+import { configurePerformanceClient } from "./performance.ts";
 import { createAuthCoordination } from "./authCoordination";
-import { navigateToManagerLogin, registerAuthRecovery } from "./authRuntime";
+import { navigateForSubject, navigateToManagerLogin, registerAuthRecovery } from "./authRuntime";
 import {
   clearAccessToken,
-  clearLegacyAuthStorage,
   getAccessToken,
   setAccessToken,
 } from "./authTokens";
-import { sensitiveTotpRequestConfig } from "./sensitiveTotp";
+import { assertAccountGeneration, currentAccountGeneration } from "./accountScope";
 
 let coordination: ReturnType<typeof createAuthCoordination> | null = null;
 
-export function requestAccess(): Promise<ManagerAuthAccess> {
-  return request.post("/ai/manager/api/auth/access", {});
+export function requestAccess(): Promise<UserAuthAccess> {
+  return request.post("/api/auth/access", {}, noAuthRetry);
 }
 
-export function reauthenticateManager(
+export function reauthenticateUser(
   payload: ManagerReauthRequest,
 ): Promise<ManagerReauthStatus> {
-  return request.post(
-    "/ai/manager/api/auth/reauth",
-    payload,
-    noAuthRetry,
-  );
+  return request.post<{ approval_ticket: string; expires_in: number }, { approval_ticket: string; expires_in: number }>(
+    "/api/auth/reauth", payload, noAuthRetry,
+  ).then((result) => ({
+    ...result,
+    scope: payload.scope,
+    method: payload.method,
+    verified_until: Math.floor(Date.now() / 1000) + result.expires_in,
+  }));
+}
+
+function withUserApproval<T>(payload: ManagerReauthRequest, action: (ticket: string) => Promise<T>): Promise<T> {
+  const generation = currentAccountGeneration();
+  return reauthenticateUser(payload).then(({ approval_ticket }) => {
+    assertAccountGeneration(generation);
+    return action(approval_ticket);
+  });
 }
 
 export function loginWithPassword(
+  username: string,
   password: string,
-): Promise<ManagerPasswordLoginResult> {
-  return request.post("/ai/manager/api/auth/login/password", { password });
+): Promise<UserPasswordLoginResult> {
+  return request.post("/api/auth/login/password", { username, password }, noAuthRetry);
 }
 
 export function loginWithTotp(
   loginChallenge: string,
   totpCode: string,
-): Promise<ManagerAuthAccess> {
+): Promise<UserAuthAccess> {
   return request.post(
-    "/ai/manager/api/auth/login/totp",
+    "/api/auth/login/totp",
     {
       login_challenge: loginChallenge,
       totp_code: totpCode,
@@ -62,12 +74,14 @@ export function loginWithTotp(
 }
 
 export function startTotpRecovery(
+  username: string,
   password: string,
   recoveryCode: string,
-): Promise<ManagerTotpRecoverySetup> {
+): Promise<UserTotpRecoverySetup> {
   return request.post(
-    "/ai/manager/api/auth/recovery/start",
+    "/api/auth/recovery/start",
     {
+      username,
       password,
       recovery_code: recoveryCode,
     },
@@ -76,37 +90,32 @@ export function startTotpRecovery(
 }
 
 export function confirmTotpRecovery(
-  recoveryChallenge: string,
+  setupChallenge: string,
   totpCode: string,
-): Promise<ManagerTotpRecoveryResult> {
+): Promise<UserTotpRecoveryResult> {
   return request.post(
-    "/ai/manager/api/auth/recovery/confirm",
+    "/api/auth/recovery/confirm",
     {
-      recovery_challenge: recoveryChallenge,
+      setup_challenge: setupChallenge,
       totp_code: totpCode,
     },
     noAuthRetry,
   );
 }
 
-export function getTotpStatus(): Promise<ManagerTotpStatus> {
-  return request.get("/ai/manager/api/auth/totp/status");
-}
-
 export function startTotpEnrollment(
   currentPassword: string,
-): Promise<ManagerTotpSetup> {
-  return request.post("/ai/manager/api/auth/totp/enroll/start", {
-    current_password: currentPassword,
-  });
+): Promise<UserTotpSetup> {
+  return withUserApproval({ scope: "totp_manage", method: "password", password: currentPassword },
+    (approval_ticket) => request.post("/api/auth/totp/enroll/start", { approval_ticket }, noAuthRetry));
 }
 
 export function confirmTotpEnrollmentRequest(
   setupChallenge: string,
   totpCode: string,
-): Promise<ManagerTotpLifecycleResult> {
+): Promise<UserTotpLifecycleResult> {
   return request.post(
-    "/ai/manager/api/auth/totp/enroll/confirm",
+    "/api/auth/totp/enroll/confirm",
     {
       setup_challenge: setupChallenge,
       totp_code: totpCode,
@@ -116,22 +125,18 @@ export function confirmTotpEnrollmentRequest(
 }
 
 export function startTotpReplacement(
-  currentPassword: string,
   currentTotpCode: string,
-): Promise<ManagerTotpSetup> {
-  return request.post(
-    "/ai/manager/api/auth/totp/replace/start",
-    { current_password: currentPassword },
-    sensitiveTotpRequestConfig(currentTotpCode),
-  );
+): Promise<UserTotpSetup> {
+  return withUserApproval({ scope: "totp_manage", method: "totp", totp_code: currentTotpCode },
+    (approval_ticket) => request.post("/api/auth/totp/replace/start", { approval_ticket }, noAuthRetry));
 }
 
 export function confirmTotpReplacementRequest(
   setupChallenge: string,
   totpCode: string,
-): Promise<ManagerTotpLifecycleResult> {
+): Promise<UserTotpLifecycleResult> {
   return request.post(
-    "/ai/manager/api/auth/totp/replace/confirm",
+    "/api/auth/totp/replace/confirm",
     {
       setup_challenge: setupChallenge,
       totp_code: totpCode,
@@ -141,54 +146,54 @@ export function confirmTotpReplacementRequest(
 }
 
 export function disableTotpRequest(
-  currentPassword: string,
   currentTotpCode: string,
-): Promise<ManagerTotpLifecycleResult> {
-  return request.post(
-    "/ai/manager/api/auth/totp/disable",
-    { current_password: currentPassword },
-    sensitiveTotpRequestConfig(currentTotpCode),
-  );
+): Promise<UserTotpLifecycleResult> {
+  return withUserApproval({ scope: "totp_manage", method: "totp", totp_code: currentTotpCode },
+    (approval_ticket) => request.post("/api/auth/totp/disable", { approval_ticket }, noAuthRetry));
 }
 
 export function getBootstrapStatus(): Promise<ManagerBootstrapStatus> {
-  return request.get("/ai/manager/api/auth/bootstrap/status");
+  return request.get("/api/auth/bootstrap/status");
 }
 
 export function bootstrapWithPassword(
   password: string,
-): Promise<ManagerAuthAccess> {
-  return request.post("/ai/manager/api/auth/bootstrap", { password });
+): Promise<UserAuthAccess> {
+  return request.post("/api/auth/bootstrap", { password }, noAuthRetry);
 }
 
-export function rotateManagerPassword(
+export function rotateUserPassword(
   currentPassword: string,
   newPassword: string,
   totpCode?: string,
-): Promise<ManagerAuthAccess> {
-  return request.post(
-    "/ai/manager/api/auth/password/rotate",
-    {
-      current_password: currentPassword,
-      new_password: newPassword,
-    },
-    totpCode ? sensitiveTotpRequestConfig(totpCode) : undefined,
-  );
+): Promise<UserAuthAccess> {
+  const credential: ManagerReauthRequest = totpCode
+    ? { scope: "change_password", method: "totp", totp_code: totpCode }
+    : { scope: "change_password", method: "password", password: currentPassword };
+  return withUserApproval(credential, (approval_ticket) => request.post(
+    "/api/me/password",
+    { current_password: currentPassword, new_password: newPassword, approval_ticket },
+    noAuthRetry,
+  ));
 }
 
-export function logoutRequest(): Promise<void> {
-  return request.post("/ai/manager/api/auth/logout", {});
+export function logoutRequest(token: string): Promise<void> {
+  return request.post("/api/auth/logout", {}, {
+    ...noAuthRetry,
+    headers: { Authorization: `Bearer ${token}` },
+  });
 }
 
 export function logoutAllRequest(
   currentPassword: string,
   totpCode?: string,
 ): Promise<LogoutAllResult> {
-  return request.post(
-    "/ai/manager/api/auth/logout_all",
-    { current_password: currentPassword },
-    totpCode ? sensitiveTotpRequestConfig(totpCode) : noAuthRetry,
-  );
+  const credential: ManagerReauthRequest = totpCode
+    ? { scope: "logout_all", method: "totp", totp_code: totpCode }
+    : { scope: "logout_all", method: "password", password: currentPassword };
+  return withUserApproval(credential, (approval_ticket) => request.post(
+    "/api/auth/logout_all", { approval_ticket }, noAuthRetry,
+  ));
 }
 
 const authSession = createAuthSessionActions({
@@ -196,8 +201,8 @@ const authSession = createAuthSessionActions({
   getAccessToken,
   setAccessToken,
   clearAccessToken,
-  clearLegacyAuthStorage,
   requestAccess,
+  getTotpStatusRequest: () => request.get<UserTotpStatus, UserTotpStatus>("/api/auth/totp/status"),
   loginWithPassword,
   loginWithTotp,
   startTotpRecovery,
@@ -206,24 +211,34 @@ const authSession = createAuthSessionActions({
   confirmTotpReplacementRequest,
   disableTotpRequest,
   bootstrapWithPassword,
-  rotateManagerPassword,
+  rotateUserPassword,
   logoutRequest,
   logoutAllRequest,
   announceSessionChanged: () => coordination?.announceSessionChanged(),
   announceSessionRevoked: () => coordination?.announceSessionRevoked(),
   onSessionRevoked: navigateToManagerLogin,
+  onPerformanceSettings: configurePerformanceClient,
+  onSubjectInstalled: (subject, changed) => {
+    coordination?.markVerified();
+    if (changed) navigateForSubject(subject);
+  },
 });
 
 export const {
+  getTotpStatus,
   restoreSession,
   recoverAccess,
   invalidateAccessRecovery,
   revokeLocalSession,
+  clearForPeerSessionChange,
   revokeAndAnnounce,
   login,
   completeTotpLogin,
   startRecovery,
   confirmRecovery,
+  finishRecovery,
+  pendingRecoveryCodes,
+  discardPendingRecovery,
   confirmTotpEnrollment,
   confirmTotpReplacement,
   disableTotp,
@@ -244,9 +259,14 @@ export function startAuthCoordination(): void {
     recoverAccess,
     invalidateAccessRecovery,
     revokeLocalSession,
+    clearForPeerSessionChange,
   });
 }
 
 export function announceAuthorizationChanged(): void {
   coordination?.announceAuthorizationChanged();
+}
+
+export function recheckAuthVerification(): void {
+  coordination?.recheck();
 }

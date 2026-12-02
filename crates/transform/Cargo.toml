@@ -1,0 +1,31 @@
+[package]
+name = "cyder-transform"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.22.1"
+bytes = { workspace = true }
+chrono = { workspace = true }
+cyder-domain = { workspace = true }
+cyder-tools = { version = "0.1.2", features = ["auth"] }
+reqwest = { version = "0.12.23", features = ["json", "rustls-tls", "stream"], default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.24.0"
+
+[[bench]]
+name = "transform_benchmark"
+path = "benches/transform_benchmark.rs"
+harness = false
+
+[[bench]]
+name = "sensitive_content"
+path = "benches/sensitive_content.rs"
+harness = false

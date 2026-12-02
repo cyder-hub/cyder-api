@@ -1,13 +1,72 @@
 use axum::http::{HeaderMap, HeaderName};
 use chrono::Utc;
+use std::{
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
 use uuid::Uuid;
 
-use super::ResponseVisibilityTracker;
+use super::{ProxyCancellationContext, ResponseVisibilityTracker};
+use crate::logging::RequestObservationContext;
+#[cfg(test)]
+use crate::logging::TestEventObserver;
+use crate::service::lifecycle::ProxyRequestGuard;
+use crate::service::metrics::process::ProcessMetrics;
+use crate::service::request_evidence::RequestEvidenceHandle;
+use cyder_domain::enums::{DownstreamProtocol, RequestOperation, RequestStreamMode};
 
 pub(crate) const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 pub(crate) const X_CLIENT_REQUEST_ID: HeaderName = HeaderName::from_static("x-client-request-id");
 
 const MAX_CLIENT_REQUEST_ID_LEN: usize = 64;
+
+#[derive(Clone)]
+pub(crate) struct ProxyRequestControl {
+    cancellation: ProxyCancellationContext,
+}
+
+impl std::fmt::Debug for ProxyRequestControl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProxyRequestControl")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProxyRequestControl {
+    pub(crate) fn new(guard: ProxyRequestGuard) -> Self {
+        let cancellation = ProxyCancellationContext::from_request_guard(guard);
+        Self { cancellation }
+    }
+
+    pub(crate) fn with_request_cancellation(
+        guard: ProxyRequestGuard,
+        cancellation: ProxyCancellationContext,
+    ) -> Self {
+        Self {
+            cancellation: cancellation.with_request_guard(guard),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_cancellation(
+        guard: ProxyRequestGuard,
+        cancellation: ProxyCancellationContext,
+    ) -> Self {
+        Self::with_request_cancellation(guard, cancellation)
+    }
+
+    pub(crate) fn cancellation(&self) -> ProxyCancellationContext {
+        self.cancellation.clone()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProxyRouteMetadata {
+    pub(crate) operation: Option<RequestOperation>,
+    pub(crate) downstream_protocol: DownstreamProtocol,
+    pub(crate) initial_stream_mode: RequestStreamMode,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RequestId(String);
@@ -19,6 +78,11 @@ impl RequestId {
 
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_value(value: &str) -> Self {
+        Self(value.to_string())
     }
 }
 
@@ -69,90 +133,140 @@ impl std::fmt::Display for ClientRequestId {
 #[derive(Clone, Debug)]
 pub(crate) struct ProxyRequestContext {
     pub(crate) request_id: RequestId,
+    observation: Arc<RequestObservationContext>,
     pub(crate) client_request_id: Option<ClientRequestId>,
     pub(crate) received_at_ms: i64,
+    pub(crate) received_at_instant: Instant,
     pub(crate) response_visibility: ResponseVisibilityTracker,
+    request_control: OnceLock<ProxyRequestControl>,
+    evidence: OnceLock<RequestEvidenceHandle>,
+    route_metadata: OnceLock<ProxyRouteMetadata>,
 }
 
 impl ProxyRequestContext {
+    #[cfg(test)]
     pub(crate) fn from_headers(headers: &HeaderMap) -> Self {
+        Self::from_headers_with_process_metrics(
+            headers,
+            DownstreamProtocol::Openai,
+            Arc::new(ProcessMetrics::new(false)),
+        )
+    }
+
+    pub(crate) fn from_headers_with_process_metrics(
+        headers: &HeaderMap,
+        downstream_protocol: DownstreamProtocol,
+        process_metrics: Arc<ProcessMetrics>,
+    ) -> Self {
+        let request_id = RequestId::new();
+        let observation = Arc::new(RequestObservationContext::new_with_process_metrics(
+            request_id.clone(),
+            downstream_protocol,
+            process_metrics,
+        ));
+        Self::from_parts(headers, request_id, observation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_headers_with_test_observer(
+        headers: &HeaderMap,
+        observer: TestEventObserver,
+    ) -> Self {
+        Self::from_headers_with_test_observer_and_process_metrics(
+            headers,
+            DownstreamProtocol::Openai,
+            Arc::new(ProcessMetrics::new(false)),
+            observer,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_headers_with_test_observer_and_process_metrics(
+        headers: &HeaderMap,
+        downstream_protocol: DownstreamProtocol,
+        process_metrics: Arc<ProcessMetrics>,
+        observer: TestEventObserver,
+    ) -> Self {
+        let request_id = RequestId::new();
+        let observation = Arc::new(
+            RequestObservationContext::with_test_observer_and_process_metrics(
+                request_id.clone(),
+                downstream_protocol,
+                process_metrics,
+                observer,
+            ),
+        );
+        Self::from_parts(headers, request_id, observation)
+    }
+
+    fn from_parts(
+        headers: &HeaderMap,
+        request_id: RequestId,
+        observation: Arc<RequestObservationContext>,
+    ) -> Self {
         Self {
-            request_id: RequestId::new(),
+            request_id,
+            observation,
             client_request_id: ClientRequestId::from_headers(headers),
             received_at_ms: Utc::now().timestamp_millis(),
+            received_at_instant: Instant::now(),
             response_visibility: ResponseVisibilityTracker::new(),
-        }
-    }
-}
-
-pub(super) fn derive_request_operation_kind(request_path: &str) -> String {
-    let normalized_path = request_path.trim_end_matches('/');
-    if normalized_path.ends_with("/chat/completions") {
-        "chat_completions_create".to_string()
-    } else if normalized_path.ends_with("/responses") {
-        "responses_create".to_string()
-    } else if normalized_path.ends_with("/messages") {
-        "messages_create".to_string()
-    } else if normalized_path.ends_with("/embeddings") {
-        "embeddings".to_string()
-    } else if normalized_path.ends_with("/rerank") {
-        "rerank".to_string()
-    } else if normalized_path.ends_with("/models") {
-        "models_list".to_string()
-    } else {
-        normalized_path
-            .rsplit('/')
-            .next()
-            .filter(|segment| !segment.is_empty())
-            .map(path_segment_to_operation_kind)
-            .unwrap_or_else(|| "request".to_string())
-    }
-}
-
-fn path_segment_to_operation_kind(segment: &str) -> String {
-    if let Some((_, action)) = segment.split_once(':') {
-        camel_case_to_snake_case(action)
-    } else {
-        segment
-            .chars()
-            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-            .collect()
-    }
-}
-
-fn camel_case_to_snake_case(value: &str) -> String {
-    let mut normalized = String::with_capacity(value.len());
-    let mut prev_is_lower_or_digit = false;
-
-    for ch in value.chars() {
-        if ch.is_ascii_uppercase() {
-            if prev_is_lower_or_digit && !normalized.ends_with('_') {
-                normalized.push('_');
-            }
-            normalized.push(ch.to_ascii_lowercase());
-            prev_is_lower_or_digit = false;
-        } else if ch.is_ascii_alphanumeric() {
-            normalized.push(ch.to_ascii_lowercase());
-            prev_is_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-        } else if !normalized.ends_with('_') {
-            normalized.push('_');
-            prev_is_lower_or_digit = false;
+            request_control: OnceLock::new(),
+            evidence: OnceLock::new(),
+            route_metadata: OnceLock::new(),
         }
     }
 
-    normalized.trim_matches('_').to_string()
+    pub(crate) fn observation(&self) -> Arc<RequestObservationContext> {
+        Arc::clone(&self.observation)
+    }
+
+    pub(crate) fn attach_request_control(&self, control: ProxyRequestControl) -> bool {
+        self.request_control.set(control).is_ok()
+    }
+
+    pub(crate) fn request_control(&self) -> Option<ProxyRequestControl> {
+        self.request_control.get().cloned()
+    }
+
+    pub(crate) fn attach_evidence(&self, evidence: RequestEvidenceHandle) -> bool {
+        self.evidence.set(evidence).is_ok()
+    }
+
+    pub(crate) fn evidence(&self) -> Option<RequestEvidenceHandle> {
+        self.evidence.get().cloned()
+    }
+
+    pub(crate) fn attach_route_metadata(&self, metadata: ProxyRouteMetadata) -> bool {
+        self.route_metadata.set(metadata).is_ok()
+    }
+
+    pub(crate) fn route_metadata(&self) -> Option<ProxyRouteMetadata> {
+        self.route_metadata.get().copied()
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use axum::http::{HeaderMap, HeaderValue};
     use uuid::Version;
 
     use super::{
-        ClientRequestId, MAX_CLIENT_REQUEST_ID_LEN, ProxyRequestContext, RequestId,
-        X_CLIENT_REQUEST_ID, derive_request_operation_kind,
+        ClientRequestId, MAX_CLIENT_REQUEST_ID_LEN, ProxyRequestContext, ProxyRouteMetadata,
+        RequestId, X_CLIENT_REQUEST_ID,
     };
-    use crate::proxy::ResponseVisibility;
+    use {
+        crate::proxy::ResponseVisibility,
+        cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
+        cyder_domain::enums::{DownstreamProtocol, RequestOperation, RequestStreamMode},
+    };
+
+    const OPENAI_CHAT_API: ChannelApiIdentity = ChannelApiIdentity {
+        channel_type: ChannelType::Openai,
+        api_id: ChannelApiId::ChatCompletions,
+    };
 
     #[test]
     fn request_id_is_lowercase_hyphenated_uuid_v4() {
@@ -175,6 +289,11 @@ mod tests {
         );
 
         let context = ProxyRequestContext::from_headers(&headers);
+
+        assert_eq!(
+            context.observation().request_id(),
+            context.request_id.as_str()
+        );
 
         assert_eq!(
             context
@@ -250,18 +369,51 @@ mod tests {
     }
 
     #[test]
-    fn derive_request_operation_kind_covers_common_routes() {
+    fn route_metadata_is_typed_and_attached_only_once() {
+        let context = ProxyRequestContext::from_headers(&HeaderMap::new());
+        let metadata = ProxyRouteMetadata {
+            operation: Some(RequestOperation::Conversation),
+            downstream_protocol: DownstreamProtocol::Responses,
+            initial_stream_mode: RequestStreamMode::Unknown,
+        };
+
+        assert!(context.attach_route_metadata(metadata));
+        assert_eq!(context.route_metadata(), Some(metadata));
+        assert!(!context.attach_route_metadata(ProxyRouteMetadata {
+            operation: None,
+            downstream_protocol: DownstreamProtocol::Openai,
+            initial_stream_mode: RequestStreamMode::NonStreaming,
+        }));
+    }
+
+    #[tokio::test]
+    async fn request_owned_spawn_explicitly_reenters_the_same_observation_scope() {
+        let context = ProxyRequestContext::from_headers(&HeaderMap::new());
+        let observation = context.observation();
+        observation
+            .attach_api_key(11)
+            .expect("API key identity should attach");
+        observation
+            .attach_execution_target(Some(21), 31, 41, OPENAI_CHAT_API)
+            .expect("execution target identity should attach");
+        observation
+            .attach_provider_credential(61)
+            .expect("provider credential identity should attach");
+        let spawned_observation = Arc::clone(&observation);
+
+        let rendered = tokio::spawn(crate::logging::with_request_observation_scope(
+            spawned_observation,
+            async move { crate::__event_message!("proxy.spawned_work").to_string() },
+        ))
+        .await
+        .expect("request-owned task should join");
+
         assert_eq!(
-            derive_request_operation_kind("/openai/v1/chat/completions"),
-            "chat_completions_create"
-        );
-        assert_eq!(
-            derive_request_operation_kind("/responses/v1/responses"),
-            "responses_create"
-        );
-        assert_eq!(
-            derive_request_operation_kind("/gemini/v1beta/models/foo:streamGenerateContent"),
-            "stream_generate_content"
+            rendered,
+            format!(
+                "event=proxy.spawned_work request_id={} api_key_id=11 logical_model_id=21 provider_id=31 model_id=41 channel_type=OPENAI channel_api_id=chat_completions provider_api_key_id=61",
+                context.request_id
+            )
         );
     }
 }

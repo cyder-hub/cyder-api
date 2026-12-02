@@ -6,16 +6,16 @@ import {
   buildRecordListQuery,
 } from "../src/services/query.ts";
 
-test("record list query supports paging and request-level filters", () => {
+test("record list query supports typed filters and opaque keyset paging", () => {
   assert.equal(
     buildRecordListQuery({
-      page: 2,
-      page_size: 25,
-      estimated_cost_nanos_min: 1000,
-      search: "openai",
-      final_error_code: "",
+      cursor: "opaque-cursor",
+      limit: 25,
+      operation: "CONVERSATION",
+      known_token_lower_bound_min: "9007199254740993",
+      error_code: "",
     }),
-    "page=2&page_size=25&estimated_cost_nanos_min=1000&search=openai",
+    "cursor=opaque-cursor&limit=25&operation=CONVERSATION&known_token_lower_bound_min=9007199254740993",
   );
 });
 
@@ -30,5 +30,12 @@ test("provider runtime query keeps window, sort, and only enabled filters", () =
       search: "",
     }),
     "window=1h&status=degraded&sort=latency&direction=desc&only_enabled=true",
+  );
+});
+
+test("historical Key query keeps the full int64 ID without number conversion", () => {
+  assert.equal(
+    buildRecordListQuery({ api_key_id: "9223372036854775807", page: 1, page_size: 50 }),
+    "api_key_id=9223372036854775807&page=1&page_size=50",
   );
 });

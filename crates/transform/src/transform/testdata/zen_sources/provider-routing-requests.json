@@ -1,0 +1,83 @@
+{
+  "_fixture": "OpenRouter provider routing shapes accepted per API and the target-changing forms that are refused",
+  "_source": "https://openrouter.ai/docs/guides/routing/provider-selection",
+  "accepted": {
+    "OPENROUTER_CHAT": {
+      "provider": {
+        "only": ["example-provider"],
+        "order": ["example-provider", "example-backup"],
+        "ignore": ["example-blocked"],
+        "allow_fallbacks": true,
+        "require_parameters": false,
+        "data_collection": "deny",
+        "zdr": true,
+        "sort": "price",
+        "quantizations": ["fp16", "bf16"],
+        "max_price": { "prompt": "1.5", "completion": "2.5", "image": "0.1", "request": "0.01" },
+        "preferred_max_latency": { "p50": 5, "p90": 10 },
+        "preferred_min_throughput": 100
+      }
+    },
+    "OPENROUTER_RESPONSES": {
+      "provider": { "only": ["example-provider"], "allow_fallbacks": false, "require_parameters": true }
+    },
+    "OPENROUTER_MESSAGES": {
+      "provider": { "order": ["example-provider"], "sort": { "by": "throughput", "partition": "none" } }
+    },
+    "OPENROUTER_IMAGES": {
+      "provider": { "only": ["example-provider"], "allow_fallbacks": false, "sort": "latency" }
+    }
+  },
+  "refused": [
+    {
+      "id": "models_target_list",
+      "body": { "models": ["example-vendor/other-model"] },
+      "reason": "the upstream model is frozen by the administrator; the request cannot change the target"
+    },
+    {
+      "id": "route_field",
+      "body": { "route": "fallback" },
+      "reason": "target-changing platform routing is excluded"
+    },
+    {
+      "id": "preset_target_change",
+      "body": { "preset": "example-preset-that-changes-model" },
+      "reason": "presets may change the target and are excluded"
+    },
+    {
+      "id": "hosted_image_generation_tool",
+      "body": { "tools": [{ "type": "openrouter:image_generation" }] },
+      "reason": "platform-hosted tools are not ordinary client functions"
+    },
+    {
+      "id": "hosted_web_search_tool",
+      "body": { "tools": [{ "type": "openrouter:web_search" }] },
+      "reason": "online/server tools are excluded"
+    },
+    {
+      "id": "plugins_field",
+      "body": { "plugins": [{ "id": "web" }] },
+      "reason": "online extension plugins are excluded"
+    },
+    {
+      "id": "web_search_options",
+      "body": { "web_search_options": {} },
+      "reason": "online search extensions are excluded"
+    },
+    {
+      "id": "responses_store_true",
+      "body": { "store": true },
+      "reason": "the platform Responses API has no server-side conversation state"
+    },
+    {
+      "id": "responses_previous_response_id",
+      "body": { "previous_response_id": "resp_previous" },
+      "reason": "a non-null previous_response_id requires platform state that Cyder does not keep"
+    },
+    {
+      "id": "same_named_business_argument_is_not_refused",
+      "body": { "tools": [{ "type": "function", "function": { "name": "echo", "parameters": { "type": "object", "properties": { "models": { "type": "array" }, "plugins": { "type": "array" }, "provider": { "type": "object" } } } } }], "messages": [{ "role": "assistant", "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "echo", "arguments": "{\"models\":[\"x\"],\"plugins\":[],\"provider\":{}}" } }] }] },
+      "reason": "the same names inside business JSON Schema properties or tool arguments must not trigger a refusal"
+    }
+  ]
+}

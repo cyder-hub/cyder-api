@@ -1,0 +1,40 @@
+# Reference external monitoring rules; no product notification targets.
+groups:
+  - name: cyder.reference
+    interval: 30s
+    rules:
+      - alert: CyderMetricsAbsent
+        expr: absent(up{job="cyder-api"})
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Cyder scrape target is absent"}
+      - alert: CyderScrapeUnavailable
+        expr: up{job="cyder-api"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Cyder scrape is unavailable; inspect process, network and dedicated metrics auth"}
+      - alert: CyderTaskCatalogMismatch
+        expr: (count by (job, instance) (cyder_api_supervised_task_state{job="cyder-api"}) != 8) or (up{job="cyder-api"} == 1 unless on(job, instance) count by (job, instance) (cyder_api_supervised_task_state{job="cyder-api"}))
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Cyder fixed task catalog must contain eight entries"}
+      - alert: CyderTaskDegraded
+        expr: cyder_api_supervised_task_state{job="cyder-api",state=~"DEGRADED|FAILED"} == 1
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "A supervised task is degraded or failed"}
+      - alert: CyderMetricSeriesBudgetExhausted
+        expr: cyder_api_prometheus_entity_budget_exceeded{job="cyder-api"} == 1
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Provider/channel metric series budget exhausted; aggregated metrics still apply"}
+      - alert: CyderNoTraffic
+        expr: sum by(job,instance) (rate(cyder_api_proxy_requests_started_total{job="cyder-api"}[5m])) == 0
+        for: 15m
+        labels: {severity: info}
+        annotations: {summary: "No observed traffic; this is not proof of healthy upstreams"}
+      - alert: CyderRequestFailures
+        expr: (sum by(job,instance) (rate(cyder_api_proxy_requests_completed_total{job="cyder-api",status="error"}[5m])) / sum by(job,instance) (rate(cyder_api_proxy_requests_completed_total{job="cyder-api"}[5m])) > 0.2) and on(job,instance) (sum by(job,instance) (increase(cyder_api_proxy_requests_completed_total{job="cyder-api"}[5m])) >= 20)
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Whole-request failure ratio exceeds twenty percent with at least twenty samples"}

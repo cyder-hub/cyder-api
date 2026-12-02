@@ -2,4 +2,8 @@ mod keys;
 mod reload;
 mod service;
 
-pub use service::CatalogService;
+pub(crate) use service::{ApiKeySnapshotMutationFence, ModelsCatalogCommittedResource};
+pub use service::{
+    CatalogRateCardResolutionError, CatalogService, CatalogSyncError, CatalogSyncStage,
+    PricingScheduleCatalogError,
+};

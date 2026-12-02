@@ -1,0 +1,8 @@
+{
+  "images": [
+    {"url": "https://images.invalid/synthetic-sf-one.png"},
+    {"url": "https://images.invalid/synthetic-sf-two.png"}
+  ],
+  "timings": {"inference": 1.25},
+  "seed": 123456
+}

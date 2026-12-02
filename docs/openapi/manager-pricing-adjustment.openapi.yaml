@@ -1,0 +1,100 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager Pricing Adjustment API
+  version: 1.0.0-pre.10
+  description: Immutable model-owned adjustment intervals. All times are Unix milliseconds; factor_permille is an integer from 0 through 1000000, with 1000 meaning one. Business writes remain atomic; one independent best-effort result follows selected management mutations.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-roles: [admin, manager]
+x-cyder-admin-authorization: Current browser session and fixed PricingManagement permission; ordinary Users receive 403.
+paths:
+  /api/admin/pricing-adjustment/list:
+    get:
+      operationId: listPricingAdjustments
+      parameters:
+        - {name: model_id, in: query, schema: {type: integer, format: int64}}
+        - {name: phase, in: query, schema: {type: string, enum: [SCHEDULED, ACTIVE, STOPPED, EXPIRED]}}
+        - {name: active_at, in: query, schema: {type: integer, format: int64}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: page_size, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 20}}
+      responses:
+        '200': {description: 'Envelope data contains page, page_size, total and items of Adjustment.'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/admin/pricing-adjustment:
+    post:
+      operationId: createPricingAdjustment
+      description: Requires server now <= starts_at < ends_at and no overlapping effective interval for the model. Server created_at is sampled after acquiring the pricing write lock. Zero and factors through 1000000 are valid; missing prices remain unknown. No update or archive operation exists.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model_id, name, factor_permille, starts_at, ends_at]
+              properties:
+                model_id: {type: integer, format: int64, minimum: 1}
+                name: {type: string}
+                description: {type: [string, 'null']}
+                factor_permille: {type: integer, minimum: 0, maximum: 1000000}
+                starts_at: {type: integer, format: int64, minimum: 0}
+                ends_at: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200': {$ref: '#/components/responses/Success'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/admin/pricing-adjustment/{id}/stop:
+    parameters:
+      - {$ref: '#/components/parameters/AdjustmentId'}
+    post:
+      operationId: stopPricingAdjustment
+      description: Body must be {}. The server samples now after acquiring the pricing write lock and stops only an unstopped interval with starts_at <= now < ends_at. Future, expired and already stopped rows are rejected. Clients cannot supply a stopped_at or any other clock field.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, maxProperties: 0}
+      responses:
+        '200': {$ref: '#/components/responses/Success'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/admin/pricing-adjustment/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/AdjustmentId'}
+    delete:
+      operationId: deleteFuturePricingAdjustment
+      description: Server samples now after the pricing write lock. One transaction verifies starts_at > now, stopped_at IS NULL and absence of retained billing references, then deletes. An independent best-effort result records the actual deletion. Active, expired, stopped and referenced rows remain historical configuration, including after a clock rollback.
+      responses:
+        '200': {description: Successful envelope with null data.}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    managerAccessToken: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    AdjustmentId: {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+  responses:
+    Success:
+      description: Successful HttpResult envelope; data is the adjustment.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: {$ref: '#/components/schemas/Adjustment'}
+    Error:
+      description: '400 invalid payload or lifecycle transition; 401 invalid session; 403 forbidden; 404 missing adjustment; 500 persistence/internal failure. Error envelope contains no submitted private names or descriptions.'
+  schemas:
+    Adjustment:
+      type: object
+      required: [id, model_id, name, description, factor_permille, starts_at, ends_at, stopped_at, created_at, phase]
+      properties:
+        id: {type: integer, format: int64}
+        model_id: {type: integer, format: int64}
+        name: {type: string}
+        description: {type: [string, 'null']}
+        factor_permille: {type: integer, minimum: 0, maximum: 1000000}
+        starts_at: {type: integer, format: int64}
+        ends_at: {type: integer, format: int64}
+        stopped_at: {type: [integer, 'null'], format: int64}
+        created_at: {type: integer, format: int64}
+        phase: {type: string, enum: [SCHEDULED, ACTIVE, STOPPED, EXPIRED]}

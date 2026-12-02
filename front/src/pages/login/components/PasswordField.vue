@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-2">
-    <label class="block text-sm font-medium text-gray-700">{{ label }}</label>
+    <Label class="block text-sm font-medium text-gray-700">{{ label }}</Label>
     <div class="relative">
       <Input
         v-model="model"
@@ -11,15 +11,17 @@
         :placeholder="placeholder"
         class="w-full pr-11"
       />
-      <button
+      <Button
         type="button"
-        class="absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center text-gray-400 transition-colors hover:text-gray-700"
+        variant="ghost"
+        size="icon"
+        class="absolute inset-y-0 right-0 h-full rounded-l-none text-gray-400 hover:text-gray-700"
         :aria-label="$t(showPassword ? 'authPassword.hide' : 'authPassword.show')"
         @click="showPassword = !showPassword"
       >
         <EyeOff v-if="showPassword" class="h-4 w-4" />
         <Eye v-else class="h-4 w-4" />
-      </button>
+      </Button>
     </div>
   </div>
 </template>
@@ -28,6 +30,8 @@
 import { ref } from "vue";
 import { Eye, EyeOff } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
 
 defineProps<{
   label: string;

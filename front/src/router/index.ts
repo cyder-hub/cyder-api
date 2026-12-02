@@ -1,26 +1,97 @@
+import { RouteName } from "@/router/route-names";
 import { createRouter, createWebHistory } from "vue-router";
 import DefaultLayout from "@/layouts/DefaultLayout.vue";
 import LoginLayout from "@/layouts/LoginLayout.vue";
+import SettingsLayout from "@/layouts/SettingsLayout.vue";
+import AccountLayout from "@/layouts/AccountLayout.vue";
 import { useAuthStore } from "@/store/authStore";
 import { getBootstrapStatus, restoreSession } from "@/services/auth";
-import { registerLoginNavigation } from "@/services/authRuntime";
-import { decideAuthRoute, type AuthRouteKind } from "./auth-state";
+import { registerLoginNavigation, registerSubjectNavigation } from "@/services/authRuntime";
+import { decideAuthRoute, mayEnterAdminRoute, type AuthRouteKind } from "./auth-state";
+import { mayEnterManagementRoute } from "./management-permissions";
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    { path: "/", redirect: { name: RouteName.Account } },
     {
-      path: "/",
-      component: DefaultLayout,
+      path: "/account",
+      component: AccountLayout,
       meta: { requiresAuth: true },
       children: [
         {
           path: "",
-          redirect: { name: "Dashboard" },
+          name: RouteName.Account,
+          component: () => import("@/pages/account-home/SelfHomePage.vue"),
+          meta: { titleKey: "selfConsole.home", navKey: "selfHome" },
+        },
+        { path: "credit", redirect: { name: RouteName.Account } },
+        {
+          path: "statistics",
+          name: RouteName.SelfStatistics,
+          component: () => import("@/pages/account-statistics/SelfStatisticsPage.vue"),
+          meta: { titleKey: "selfConsole.statistics", navKey: "selfStatistics" },
+        },
+        {
+          path: "records",
+          name: RouteName.SelfRecords,
+          component: () => import("@/pages/account-record/SelfRecordPage.vue"),
+          meta: { titleKey: "selfConsole.records", navKey: "selfRecords", fixedContent: true },
+        },
+        {
+          path: "models",
+          name: RouteName.SelfModels,
+          component: () => import("@/pages/account-model/SelfModelPage.vue"),
+          meta: { titleKey: "selfConsole.models", navKey: "selfModels" },
+        },
+        {
+          path: "keys",
+          name: RouteName.SelfKeys,
+          component: () => import("@/pages/account-key/SelfKeyPage.vue"),
+          meta: { titleKey: "selfConsole.keys", navKey: "selfKeys" },
+        },
+        {
+          path: "sensitive-content",
+          name: RouteName.SelfSensitiveContent,
+          component: () => import("@/pages/account-sensitive-content/SelfSensitiveContentPage.vue"),
+          meta: { titleKey: "sensitiveContent.title", navKey: "selfSensitiveContent" },
+        },
+        {
+          path: "profile",
+          name: RouteName.AccountProfile,
+          component: () => import("@/pages/account/AccountPage.vue"),
+          meta: { titleKey: "account.title", navKey: "profile" },
+        },
+      ],
+    },
+    {
+      path: "/forbidden",
+      component: AccountLayout,
+      meta: { requiresAuth: true },
+      children: [{
+        path: "",
+        name: RouteName.Forbidden,
+        component: () => import("@/pages/account/ForbiddenPage.vue"),
+      }],
+    },
+    {
+      path: "/admin",
+      component: DefaultLayout,
+      meta: { requiresAuth: true, requiresManagement: true },
+      children: [
+        {
+          path: "",
+          redirect: { name: RouteName.Dashboard },
+        },
+        {
+          path: "operation-records",
+          name: RouteName.OperationAudit,
+          component: () => import("@/pages/operation-audit/OperationAuditPage.vue"),
+          meta: { titleKey: "operationAudit.title", navKey: "operationAudit", navGroup: "operations", operatorPriority: "primary" },
         },
         {
           path: "dashboard",
-          name: "Dashboard",
+          name: RouteName.Dashboard,
           component: () => import("@/pages/dashboard/DashboardPage.vue"),
           meta: {
             titleKey: "dashboard.title",
@@ -30,41 +101,102 @@ const router = createRouter({
           },
         },
         {
-          path: "api_key",
-          name: "ApiKey",
-          component: () => import("@/pages/api-key/ApiKeyPage.vue"),
+          path: "usage-statistics",
+          name: RouteName.UsageStatistics,
+          component: () => import("@/pages/usage-statistics/UsageStatisticsPage.vue"),
           meta: {
-            titleKey: "apiKeyPage.title",
-            navKey: "apiKey",
+            titleKey: "usageStatistics.title",
+            navKey: "usageStatistics",
+            navGroup: "traffic",
+            operatorPriority: "primary",
+          },
+        },
+        {
+          path: "user",
+          name: RouteName.User,
+          component: () => import("@/pages/user/UserPage.vue"),
+          meta: {
+            titleKey: "userPage.title",
+            navKey: "user",
             navGroup: "resources",
             operatorPriority: "secondary",
           },
         },
         {
-          path: "cost",
-          name: "Cost",
-          component: () => import("@/pages/cost/CostPage.vue"),
+          path: "user/:id",
+          name: RouteName.UserDetail,
+          component: () => import("@/pages/user/UserDetailPage.vue"),
           meta: {
-            titleKey: "costPage.title",
-            navKey: "cost",
+            requiresAdmin: true,
+            titleKey: "userPage.detail",
+            navKey: "userDetail",
+            parentNavKey: "user",
+            navGroup: "resources",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "user-groups",
+          name: RouteName.UserGroups,
+          redirect: (to) => ({
+            name: RouteName.User,
+            query: { ...to.query, tab: "groups" },
+          }),
+          meta: {
+            titleKey: "userGroups.title",
+            navKey: "user",
+            navGroup: "resources",
+            operatorPriority: "secondary",
+          },
+        },
+        {
+          path: "rate-card",
+          name: RouteName.RateCard,
+          component: () => import("@/pages/rate-card/RateCardPage.vue"),
+          meta: {
+            titleKey: "rateCardPage.title",
+            navKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "secondary",
+          },
+        },
+        {
+          path: "pricing-adjustment",
+          name: RouteName.PricingAdjustment,
+          component: () => import("@/pages/pricing-adjustment/PricingAdjustmentPage.vue"),
+          meta: {
+            titleKey: "pricingAdjustmentPage.title",
+            navKey: "pricingAdjustment",
+            navGroup: "governance",
+            operatorPriority: "secondary",
+          },
+        },
+        {
+          path: "pricing-schedule",
+          name: RouteName.PricingSchedule,
+          component: () => import("@/pages/pricing-schedule/PricingSchedulePage.vue"),
+          meta: {
+            titleKey: "pricingSchedulePage.title",
+            navKey: "rateCard",
             navGroup: "governance",
             operatorPriority: "secondary",
           },
         },
         {
           path: "security",
-          name: "Security",
-          component: () => import("@/pages/security/SecurityPage.vue"),
-          meta: {
-            titleKey: "securityPage.title",
-            navKey: "security",
-            navGroup: "governance",
-            operatorPriority: "secondary",
-          },
+          name: RouteName.Security,
+          meta: { requiresAdmin: true },
+          redirect: { name: RouteName.Settings, hash: "#security" },
+        },
+        {
+          path: "portable-config",
+          name: RouteName.PortableConfig,
+          meta: { requiresAdmin: true },
+          redirect: { name: RouteName.Settings, hash: "#portable-config" },
         },
         {
           path: "provider",
-          name: "Provider",
+          name: RouteName.Provider,
           component: () => import("@/pages/provider/ProviderPage.vue"),
           meta: {
             titleKey: "providerPage.title",
@@ -75,32 +207,48 @@ const router = createRouter({
         },
         {
           path: "model",
-          name: "Model",
+          name: RouteName.Model,
           component: () => import("@/pages/model/ModelPage.vue"),
           meta: {
-            titleKey: "modelPage.title",
-            navKey: "model",
+            titleKey: "providerPage.title",
+            navKey: "provider",
+            navGroup: "resources",
+            operatorPriority: "secondary",
+          },
+        },
+        {
+          path: "logical-model",
+          name: RouteName.LogicalModel,
+          component: () => import("@/pages/logical-model/LogicalModelPage.vue"),
+          meta: {
+            titleKey: "providerPage.title",
+            navKey: "provider",
             navGroup: "resources",
             operatorPriority: "secondary",
           },
         },
         {
           path: "provider/runtime",
-          name: "ProviderRuntime",
+          name: RouteName.ProviderRuntime,
           component: () => import("@/pages/provider-runtime/ProviderRuntimePage.vue"),
-          meta: {
-            titleKey: "providerRuntimePage.title",
-            navKey: "providerRuntime",
-            navGroup: "operations",
-            operatorPriority: "secondary",
-          },
+          meta: { titleKey: "providerRuntimePage.title", navKey: "providerRuntime", navGroup: "operations" },
+        },
+        {
+          path: "fx-rate",
+          name: RouteName.FxRate,
+          redirect: (to) => ({
+            name: RouteName.Settings,
+            query: to.query,
+            hash: "#fx-rate",
+          }),
         },
         {
           path: "record",
-          name: "Record",
+          name: RouteName.Record,
           component: () => import("@/pages/record/RecordPage.vue"),
           meta: {
             titleKey: "recordPage.title",
+            fixedContent: true,
             navKey: "record",
             navGroup: "traffic",
             operatorPriority: "primary",
@@ -108,7 +256,7 @@ const router = createRouter({
         },
         {
           path: "provider/new",
-          name: "ProviderNew",
+          name: RouteName.ProviderNew,
           component: () => import("@/pages/provider-edit/ProviderEditPage.vue"),
           meta: {
             titleKey: "providerEditPage.titleAdd",
@@ -119,8 +267,20 @@ const router = createRouter({
           },
         },
         {
+          path: "provider/:id",
+          name: RouteName.ProviderDetail,
+          component: () => import("@/pages/provider-detail/ProviderDetailPage.vue"),
+          meta: {
+            titleKey: "providerDetail.title",
+            navKey: "providerDetail",
+            parentNavKey: "provider",
+            navGroup: "resources",
+            operatorPriority: "detail",
+          },
+        },
+        {
           path: "provider/edit/:id",
-          name: "ProviderEdit",
+          name: RouteName.ProviderEdit,
           component: () => import("@/pages/provider-edit/ProviderEditPage.vue"),
           meta: {
             titleKey: "providerEditPage.titleEdit",
@@ -131,16 +291,73 @@ const router = createRouter({
           },
         },
         {
-          path: "model/edit/:id",
-          name: "ModelEdit",
-          component: () => import("@/pages/model-edit/ModelEditPage.vue"),
+          path: "rate-card/new",
+          name: RouteName.RateCardNew,
+          component: () => import("@/pages/rate-card/RateCardNewPage.vue"),
           meta: {
-            titleKey: "modelEditPage.title",
-            navKey: "modelEdit",
-            parentNavKey: "model",
-            navGroup: "resources",
+            titleKey: "rateCardNewPage.title",
+            navKey: "rateCardNew",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
             operatorPriority: "detail",
           },
+        },
+        {
+          path: "pricing-schedule/new",
+          name: RouteName.PricingScheduleNew,
+          component: () => import("@/pages/pricing-schedule/PricingScheduleNewPage.vue"),
+          meta: {
+            titleKey: "pricingSchedulePage.newTitle",
+            navKey: "pricingScheduleNew",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "pricing-schedule/:id/edit",
+          name: RouteName.PricingScheduleEdit,
+          component: () => import("@/pages/pricing-schedule/PricingScheduleEditPage.vue"),
+          meta: {
+            titleKey: "pricingSchedulePage.editTitle",
+            navKey: "pricingScheduleEdit",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "rate-card/edit/:id",
+          name: RouteName.RateCardEdit,
+          component: () => import("@/pages/rate-card/RateCardEditPage.vue"),
+          meta: {
+            titleKey: "rateCardEditPage.title",
+            navKey: "rateCardEdit",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "model/edit/:id",
+          name: RouteName.ModelEdit,
+          redirect: (to) => ({
+            name: RouteName.Model,
+            query: { ...to.query, edit: String(to.params.id) },
+          }),
+        },
+      ],
+    },
+    {
+      path: "/admin/settings",
+      component: SettingsLayout,
+      meta: { requiresAuth: true, requiresManagement: true },
+      children: [
+        {
+          path: "",
+          name: RouteName.Settings,
+          component: () => import("@/pages/settings/SettingsPage.vue"),
+          meta: { titleKey: "settingsPage.title" },
         },
       ],
     },
@@ -150,7 +367,7 @@ const router = createRouter({
       children: [
         {
           path: "",
-          name: "Login",
+          name: RouteName.Login,
           component: () => import("@/pages/login/LoginPage.vue"),
           meta: {
             titleKey: "loginPage.title",
@@ -164,7 +381,7 @@ const router = createRouter({
       children: [
         {
           path: "",
-          name: "Bootstrap",
+          name: RouteName.Bootstrap,
           component: () => import("@/pages/bootstrap/BootstrapPage.vue"),
           meta: {
             titleKey: "bootstrapPage.title",
@@ -174,15 +391,24 @@ const router = createRouter({
     },
     {
       path: "/:pathMatch(.*)*",
-      name: "NotFound",
+      name: RouteName.NotFound,
       component: () => import("@/pages/NotFound.vue"),
     },
   ],
 });
 
 registerLoginNavigation(() => {
-  if (router.currentRoute.value.name !== "Login") {
-    void router.push({ name: "Login" });
+  if (router.currentRoute.value.name !== RouteName.Login) {
+    void router.push({ name: RouteName.Login });
+  }
+});
+
+registerSubjectNavigation((_subject) => {
+  const current = router.currentRoute.value;
+  if (current.name === RouteName.Login) {
+    void router.replace({ name: RouteName.Account });
+  } else if (current.matched.some((record) => record.meta.requiresManagement)) {
+    void router.replace({ name: RouteName.Account });
   }
 });
 
@@ -190,10 +416,14 @@ router.beforeEach(async (to, _from, next) => {
   const authStore = useAuthStore();
   const bootstrapState = await authStore.resolveBootstrapState(getBootstrapStatus);
   const requiresAuth = to.matched.some((record) => record.meta.requiresAuth);
+  const requiresAdmin = to.matched.some((record) => record.meta.requiresAdmin);
+  const requiresManagement = to.matched.some((record) => record.meta.requiresManagement);
+  const permitted = () => mayEnterAdminRoute(authStore.subject, requiresAdmin)
+    && mayEnterManagementRoute(authStore.subject, requiresManagement, to.name);
   const routeKind: AuthRouteKind =
-    to.name === "Bootstrap"
+    to.name === RouteName.Bootstrap
       ? "bootstrap"
-      : to.name === "Login"
+      : to.name === RouteName.Login
         ? "login"
         : requiresAuth
           ? "protected"
@@ -205,15 +435,15 @@ router.beforeEach(async (to, _from, next) => {
   });
 
   if (decision === "bootstrap") {
-    next({ name: "Bootstrap" });
+    next({ name: RouteName.Bootstrap });
     return;
   }
   if (decision === "login") {
-    next({ name: "Login" });
+    next({ name: RouteName.Login });
     return;
   }
-  if (decision === "dashboard") {
-    next({ name: "Dashboard" });
+  if (decision === "account") {
+    next({ name: RouteName.Account });
     return;
   }
   if (decision === "restore") {
@@ -222,15 +452,23 @@ router.beforeEach(async (to, _from, next) => {
       if (routeKind === "login") {
         next();
       } else {
-        next({ name: "Login" });
+        next({ name: RouteName.Login });
       }
+      return;
+    }
+    if (!permitted()) {
+      next({ name: RouteName.Forbidden });
       return;
     }
     if (routeKind === "protected") {
       next();
     } else {
-      next({ name: "Dashboard" });
+      next({ name: RouteName.Account });
     }
+    return;
+  }
+  if (!permitted()) {
+    next({ name: RouteName.Forbidden });
     return;
   }
   next();

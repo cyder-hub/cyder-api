@@ -1,0 +1,11 @@
+{
+  "id": "rerank-synthetic-sf",
+  "results": [
+    {"index": 1, "document": {"text": "second"}, "relevance_score": 0.85},
+    {"index": 0, "document": {"text": "first"}, "relevance_score": 0.52}
+  ],
+  "meta": {
+    "tokens": {"input_tokens": 150, "output_tokens": 10, "image_tokens": 0},
+    "billed_units": {"input_tokens": 150, "output_tokens": 10, "image_tokens": 0, "search_units": 1, "classifications": 0}
+  }
+}

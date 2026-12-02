@@ -6,15 +6,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::{CacheBackendType, FinalConfig, RuntimeStateBackendType};
-use crate::database::runtime::DatabaseRuntime;
 use crate::service::redis::{RedisPool, get_pool};
+use cyder_database::runtime::DatabaseRuntime;
 
-use super::api_key_governance::{
-    ApiKeyGovernanceService, MemoryApiKeyRuntimeStore, RedisApiKeyRuntimeStore,
-};
 use super::provider_key_selection::{
     MemoryProviderKeyCursorStore, ProviderKeyCursorStore, RedisProviderKeyCursorStore,
 };
+use super::user_governance::UserGovernanceService;
 #[derive(Debug, Error)]
 pub enum RuntimeStateBackendError {
     #[error("runtime state configuration error: {0}")]
@@ -54,14 +52,6 @@ pub struct RuntimeStateBackendHealth {
 }
 
 impl RuntimeStateBackendHealth {
-    #[cfg(test)]
-    pub(crate) fn redis_without_pool() -> Self {
-        Self {
-            effective_backend: RuntimeStateBackendType::Redis,
-            redis_pool: None,
-        }
-    }
-
     pub(crate) async fn check(&self) -> Option<String> {
         if self.effective_backend != RuntimeStateBackendType::Redis {
             return None;
@@ -113,7 +103,7 @@ impl RuntimeStateBackendStatus {
 }
 
 pub struct RuntimeStateBackendBundle {
-    pub api_key_governance: Arc<ApiKeyGovernanceService>,
+    pub user_governance: Arc<UserGovernanceService>,
     pub provider_key_cursor_store: Arc<dyn ProviderKeyCursorStore>,
     pub health: RuntimeStateBackendHealth,
     pub status: RuntimeStateBackendStatus,
@@ -147,10 +137,10 @@ impl RuntimeStateBackendBundle {
             get_pool().await
         };
 
-        Self::from_config_with_pool(config, force_memory_backend, redis_pool, database)
+        Self::from_config_with_pool(config, force_memory_backend, redis_pool, database).await
     }
 
-    pub fn from_config_with_pool(
+    pub async fn from_config_with_pool(
         config: &FinalConfig,
         force_memory_backend: bool,
         redis_pool: Option<RedisPool>,
@@ -180,22 +170,17 @@ impl RuntimeStateBackendBundle {
             )),
             RuntimeStateBackendType::Redis => {
                 if let Some(pool) = redis_pool {
-                    Ok(Self::redis(config, pool, database))
+                    match Self::redis(config, pool, Arc::clone(&database)).await {
+                        Ok(bundle) => Ok(bundle),
+                        Err(error) if config.runtime_state.fallback_to_memory => Ok(
+                            Self::redis_memory_fallback(config, error.to_string(), database),
+                        ),
+                        Err(error) => Err(error),
+                    }
                 } else if config.runtime_state.fallback_to_memory {
-                    let reason = "redis_unavailable".to_string();
-                    let error = "redis pool is unavailable".to_string();
-                    crate::warn_event!(
-                        "runtime_state.memory_fallback_enabled",
-                        configured_backend = RuntimeStateBackendType::Redis.as_str(),
-                        effective_backend = RuntimeStateBackendType::Memory.as_str(),
-                        fallback_reason = &reason,
-                        last_error = &error,
-                    );
-                    Ok(Self::memory(
+                    Ok(Self::redis_memory_fallback(
                         config,
-                        RuntimeStateBackendType::Redis,
-                        Some(reason),
-                        Some(error),
+                        "redis pool is unavailable".to_string(),
                         database,
                     ))
                 } else {
@@ -211,6 +196,27 @@ impl RuntimeStateBackendBundle {
                 }
             }
         }
+    }
+
+    fn redis_memory_fallback(
+        config: &FinalConfig,
+        error: String,
+        database: Arc<DatabaseRuntime>,
+    ) -> Self {
+        let reason = "redis_unavailable".to_string();
+        crate::warn_event!(
+            "runtime_state.memory_fallback_enabled",
+            configured_backend = RuntimeStateBackendType::Redis.as_str(),
+            effective_backend = RuntimeStateBackendType::Memory.as_str(),
+            backend_degradation_reason = &reason,
+        );
+        Self::memory(
+            config,
+            RuntimeStateBackendType::Redis,
+            Some(reason),
+            Some(error),
+            database,
+        )
     }
 
     fn memory(
@@ -231,10 +237,15 @@ impl RuntimeStateBackendBundle {
         log_backend_selected(&status);
 
         Self {
-            api_key_governance: Arc::new(ApiKeyGovernanceService::new(
-                database,
-                Arc::new(MemoryApiKeyRuntimeStore::default()),
-            )),
+            user_governance: Arc::new(
+                UserGovernanceService::new_memory(Arc::clone(&database)).with_timezone(
+                    crate::service::cost_analysis::CostAnalysisTimezone::from_server_config(
+                        config.timezone.as_deref(),
+                    )
+                    .expect("validated server timezone")
+                    .timezone(),
+                ),
+            ),
             provider_key_cursor_store: Arc::new(MemoryProviderKeyCursorStore::default()),
             health: RuntimeStateBackendHealth {
                 effective_backend: RuntimeStateBackendType::Memory,
@@ -244,7 +255,25 @@ impl RuntimeStateBackendBundle {
         }
     }
 
-    fn redis(config: &FinalConfig, pool: RedisPool, database: Arc<DatabaseRuntime>) -> Self {
+    async fn redis(
+        config: &FinalConfig,
+        pool: RedisPool,
+        database: Arc<DatabaseRuntime>,
+    ) -> Result<Self, RuntimeStateBackendError> {
+        let mut connection = pool.get().await.map_err(|error| {
+            RuntimeStateBackendError::RedisUnavailable(format!(
+                "failed to get redis connection: {error}"
+            ))
+        })?;
+        redis_client::cmd("PING")
+            .query_async::<()>(&mut *connection)
+            .await
+            .map_err(|error| {
+                RuntimeStateBackendError::RedisUnavailable(format!(
+                    "runtime Redis PING failed: {error}"
+                ))
+            })?;
+        drop(connection);
         let redis_config = config
             .redis
             .as_ref()
@@ -262,18 +291,26 @@ impl RuntimeStateBackendBundle {
             last_error: None,
             last_checked_at: Utc::now().timestamp_millis(),
         };
+
         log_backend_selected(&status);
 
-        Self {
-            api_key_governance: Arc::new(ApiKeyGovernanceService::new(
-                database,
-                Arc::new(RedisApiKeyRuntimeStore::new(
+        Ok(Self {
+            user_governance: Arc::new(
+                UserGovernanceService::new_redis(
+                    Arc::clone(&database),
                     pool.clone(),
                     key_prefix.clone(),
                     config.runtime_state.api_key_concurrency_lease_ttl(),
                     state_ttl,
-                )),
-            )),
+                )
+                .with_timezone(
+                    crate::service::cost_analysis::CostAnalysisTimezone::from_server_config(
+                        config.timezone.as_deref(),
+                    )
+                    .expect("validated server timezone")
+                    .timezone(),
+                ),
+            ),
             provider_key_cursor_store: Arc::new(RedisProviderKeyCursorStore::new(
                 pool.clone(),
                 key_prefix.clone(),
@@ -284,7 +321,7 @@ impl RuntimeStateBackendBundle {
                 redis_pool: Some(pool),
             },
             status,
-        }
+        })
     }
 }
 
@@ -294,8 +331,7 @@ fn log_backend_selected(status: &RuntimeStateBackendStatus) {
         catalog_cache_backend = cache_backend_name(status.catalog_cache_backend.clone()),
         configured_backend = status.configured_backend.as_str(),
         effective_backend = status.effective_backend.as_str(),
-        fallback_reason = &status.fallback_reason,
-        last_error = &status.last_error,
+        backend_degradation_reason = &status.fallback_reason,
     );
 }
 
@@ -306,8 +342,19 @@ fn cache_backend_name(backend: CacheBackendType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DatabaseIoConfig;
-    use crate::database::test_support::TestDatabase;
+    use crate::config::{DatabaseIoConfig, RedisConfig};
+    use bb8::Pool;
+    use bb8_redis::RedisConnectionManager;
+    use cyder_database::test_support::TestDatabase;
+    use std::time::Duration;
+
+    fn unavailable_redis_pool() -> RedisPool {
+        let manager = RedisConnectionManager::new("redis://127.0.0.1:1")
+            .expect("redis test URL should be valid");
+        Pool::builder()
+            .connection_timeout(Duration::from_millis(20))
+            .build_unchecked(manager)
+    }
 
     #[tokio::test]
     async fn memory_backend_health_does_not_probe_remote_services() {
@@ -348,13 +395,14 @@ mod tests {
             2,
             DatabaseIoConfig::default(),
         ));
-        let bundle = RuntimeStateBackendBundle::from_config_with_pool(
-            &config,
-            false,
-            None,
-            database.runtime(),
-        )
-        .expect("redis fallback should initialize memory runtime state");
+        let bundle = runtime
+            .block_on(RuntimeStateBackendBundle::from_config_with_pool(
+                &config,
+                false,
+                None,
+                database.runtime(),
+            ))
+            .expect("redis fallback should initialize memory runtime state");
 
         assert_eq!(
             bundle.status.configured_backend,
@@ -383,5 +431,56 @@ mod tests {
             operator_status.last_error.as_deref(),
             Some("redis pool is unavailable")
         );
+    }
+
+    #[tokio::test]
+    async fn redis_initialization_failure_honors_memory_fallback() {
+        let mut config = crate::config::CONFIG.clone();
+        config.runtime_state.backend = RuntimeStateBackendType::Redis;
+        config.runtime_state.fallback_to_memory = true;
+        config.redis = Some(RedisConfig::default());
+        let database =
+            TestDatabase::new_sqlite_default("runtime-state-redis-initialization-fallback.sqlite")
+                .await;
+
+        let bundle = RuntimeStateBackendBundle::from_config_with_pool(
+            &config,
+            false,
+            Some(unavailable_redis_pool()),
+            database.runtime(),
+        )
+        .await
+        .expect("redis initialization failure should fall back to memory");
+
+        assert_eq!(
+            bundle.status.configured_backend,
+            RuntimeStateBackendType::Redis
+        );
+        assert_eq!(
+            bundle.status.effective_backend,
+            RuntimeStateBackendType::Memory
+        );
+        assert_eq!(
+            bundle.status.fallback_reason.as_deref(),
+            Some("redis_unavailable")
+        );
+        assert!(
+            bundle
+                .status
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("failed to get redis connection"))
+        );
+        config.runtime_state.fallback_to_memory = false;
+        assert!(matches!(
+            RuntimeStateBackendBundle::from_config_with_pool(
+                &config,
+                false,
+                Some(unavailable_redis_pool()),
+                database.runtime()
+            )
+            .await,
+            Err(RuntimeStateBackendError::RedisUnavailable(_))
+        ));
     }
 }

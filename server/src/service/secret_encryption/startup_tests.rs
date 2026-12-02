@@ -1,915 +1,546 @@
 use super::*;
-
-use crate::database::api_key::{ApiKey, ApiKeyIssuance, CreateApiKeyPayload};
-use crate::database::manager_credential::{MANAGER_ID, ManagerCredential, NewManagerCredential};
-use crate::database::provider::{
-    NewProvider, NewProviderApiKey, Provider, ProviderApiKeyRepository, StoredProviderApiKey,
+use cyder_database::{
+    TestDatabase,
+    runtime::DatabaseBackendKind,
+    test_support::fresh::{OwnedPostgres, rows, snapshot},
 };
-use crate::database::upstream_source::NewUpstreamSource;
-use crate::database::{TestDatabase, runtime::DatabaseRuntime};
-use crate::schema::enum_def::{Action, ProviderApiKeyMode, UpstreamProfileType};
-use crate::utils::ID_GENERATOR;
-use std::env;
 
 const KEY_A: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const KEY_B: &str = "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
 const KEY_C: &str = "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f";
-const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-const POSTGRES_SMOKE_DATABASE: &str = "cyder_r1_migration_smoke";
+const TOTP: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
-fn rotation_config(mode: DownstreamSecretMode) -> SecretEncryptionConfig {
+fn config(
+    current: &str,
+    previous: Option<&str>,
+    mode: DownstreamSecretMode,
+) -> SecretEncryptionConfig {
     serde_yaml::from_str(&format!(
-        "downstream_mode: {}\nencryption_key: '{KEY_A}'\nprevious_encryption_key: '{KEY_B}'\n",
-        match mode {
-            DownstreamSecretMode::OneTime => "one_time",
-            DownstreamSecretMode::Recoverable => "recoverable",
+        "encryption_key: '{current}'\nprevious_encryption_key: {}\ndownstream_mode: {}\n",
+        previous
+            .map(|key| format!("'{key}'"))
+            .unwrap_or_else(|| "null".into()),
+        if mode == DownstreamSecretMode::OneTime {
+            "one_time"
+        } else {
+            "recoverable"
         }
     ))
-    .expect("rotation config should parse")
+    .unwrap()
 }
-
-fn service_for_key(key: &str) -> SecretEncryptionService {
-    let config: SecretEncryptionConfig = serde_yaml::from_str(&format!(
-        "downstream_mode: one_time\nencryption_key: '{key}'\n"
-    ))
-    .expect("single key config should parse");
-    SecretEncryptionService::from_config(&config)
+fn service(key: &str) -> SecretEncryptionService {
+    SecretEncryptionService::from_config(&config(key, None, DownstreamSecretMode::Recoverable))
 }
-
-fn prepare_with_context(
-    context: &TestDatabase,
-    config: &SecretEncryptionConfig,
-) -> Result<SecretPreparationSummary, BaseError> {
-    let mut startup = context.startup_connection();
-    prepare_secrets_before_startup(config, &mut startup)
+fn seal(key: &str, domain: SecretDomain, value: &str) -> EncryptedSecret {
+    service(key)
+        .encrypt_current(domain, &SensitiveSecret::new(value.into()))
+        .unwrap()
 }
-
-async fn create_test_api_key(database: &DatabaseRuntime, name: &str) -> i64 {
-    let secret = format!("cyder-startup-fixture-{}", ID_GENERATOR.generate_id());
-    let issuance = ApiKeyIssuance::new(ID_GENERATOR.generate_id(), &secret, None);
-    ApiKey::create_issued(
-        database,
-        &CreateApiKeyPayload {
-            name: name.to_string(),
-            description: None,
-            default_action: Some(Action::Allow),
-            is_enabled: Some(true),
-            expires_at: None,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
-            acl_rules: None,
-        },
-        &issuance,
-    )
-    .await
-    .expect("test api key should create")
-    .id
+fn prepare(
+    db: &TestDatabase,
+    cfg: &SecretEncryptionConfig,
+) -> Result<SecretPreparationSummary, SecretPreparationError> {
+    prepare_secrets_before_startup(cfg, &mut db.startup_connection())
 }
-
-async fn store_encrypted_secret(database: &DatabaseRuntime, id: i64, encrypted: &EncryptedSecret) {
-    let issuance = ApiKeyIssuance::new(
-        id,
-        &format!("cyder-startup-rotated-{id}"),
-        Some(encrypted.clone()),
-    );
-    ApiKey::rotate_issued(database, id, &issuance)
-        .await
-        .expect("test encrypted secret should persist");
+fn binary(db: &TestDatabase, value: &[u8]) -> String {
+    let hex = hex_lower(value);
+    if db.backend() == DatabaseBackendKind::Postgres {
+        format!("decode('{hex}','hex')")
+    } else {
+        format!("X'{hex}'")
+    }
 }
-
-async fn load_encrypted_secret(database: &DatabaseRuntime, id: i64) -> EncryptedSecret {
-    let row = ApiKey::get_stored_secret(database, id)
-        .await
-        .expect("stored secret should load");
-    EncryptedSecret::from_parts(
-        row.ciphertext,
-        row.nonce,
-        row.format_version,
-        row.key_fingerprint,
-    )
-    .expect("stored secret should be structurally valid")
-}
-
-fn encrypt_for(id: i64, service: &SecretEncryptionService, value: &str) -> EncryptedSecret {
-    service
-        .encrypt_current(
-            SecretDomain::DownstreamApiKey(id),
-            &SensitiveSecret::new(value.to_string()),
+async fn fixture(postgres: bool) -> (Option<OwnedPostgres>, TestDatabase) {
+    if postgres {
+        let owner = OwnedPostgres::new();
+        let db = TestDatabase::new_postgres(owner.url()).await;
+        (Some(owner), db)
+    } else {
+        (
+            None,
+            TestDatabase::new_sqlite_default("native-secret.sqlite").await,
         )
-        .expect("test secret should encrypt")
+    }
 }
-
-async fn create_manager_credential(database: &DatabaseRuntime) {
-    ManagerCredential::insert_once(
-        database,
-        NewManagerCredential {
-            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".to_string(),
-            credential_epoch: "018fa7d8-6a00-7c9a-8f7e-999999999999".to_string(),
-            now: 1,
-        },
-    )
-    .await
-    .expect("manager credential should insert");
-}
-
-async fn store_manager_totp_secret(
-    database: &DatabaseRuntime,
-    encrypted: &EncryptedSecret,
-    last_accepted_step: i64,
-    enabled_at: i64,
-) {
-    ManagerCredential::set_totp_secret_for_test(
-        database,
-        crate::database::manager_credential::ManagerTotpSecret {
-            secret_ciphertext: encrypted.ciphertext().to_vec(),
-            secret_nonce: encrypted.nonce().to_vec(),
-            secret_format_version: encrypted.format_version(),
-            secret_key_fingerprint: encrypted.key_fingerprint().as_str().to_string(),
-            last_accepted_step,
-            enabled_at,
-        },
-    )
-    .await
-    .expect("manager TOTP fixture should persist");
-}
-
-async fn load_manager_totp_secret(database: &DatabaseRuntime) -> EncryptedSecret {
-    let credential = ManagerCredential::load(database)
-        .await
-        .expect("manager credential should load")
-        .expect("manager credential should exist");
-    EncryptedSecret::from_parts(
-        credential
-            .totp_secret_ciphertext
-            .expect("manager TOTP ciphertext"),
-        credential.totp_secret_nonce.expect("manager TOTP nonce"),
-        credential
-            .totp_secret_format_version
-            .expect("manager TOTP format"),
-        credential
-            .totp_secret_key_fingerprint
-            .expect("manager TOTP fingerprint"),
-    )
-    .expect("manager TOTP tuple should be structurally valid")
-}
-
-async fn create_test_provider(database: &DatabaseRuntime, id: i64) -> Provider {
-    Provider::create_optional(
-        database,
+async fn owners(db: &TestDatabase) {
+    for (id, role) in [(7, "admin"), (8, "manager"), (9, "user")] {
+        db.execute_batch(format!("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES({id},'secret_{id}','Secret {id}',TRUE,0,10,10,'{role}','$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture','{}',1)",uuid::Uuid::new_v4())).await.unwrap();
+    }
+    use cyder_database::provider::{NewProvider, ProviderRepository};
+    use cyder_domain::{
+        channel::{ChannelConfig, ChannelType, KnownApiRootConfig},
+        enums::ProviderApiKeyMode,
+    };
+    ProviderRepository::create(
+        db,
         &NewProvider {
-            id,
-            provider_key: format!("secret-startup-provider-{id}"),
-            name: format!("Secret Startup Provider {id}"),
+            id: 1,
+            provider_key: "secret-provider".into(),
+            name: "Secret Provider".into(),
             is_enabled: true,
-            created_at: 1,
-            updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        Some(&NewUpstreamSource {
-            id,
-            provider_id: id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://api.example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
-        }),
-    )
-    .await
-    .expect("test provider should create")
-    .provider
-}
-
-async fn create_test_provider_secret(
-    database: &DatabaseRuntime,
-    id: i64,
-    provider_id: i64,
-    service: &SecretEncryptionService,
-    value: &str,
-) {
-    let plaintext = SensitiveSecret::new(value.to_string());
-    ProviderApiKeyRepository::insert(
-        database,
-        &NewProviderApiKey {
-            id,
-            provider_id,
-            description: Some("startup rotation".to_string()),
-            key_prefix: value.chars().take(4).collect(),
-            key_last4: value
-                .chars()
-                .rev()
-                .take(4)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect(),
-            encrypted_secret: service
-                .encrypt_current(SecretDomain::ProviderApiKey(id), &plaintext)
-                .expect("provider secret should encrypt"),
-            secret_hmac: service
-                .provider_secret_fingerprint(provider_id, &plaintext)
-                .expect("provider secret should fingerprint"),
-            is_enabled: true,
-            created_at: id,
-            updated_at: id,
+            created_at: 10,
+            updated_at: 10,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )
     .await
-    .expect("provider secret should insert");
+    .unwrap();
+}
+async fn downstream(db: &TestDatabase, id: i64, key: &str, corrupt: bool) -> EncryptedSecret {
+    let mut secret = seal(
+        key,
+        SecretDomain::DownstreamApiKey(id),
+        "downstream-synthetic-secret",
+    );
+    if corrupt {
+        secret.ciphertext[0] ^= 1;
+    }
+    db.execute_batch(format!("INSERT INTO api_key(id,user_id,name,is_enabled,revision,created_at,updated_at) VALUES({id},9,'Key {id}',TRUE,0,10,10); INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,secret_ciphertext,secret_nonce,secret_key_fingerprint,created_at) VALUES({},{id},'{}','key****mask',{},{},'{}',10)",id+100,format!("{id:064x}"),binary(db,secret.ciphertext()),binary(db,secret.nonce()),secret.key_fingerprint().as_str())).await.unwrap();
+    secret
+}
+async fn provider(db: &TestDatabase, id: i64, key: &str, fault: u8) {
+    let mut secret = seal(
+        key,
+        SecretDomain::ProviderApiKey(if fault == 4 { id + 1 } else { id }),
+        " provider-synthetic-secret ",
+    );
+    if fault == 1 {
+        secret.ciphertext[0] ^= 1;
+    }
+    let hmac = if fault == 2 {
+        "0".repeat(64)
+    } else {
+        service(key)
+            .provider_secret_fingerprint(
+                1,
+                &SensitiveSecret::new(" provider-synthetic-secret ".into()),
+            )
+            .unwrap()
+            .as_str()
+            .into()
+    };
+    db.execute_batch(format!("INSERT INTO provider_credential(id,provider_id,description,key_mask,secret_ciphertext,secret_nonce,secret_key_fingerprint,secret_hmac,is_enabled,created_at,updated_at,credential_form,revision) VALUES({id},1,'saved description','provider****mask',{},{},'{}','{hmac}',FALSE,10,20,'API_KEY',7)",binary(db,secret.ciphertext()),binary(db,secret.nonce()),secret.key_fingerprint().as_str())).await.unwrap();
+}
+async fn totp(db: &TestDatabase, user: i64, key: &str, fault: u8) -> EncryptedSecret {
+    let mut secret = seal(
+        key,
+        SecretDomain::UserTotp(user),
+        if fault == 2 {
+            "invalid-synthetic-totp"
+        } else {
+            TOTP
+        },
+    );
+    if fault == 1 {
+        secret.ciphertext[0] ^= 1;
+    }
+    db.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_key_fingerprint,last_accepted_step,enabled_at) VALUES({user},{},{},'{}',123456,10); INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES({user},'ABCD','$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture')",binary(db,secret.ciphertext()),binary(db,secret.nonce()),secret.key_fingerprint().as_str())).await.unwrap();
+    secret
+}
+async fn policy(db: &TestDatabase, user: i64, key: &str, fault: u8) {
+    use cyder_domain::sensitive_content::{
+        ExactRuleDraft, PolicyDraft, Replacement, RuleAction, SensitivePolicy,
+    };
+    let (policy, _) = SensitivePolicy::from_draft(PolicyDraft {
+        exact_rules: vec![ExactRuleDraft {
+            id: None,
+            enabled: false,
+            action: RuleAction::Replace,
+            original: "synthetic-private-word".into(),
+            replacement: Replacement::default(),
+        }],
+        ..PolicyDraft::default()
+    })
+    .unwrap();
+    assert!(!policy.is_enabled());
+    let value = if fault == 2 {
+        "invalid-policy-synthetic-secret".into()
+    } else {
+        serde_json::to_string(&policy.stored_body()).unwrap()
+    };
+    let mut secret = seal(
+        key,
+        SecretDomain::UserSensitiveContentPolicy {
+            user_id: user,
+            policy_revision: 3,
+        },
+        &value,
+    );
+    if fault == 1 {
+        secret.ciphertext[0] ^= 1;
+    }
+    db.execute_batch(format!("INSERT INTO user_sensitive_content_policy(user_id,policy_revision,ciphertext,nonce,key_fingerprint,created_at,updated_at) VALUES({user},3,{},{},'{}',10,20)",binary(db,secret.ciphertext()),binary(db,secret.nonce()),secret.key_fingerprint().as_str())).await.unwrap();
+}
+fn open(domain: SecretDomain, secret: StoredSecretEnvelope) -> SensitiveSecret {
+    service(KEY_A)
+        .decrypt_current(
+            domain,
+            &EncryptedSecret::from_stored_envelope(secret).unwrap(),
+        )
+        .unwrap()
 }
 
-async fn load_provider_secret(
-    database: &DatabaseRuntime,
-    provider_id: i64,
-    id: i64,
-) -> StoredProviderApiKey {
-    ProviderApiKeyRepository::get_stored_by_id(database, provider_id, id)
-        .await
-        .expect("stored provider secret should load")
-}
-
-#[tokio::test]
-async fn startup_rotation_rotates_previous_and_preserves_unknown_or_corrupt_downstream_secrets() {
-    let context = TestDatabase::new_sqlite_default("secret-startup-rotation.sqlite").await;
-    let database = context.runtime();
-    let current_service = service_for_key(KEY_A);
-    let previous_service = service_for_key(KEY_B);
-    let unknown_service = service_for_key(KEY_C);
-    let previous_id = create_test_api_key(&database, "previous").await;
-    let current_id = create_test_api_key(&database, "current").await;
-    let unknown_id = create_test_api_key(&database, "unknown").await;
-    let corrupt_id = create_test_api_key(&database, "corrupt").await;
-    store_encrypted_secret(
-        &database,
-        previous_id,
-        &encrypt_for(previous_id, &previous_service, "previous-secret"),
-    )
-    .await;
-    store_encrypted_secret(
-        &database,
-        current_id,
-        &encrypt_for(current_id, &current_service, "current-secret"),
-    )
-    .await;
-    let unknown_before = encrypt_for(unknown_id, &unknown_service, "unknown-secret");
-    store_encrypted_secret(&database, unknown_id, &unknown_before).await;
-    let mut corrupt = encrypt_for(corrupt_id, &previous_service, "corrupt-secret");
-    corrupt.ciphertext[0] ^= 1;
-    store_encrypted_secret(&database, corrupt_id, &corrupt).await;
-
-    let config = rotation_config(DownstreamSecretMode::Recoverable);
-    let startup_config = config.clone();
-    let summary = prepare_with_context(&context, &startup_config)
-        .expect("downstream startup rotation should continue past unavailable rows");
+async fn all_domains(db: &TestDatabase) {
+    owners(db).await;
+    downstream(db, 10, KEY_B, false).await;
+    downstream(db, 20, KEY_A, false).await;
+    let unknown = downstream(db, 30, KEY_C, false).await;
+    let corrupt = downstream(db, 40, KEY_B, true).await;
+    provider(db, 41, KEY_B, 0).await;
+    provider(db, 42, KEY_A, 0).await;
+    for (user, key) in [(7, KEY_A), (8, KEY_B), (9, KEY_B)] {
+        totp(db, user, key, 0).await;
+    }
+    db.execute_batch(format!("UPDATE users SET is_enabled=FALSE,revision=1,credential_revision=2,credential_epoch='{}',updated_at=20 WHERE id=8",uuid::Uuid::new_v4())).await.unwrap();
+    policy(db, 7, KEY_B, 0).await;
+    policy(db, 9, KEY_A, 0).await;
+    let before = snapshot(db);
+    let cfg = config(KEY_A, Some(KEY_B), DownstreamSecretMode::Recoverable);
+    let summary = prepare(db, &cfg).unwrap();
     assert_eq!(
         summary.downstream,
         SecretRotationSummary {
             current: 1,
             rotated: 1,
-            unavailable_preserved: 2,
+            unavailable_preserved: 2
         }
     );
-    assert_eq!(summary.downstream.total(), 4);
-    assert_eq!(summary.provider.total(), 0);
-    assert!(!config.has_previous_encryption_key());
-
-    let rotated = load_encrypted_secret(&database, previous_id).await;
-    let plaintext = current_service
-        .decrypt_current(SecretDomain::DownstreamApiKey(previous_id), &rotated)
-        .expect("rotated secret should decrypt with current key");
-    assert_eq!(plaintext.expose(), "previous-secret");
     assert_eq!(
-        load_encrypted_secret(&database, unknown_id).await,
-        unknown_before
+        summary.provider,
+        SecretRotationSummary {
+            current: 1,
+            rotated: 1,
+            unavailable_preserved: 0
+        }
     );
-    assert_eq!(load_encrypted_secret(&database, corrupt_id).await, corrupt);
-
-    let second = prepare_with_context(&context, &config)
-        .expect("rotation should be idempotent after previous key is consumed");
-    assert_eq!(second.downstream.current, 2);
-    assert_eq!(second.downstream.rotated, 0);
-    assert_eq!(second.downstream.unavailable_preserved, 2);
-}
-
-#[tokio::test]
-async fn startup_rotation_runs_in_one_time_mode() {
-    let context = TestDatabase::new_sqlite_default("secret-startup-one-time.sqlite").await;
-    let database = context.runtime();
-    let previous_service = service_for_key(KEY_B);
-    let current_service = service_for_key(KEY_A);
-    let id = create_test_api_key(&database, "one-time-previous").await;
-    store_encrypted_secret(
-        &database,
-        id,
-        &encrypt_for(id, &previous_service, "preserved-for-future"),
-    )
-    .await;
-
-    let config = rotation_config(DownstreamSecretMode::OneTime);
-    let summary = prepare_with_context(&context, &config)
-        .expect("one-time mode should still rotate historical ciphertext");
-    assert_eq!(summary.downstream.rotated, 1);
-    let plaintext = current_service
-        .decrypt_current(
-            SecretDomain::DownstreamApiKey(id),
-            &load_encrypted_secret(&database, id).await,
-        )
-        .expect("historical secret should use current key");
-    assert_eq!(plaintext.expose(), "preserved-for-future");
-}
-
-#[tokio::test]
-async fn startup_manager_totp_authenticates_current_and_rotates_previous_secret() {
-    let context = TestDatabase::new_sqlite_default("manager-totp-startup-rotation.sqlite").await;
-    let database = context.runtime();
-    create_manager_credential(&database).await;
-    let current_service = service_for_key(KEY_A);
-    let previous_service = service_for_key(KEY_B);
-    let plaintext = SensitiveSecret::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_string());
-    let previous = previous_service
-        .encrypt_current(SecretDomain::ManagerTotp(MANAGER_ID), &plaintext)
-        .expect("previous manager TOTP secret should encrypt");
-    store_manager_totp_secret(&database, &previous, 123, 456).await;
-
-    let config = rotation_config(DownstreamSecretMode::OneTime);
-    let summary = prepare_with_context(&context, &config)
-        .expect("previous manager TOTP should rotate without blocking startup");
+    assert_eq!(summary.user_totp.state, UserTotpPreparationState::Rotated);
     assert_eq!(
-        summary.manager_totp.state,
-        ManagerTotpPreparationState::Rotated
+        summary.sensitive_content,
+        SecretRotationSummary {
+            current: 1,
+            rotated: 1,
+            unavailable_preserved: 0
+        }
     );
-    assert_eq!(summary.manager_totp.failure, None);
-    assert_eq!(
-        summary.manager_totp.key_fingerprint_short_str(),
-        current_service
-            .current_fingerprint()
-            .map(KeyFingerprint::short)
-    );
-
-    let rotated = load_manager_totp_secret(&database).await;
-    assert_eq!(
-        current_service
-            .decrypt_current(SecretDomain::ManagerTotp(MANAGER_ID), &rotated)
-            .expect("rotated manager TOTP should use current key")
-            .expose(),
-        plaintext.expose()
-    );
-    let credential = ManagerCredential::load(&database).await.unwrap().unwrap();
-    assert_eq!(credential.totp_last_accepted_step, Some(123));
-    assert_eq!(credential.totp_enabled_at, Some(456));
-    assert_eq!(
-        credential.credential_epoch,
-        "018fa7d8-6a00-7c9a-8f7e-999999999999"
-    );
-
-    let second = prepare_with_context(&context, &config)
-        .expect("current manager TOTP should be authenticated");
-    assert_eq!(
-        second.manager_totp.state,
-        ManagerTotpPreparationState::Current
-    );
-    assert_eq!(second.manager_totp.failure, None);
-}
-
-#[tokio::test]
-async fn corrupt_manager_totp_is_preserved_while_other_secret_domains_prepare() {
-    let context = TestDatabase::new_sqlite_default("manager-totp-startup-degraded.sqlite").await;
-    let database = context.runtime();
-    create_manager_credential(&database).await;
-    let current_service = service_for_key(KEY_A);
-    let previous_service = service_for_key(KEY_B);
-    let plaintext = SensitiveSecret::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_string());
-    let mut corrupt = current_service
-        .encrypt_current(SecretDomain::ManagerTotp(MANAGER_ID), &plaintext)
-        .expect("current manager TOTP should encrypt");
-    corrupt.ciphertext[0] ^= 1;
-    store_manager_totp_secret(&database, &corrupt, 100, 200).await;
-    let corrupt_before = load_manager_totp_secret(&database).await;
-
-    let downstream_id = create_test_api_key(&database, "manager-degraded-downstream").await;
-    store_encrypted_secret(
-        &database,
-        downstream_id,
-        &encrypt_for(
-            downstream_id,
-            &previous_service,
-            "rotatable-downstream-secret",
-        ),
-    )
-    .await;
-    let provider = create_test_provider(&database, 9_001).await;
-    create_test_provider_secret(
-        &database,
-        9_101,
-        provider.id,
-        &current_service,
-        "valid-provider-secret",
-    )
-    .await;
-
-    let config = rotation_config(DownstreamSecretMode::Recoverable);
-    let summary = prepare_with_context(&context, &config)
-        .expect("corrupt manager TOTP must not block other secret domains");
-    assert_eq!(summary.downstream.rotated, 1);
-    assert_eq!(summary.provider.current, 1);
-    assert_eq!(
-        summary.manager_totp.state,
-        ManagerTotpPreparationState::UnavailablePreserved
-    );
-    assert_eq!(
-        summary.manager_totp.failure,
-        Some(ManagerTotpPreparationFailure::DecryptFailed)
-    );
-    assert_eq!(load_manager_totp_secret(&database).await, corrupt_before);
-    assert!(!config.has_previous_encryption_key());
-}
-
-#[tokio::test]
-async fn unknown_key_and_invalid_plaintext_manager_totp_are_preserved() {
-    let unknown_context =
-        TestDatabase::new_sqlite_default("manager-totp-startup-unknown.sqlite").await;
-    let unknown_database = unknown_context.runtime();
-    create_manager_credential(&unknown_database).await;
-    let unknown_service = service_for_key(KEY_C);
-    let plaintext = SensitiveSecret::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_string());
-    let unknown = unknown_service
-        .encrypt_current(SecretDomain::ManagerTotp(MANAGER_ID), &plaintext)
-        .expect("unknown manager TOTP should encrypt");
-    store_manager_totp_secret(&unknown_database, &unknown, 10, 20).await;
-    let before = load_manager_totp_secret(&unknown_database).await;
-
-    let summary = prepare_with_context(
-        &unknown_context,
-        &rotation_config(DownstreamSecretMode::OneTime),
-    )
-    .expect("unknown manager TOTP key should degrade without failing startup");
-    assert_eq!(
-        summary.manager_totp.failure,
-        Some(ManagerTotpPreparationFailure::UnknownKey)
-    );
-    assert_eq!(load_manager_totp_secret(&unknown_database).await, before);
-
-    let invalid_context =
-        TestDatabase::new_sqlite_default("manager-totp-startup-invalid.sqlite").await;
-    let invalid_database = invalid_context.runtime();
-    create_manager_credential(&invalid_database).await;
-    let previous_service = service_for_key(KEY_B);
-    let invalid_plaintext = SensitiveSecret::new("NOT-VALID-BASE32".to_string());
-    let invalid = previous_service
-        .encrypt_current(SecretDomain::ManagerTotp(MANAGER_ID), &invalid_plaintext)
-        .expect("invalid plaintext fixture should encrypt");
-    store_manager_totp_secret(&invalid_database, &invalid, 10, 20).await;
-    let before = load_manager_totp_secret(&invalid_database).await;
-
-    let summary = prepare_with_context(
-        &invalid_context,
-        &rotation_config(DownstreamSecretMode::OneTime),
-    )
-    .expect("invalid manager TOTP plaintext should not fail startup");
-    assert_eq!(
-        summary.manager_totp.failure,
-        Some(ManagerTotpPreparationFailure::InvalidSecret)
-    );
-    assert_eq!(load_manager_totp_secret(&invalid_database).await, before);
-}
-
-#[tokio::test]
-async fn startup_preparation_authenticates_current_and_rotates_previous_provider_secrets() {
-    let context = TestDatabase::new_sqlite_default("provider-secret-startup-success.sqlite").await;
-    let database = context.runtime();
-    let provider = create_test_provider(&database, 1_001).await;
-    let current_service = service_for_key(KEY_A);
-    let previous_service = service_for_key(KEY_B);
-    create_test_provider_secret(
-        &database,
-        1_101,
-        provider.id,
-        &current_service,
-        "current-provider-secret",
-    )
-    .await;
-    create_test_provider_secret(
-        &database,
-        1_102,
-        provider.id,
-        &previous_service,
-        "previous-provider-secret",
-    )
-    .await;
-    let previous_before = load_provider_secret(&database, provider.id, 1_102)
-        .await
-        .secret_nonce
-        .expect("previous nonce should exist");
-
-    let config = rotation_config(DownstreamSecretMode::OneTime);
-    let summary =
-        prepare_with_context(&context, &config).expect("valid provider secrets should prepare");
-    assert_eq!(summary.provider.current, 1);
-    assert_eq!(summary.provider.rotated, 1);
-    assert_eq!(summary.provider.unavailable_preserved, 0);
-    assert!(!config.has_previous_encryption_key());
-
-    let rotated = load_provider_secret(&database, provider.id, 1_102).await;
-    assert_ne!(
-        rotated.secret_nonce.as_deref(),
-        Some(previous_before.as_slice())
-    );
-    let plaintext = current_service
-        .decrypt_current(
-            SecretDomain::ProviderApiKey(1_102),
-            &rotated
-                .encrypted_secret()
-                .expect("rotated provider tuple should be valid"),
-        )
-        .expect("rotated provider secret should use current key");
-    assert_eq!(plaintext.expose(), "previous-provider-secret");
-    assert_eq!(
-        rotated.secret_hmac.as_deref(),
-        Some(
-            current_service
-                .provider_secret_fingerprint(provider.id, &plaintext)
-                .expect("rotated HMAC should compute")
-                .as_str()
-        )
-    );
-}
-
-#[tokio::test]
-async fn provider_failure_rolls_back_downstream_rotation_and_preserves_previous_key_for_retry() {
-    let context = TestDatabase::new_sqlite_default("provider-secret-startup-rollback.sqlite").await;
-    let database = context.runtime();
-    let previous_service = service_for_key(KEY_B);
-    let current_service = service_for_key(KEY_A);
-    let downstream_id = create_test_api_key(&database, "rollback-with-provider").await;
-    let downstream_before = encrypt_for(downstream_id, &previous_service, "downstream-value");
-    store_encrypted_secret(&database, downstream_id, &downstream_before).await;
-    let provider = create_test_provider(&database, 2_001).await;
-    create_test_provider_secret(
-        &database,
-        2_101,
-        provider.id,
-        &current_service,
-        "provider-value",
-    )
-    .await;
-    ProviderApiKeyRepository::set_secret_hmac_for_test(
-        &database,
-        provider.id,
-        2_101,
-        "f".repeat(64),
-    )
-    .await
-    .expect("provider HMAC should tamper");
-
-    let config = rotation_config(DownstreamSecretMode::Recoverable);
-    let error = prepare_with_context(&context, &config)
-        .expect_err("provider HMAC mismatch must reject startup");
-    assert!(format!("{error:?}").contains("reason=hmac_mismatch"));
-    assert_eq!(
-        load_encrypted_secret(&database, downstream_id).await,
-        downstream_before
-    );
-    assert!(config.has_previous_encryption_key());
-
-    let provider_plaintext = SensitiveSecret::new("provider-value".to_string());
-    let correct_hmac = current_service
-        .provider_secret_fingerprint(provider.id, &provider_plaintext)
-        .expect("correct HMAC should compute");
-    ProviderApiKeyRepository::set_secret_hmac_for_test(
-        &database,
-        provider.id,
-        2_101,
-        correct_hmac.as_str().to_string(),
-    )
-    .await
-    .expect("provider HMAC should repair");
-
-    let retry = prepare_with_context(&context, &config)
-        .expect("same config should retry after provider repair");
-    assert_eq!(retry.downstream.rotated, 1);
-    assert_eq!(retry.provider.current, 1);
-    assert!(!config.has_previous_encryption_key());
-}
-
-async fn assert_sqlite_provider_secret_failure(
-    file_name: &str,
-    stored_key: &str,
-    mutation_sql: &str,
-    expected_reason: &str,
-) {
-    let context = TestDatabase::new_sqlite_default(file_name).await;
-    let database = context.runtime();
-    let provider = create_test_provider(&database, 3_001).await;
-    let stored_service = service_for_key(stored_key);
-    create_test_provider_secret(
-        &database,
-        3_101,
-        provider.id,
-        &stored_service,
-        "strict-provider-secret",
-    )
-    .await;
-    if !mutation_sql.is_empty() {
-        context
-            .execute_sqlite_batch(mutation_sql)
-            .await
-            .expect("provider corruption fixture should apply");
+    assert!(!cfg.has_previous_encryption_key());
+    let after = snapshot(db);
+    for (table, old) in &before {
+        if ![
+            "api_key_credential",
+            "provider_credential",
+            "user_totp",
+            "user_sensitive_content_policy",
+        ]
+        .contains(&table.as_str())
+        {
+            assert_eq!(&after[table], old, "{table}");
+        }
     }
-    let config: SecretEncryptionConfig = serde_yaml::from_str(&format!(
-        "downstream_mode: one_time\nencryption_key: '{KEY_A}'\n"
-    ))
-    .expect("current-only config should parse");
-    let error = prepare_with_context(&context, &config)
-        .expect_err("invalid provider secret must reject startup");
-    let message = format!("{error:?}");
-    assert!(
-        message.contains(expected_reason),
-        "unexpected error: {message}"
-    );
-    assert!(!message.contains("strict-provider-secret"));
-    assert!(!message.contains(&"f".repeat(64)));
-}
-
-#[tokio::test]
-async fn startup_preparation_rejects_provider_corruption_with_safe_reason_codes() {
-    assert_sqlite_provider_secret_failure(
-        "provider-secret-corrupt-ciphertext.sqlite",
-        KEY_A,
-        "UPDATE provider_api_key SET secret_ciphertext = X'00' WHERE id = 3101;",
-        "reason=decrypt_failed",
-    )
-    .await;
-    assert_sqlite_provider_secret_failure(
-        "provider-secret-wrong-hmac.sqlite",
-        KEY_A,
-        &format!(
-            "UPDATE provider_api_key SET secret_hmac = '{}' WHERE id = 3101;",
-            "f".repeat(64)
+    assert_eq!(
+        rows(
+            db,
+            "SELECT revision || ':' || created_at || ':' || updated_at || ':' || description || ':' || key_mask AS value FROM provider_credential WHERE id=41"
         ),
-        "reason=hmac_mismatch",
-    )
-    .await;
-    assert_sqlite_provider_secret_failure(
-        "provider-secret-incomplete.sqlite",
-        KEY_A,
-        "PRAGMA ignore_check_constraints = ON;
-         UPDATE provider_api_key SET secret_nonce = NULL WHERE id = 3101;
-         PRAGMA ignore_check_constraints = OFF;",
-        "reason=incomplete_fields",
-    )
-    .await;
-    assert_sqlite_provider_secret_failure(
-        "provider-secret-unknown-key.sqlite",
-        KEY_C,
-        "",
-        "reason=unknown_key",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn startup_rotation_database_error_rolls_back_all_prior_updates() {
-    let context = TestDatabase::new_sqlite_default("secret-startup-rollback.sqlite").await;
-    let database = context.runtime();
-    let previous_service = service_for_key(KEY_B);
-    let first_id = create_test_api_key(&database, "rollback-first").await;
-    let second_id = create_test_api_key(&database, "rollback-second").await;
-    let first_before = encrypt_for(first_id, &previous_service, "first");
-    let second_before = encrypt_for(second_id, &previous_service, "second");
-    store_encrypted_secret(&database, first_id, &first_before).await;
-    store_encrypted_secret(&database, second_id, &second_before).await;
-
-    context
-        .execute_sqlite_batch(format!(
-            "CREATE TRIGGER reject_second_secret_rotation
-                     BEFORE UPDATE OF secret_ciphertext ON api_key
-                     WHEN OLD.id = {second_id}
-                     BEGIN
-                       SELECT RAISE(ABORT, 'forced rotation failure');
-                     END;"
-        ))
-        .await
-        .expect("failure trigger should create");
-
-    let config = rotation_config(DownstreamSecretMode::Recoverable);
-    assert!(
-        prepare_with_context(&context, &config).is_err(),
-        "database failure should fail startup rotation"
+        ["7:10:20:saved description:provider****mask"]
     );
     assert_eq!(
-        load_encrypted_secret(&database, first_id).await,
-        first_before
+        rows(
+            db,
+            "SELECT user_id || ':' || last_accepted_step || ':' || enabled_at AS value FROM user_totp ORDER BY user_id"
+        ),
+        ["7:123456:10", "8:123456:10", "9:123456:10"]
     );
     assert_eq!(
-        load_encrypted_secret(&database, second_id).await,
-        second_before
+        rows(
+            db,
+            "SELECT user_id || ':' || policy_revision || ':' || created_at || ':' || updated_at AS value FROM user_sensitive_content_policy ORDER BY user_id"
+        ),
+        ["7:3:10:20", "9:3:10:20"]
     );
-
-    context
-        .execute_sqlite_batch("DROP TRIGGER reject_second_secret_rotation;")
-        .await
-        .expect("failure trigger should drop");
-
-    let retry_config = rotation_config(DownstreamSecretMode::Recoverable);
-    let retry_summary = prepare_with_context(&context, &retry_config)
-        .expect("a fresh startup should retry the rolled-back rotation");
-    assert_eq!(retry_summary.downstream.rotated, 2);
-    let current_service = service_for_key(KEY_A);
+    with_startup_secret_transaction::<_, PersistenceError>(&mut db.startup_connection(), |store| {
+        for row in store.load_downstream_secrets()? {
+            let StoredSecretEnvelopeState::Complete(saved) = row.secret else {
+                panic!("complete")
+            };
+            match row.id {
+                30 => assert_eq!(saved, unknown.to_stored_envelope()),
+                40 => assert_eq!(saved, corrupt.to_stored_envelope()),
+                id => assert_eq!(
+                    open(SecretDomain::DownstreamApiKey(id), saved).expose(),
+                    "downstream-synthetic-secret"
+                ),
+            }
+        }
+        for row in store.load_provider_secrets()? {
+            let StoredProviderSecretEnvelopeState::Complete(saved) = row.secret else {
+                panic!("complete")
+            };
+            assert_eq!(row.revision, 7);
+            let plain = open(SecretDomain::ProviderApiKey(row.id), saved.secret().clone());
+            assert_eq!(plain.expose(), " provider-synthetic-secret ");
+            assert_eq!(
+                saved.hmac(),
+                service(KEY_A)
+                    .provider_secret_fingerprint(1, &plain)
+                    .unwrap()
+                    .as_str()
+            );
+        }
+        for row in store.load_user_totp_secrets_after(0, 64)? {
+            let StoredSecretEnvelopeState::Complete(saved) = row.secret else {
+                panic!("complete")
+            };
+            assert_eq!(
+                open(SecretDomain::UserTotp(row.user_id), saved).expose(),
+                TOTP
+            );
+        }
+        for row in store.load_sensitive_content_policies_after(0)? {
+            let plain = open(
+                SecretDomain::UserSensitiveContentPolicy {
+                    user_id: row.user_id,
+                    policy_revision: row.policy_revision,
+                },
+                row.secret,
+            );
+            assert!(
+                !cyder_domain::sensitive_content::SensitivePolicy::decode(
+                    plain.expose().as_bytes()
+                )
+                .unwrap()
+                .is_enabled()
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    let again = prepare(db, &cfg).unwrap();
     assert_eq!(
-        current_service
-            .decrypt_current(
-                SecretDomain::DownstreamApiKey(first_id),
-                &load_encrypted_secret(&database, first_id).await,
-            )
-            .expect("retried first secret should use current key")
-            .expose(),
-        "first"
+        again.downstream,
+        SecretRotationSummary {
+            current: 2,
+            rotated: 0,
+            unavailable_preserved: 2
+        }
     );
-    assert_eq!(
-        current_service
-            .decrypt_current(
-                SecretDomain::DownstreamApiKey(second_id),
-                &load_encrypted_secret(&database, second_id).await,
-            )
-            .expect("retried second secret should use current key")
-            .expose(),
-        "second"
-    );
+    assert_eq!(again.provider.current, 2);
+    assert_eq!(again.sensitive_content.current, 2);
+    assert_eq!(again.user_totp.state, UserTotpPreparationState::Current);
+    assert_eq!(snapshot(db), after);
 }
-
-#[test]
-fn main_prepares_state_and_rotates_secrets_before_binding_or_serving() {
-    let main_source = include_str!("../../main.rs");
-    let startup_connection = main_source
-        .find("let mut startup_database = StartupDatabaseConnection::establish")
-        .expect("main must establish one explicit startup database connection");
-    let rotation = main_source
-        .find("prepare_secrets_before_startup(&CONFIG.secret_encryption, &mut startup_database)")
-        .expect("main must run startup secret rotation");
-    let startup_drop = main_source
-        .find("drop(startup_database)")
-        .expect("main must destroy the startup connection before app state");
-    let runtime = main_source
-        .find("DatabaseRuntime::connect(")
-        .expect("main must establish the production database runtime explicitly");
-    let readiness = main_source
-        .find(".readiness_probe()")
-        .expect("main must verify the initial runtime connection");
-    let app_state = main_source
-        .find("create_app_state(database).await")
-        .expect("main must inject the verified runtime into app state");
-    let bind = main_source
-        .find("TcpListener::bind")
-        .expect("main must bind a listener");
-    let serve = main_source
-        .find("axum::serve")
-        .expect("main must serve axum");
-
-    assert!(startup_connection < rotation);
-    assert!(rotation < startup_drop);
-    assert!(startup_drop < runtime);
-    assert!(runtime < readiness);
-    assert!(readiness < app_state);
-    assert!(app_state < bind);
-    assert!(bind < serve);
+async fn one_time(db: &TestDatabase) {
+    owners(db).await;
+    downstream(db, 10, KEY_B, false).await;
+    let cfg = config(KEY_A, Some(KEY_B), DownstreamSecretMode::OneTime);
+    assert_eq!(prepare(db, &cfg).unwrap().downstream.rotated, 1);
+    assert!(!cfg.has_previous_encryption_key());
+    let service = SecretEncryptionService::from_config(&cfg);
+    assert!(!service.can_reveal(
+        true,
+        service.current_fingerprint().map(KeyFingerprint::as_str)
+    ));
 }
-
-#[test]
-fn main_drains_persistence_after_http_shutdown_without_fixed_sleep() {
-    let main_source = include_str!("../../main.rs");
-    let graceful_shutdown = main_source
-        .find(".with_graceful_shutdown(shutdown_signal())")
-        .expect("main must await HTTP graceful shutdown");
-    let persistence_drain = main_source
-        .find("shutdown_app_state.shutdown_persistence().await")
-        .expect("main must drain persistence after HTTP handlers");
-    let shutdown_complete = main_source
-        .find("\"startup.server_shutdown_complete\"")
-        .expect("main must emit shutdown complete after drain");
-
-    assert!(graceful_shutdown < persistence_drain);
-    assert!(persistence_drain < shutdown_complete);
-    assert!(
-        !main_source.contains("sleep(std::time::Duration::from_secs(1))"),
-        "shutdown must not rely on a fixed sleep"
-    );
+async fn provider_failures(db: &TestDatabase) {
+    owners(db).await;
+    downstream(db, 10, KEY_B, false).await;
+    totp(db, 7, KEY_B, 0).await;
+    for (index, (fault, key, reason)) in [
+        (1, KEY_B, "decrypt_failed"),
+        (2, KEY_B, "hmac_mismatch"),
+        (3, KEY_C, "unknown_key"),
+        (4, KEY_A, "decrypt_failed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 41 + index as i64;
+        provider(db, id, key, fault).await;
+        let before = snapshot(db);
+        let cfg = config(KEY_A, Some(KEY_B), DownstreamSecretMode::Recoverable);
+        let error = prepare(db, &cfg).unwrap_err();
+        assert!(
+            matches!(error,SecretPreparationError::Provider{id:actual,provider_id:1,reason:r} if r==reason && actual==id)
+        );
+        assert!(!format!("{error:?} {error}").contains("provider-synthetic-secret"));
+        assert_eq!(snapshot(db), before);
+        assert!(cfg.has_previous_encryption_key());
+        cyder_database::provider::ProviderCredentialRepository::delete(db, 1, id, 7)
+            .await
+            .unwrap();
+    }
+    provider(db, 99, KEY_B, 0).await;
+    let cfg = config(KEY_A, Some(KEY_B), DownstreamSecretMode::Recoverable);
+    assert_eq!(prepare(db, &cfg).unwrap().provider.rotated, 1);
+    assert!(!cfg.has_previous_encryption_key());
 }
-
-#[tokio::test]
-#[ignore = "requires a dedicated PostgreSQL 17 database"]
-async fn postgres_startup_rotation_reencrypts_previous_and_preserves_unknown() {
-    let database_url = env::var(POSTGRES_SMOKE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{POSTGRES_SMOKE_URL_ENV} must point to the dedicated PostgreSQL smoke database")
-    });
-    TestDatabase::reset_dedicated_postgres_schema(&database_url, POSTGRES_SMOKE_DATABASE);
-
-    let context = TestDatabase::new_postgres(&database_url).await;
-    let database = context.runtime();
-    let previous_service = service_for_key(KEY_B);
-    let unknown_service = service_for_key(KEY_C);
-    let current_service = service_for_key(KEY_A);
-    create_manager_credential(&database).await;
-    let manager_totp_plaintext =
-        SensitiveSecret::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_string());
-    let previous_manager_totp = previous_service
-        .encrypt_current(
-            SecretDomain::ManagerTotp(MANAGER_ID),
-            &manager_totp_plaintext,
+async fn sensitive_failures(db: &TestDatabase) {
+    owners(db).await;
+    downstream(db, 10, KEY_B, false).await;
+    provider(db, 41, KEY_B, 0).await;
+    totp(db, 8, KEY_B, 0).await;
+    for (fault, key, reason) in [
+        (1, KEY_B, "decrypt_failed"),
+        (2, KEY_B, "invalid_policy"),
+        (0, KEY_C, "unknown_key"),
+    ] {
+        policy(db, 7, key, fault).await;
+        let before = snapshot(db);
+        let cfg = config(KEY_A, Some(KEY_B), DownstreamSecretMode::Recoverable);
+        let error = prepare(db, &cfg).unwrap_err();
+        assert!(
+            matches!(error,SecretPreparationError::SensitivePolicy{user_id:7,reason:r} if r==reason)
+        );
+        assert!(!format!("{error:?} {error}").contains("invalid-policy-synthetic-secret"));
+        assert_eq!(snapshot(db), before);
+        assert!(cfg.has_previous_encryption_key());
+        db.execute_batch("DELETE FROM user_sensitive_content_policy WHERE user_id=7")
+            .await
+            .unwrap();
+    }
+}
+async fn unavailable_totp(db: &TestDatabase) {
+    owners(db).await;
+    downstream(db, 10, KEY_B, false).await;
+    for (fault, key, reason) in [
+        (1, KEY_A, UserTotpPreparationFailure::DecryptFailed),
+        (2, KEY_B, UserTotpPreparationFailure::InvalidSecret),
+        (0, KEY_C, UserTotpPreparationFailure::UnknownKey),
+    ] {
+        let old = totp(db, 7, key, fault).await;
+        totp(db, 8, KEY_B, 0).await;
+        let before = snapshot(db);
+        let cfg = config(KEY_A, Some(KEY_B), DownstreamSecretMode::Recoverable);
+        let summary = prepare(db, &cfg).unwrap();
+        assert_eq!(
+            summary.user_totp.state,
+            UserTotpPreparationState::UnavailablePreserved
+        );
+        assert_eq!(summary.user_totp.failure, Some(reason));
+        assert_eq!(
+            snapshot(db)["user_totp_recovery_code"],
+            before["user_totp_recovery_code"]
+        );
+        with_startup_secret_transaction::<_, PersistenceError>(
+            &mut db.startup_connection(),
+            |store| {
+                let saved = store.load_user_totp_secrets_after(0, 64)?;
+                let row = saved.iter().find(|r| r.user_id == 7).unwrap();
+                assert_eq!(
+                    row.secret,
+                    StoredSecretEnvelopeState::Complete(old.to_stored_envelope())
+                );
+                assert_eq!((row.last_accepted_step, row.enabled_at), (123456, 10));
+                let other = saved.into_iter().find(|r| r.user_id == 8).unwrap();
+                let StoredSecretEnvelopeState::Complete(secret) = other.secret else {
+                    panic!("complete")
+                };
+                assert_eq!(open(SecretDomain::UserTotp(8), secret).expose(), TOTP);
+                Ok(())
+            },
         )
-        .expect("postgres previous manager TOTP should encrypt");
-    store_manager_totp_secret(&database, &previous_manager_totp, 123, 456).await;
-    let previous_id = create_test_api_key(&database, "postgres-previous").await;
-    let unknown_id = create_test_api_key(&database, "postgres-unknown").await;
-    let previous = encrypt_for(previous_id, &previous_service, "postgres-secret");
-    let unknown = encrypt_for(unknown_id, &unknown_service, "postgres-unknown");
-    store_encrypted_secret(&database, previous_id, &previous).await;
-    store_encrypted_secret(&database, unknown_id, &unknown).await;
-    let provider = create_test_provider(&database, 4_001).await;
-    create_test_provider_secret(
-        &database,
-        4_101,
-        provider.id,
-        &previous_service,
-        "postgres-provider-secret",
-    )
-    .await;
-
-    let config = rotation_config(DownstreamSecretMode::Recoverable);
-    let summary =
-        prepare_with_context(&context, &config).expect("postgres startup rotation should succeed");
-    assert_eq!(summary.downstream.rotated, 1);
-    assert_eq!(summary.downstream.unavailable_preserved, 1);
-    assert_eq!(summary.provider.rotated, 1);
-    assert_eq!(
-        summary.manager_totp.state,
-        ManagerTotpPreparationState::Rotated
-    );
-    let plaintext = current_service
-        .decrypt_current(
-            SecretDomain::DownstreamApiKey(previous_id),
-            &load_encrypted_secret(&database, previous_id).await,
-        )
-        .expect("postgres rotated secret should use current key");
-    assert_eq!(plaintext.expose(), "postgres-secret");
-    assert_eq!(load_encrypted_secret(&database, unknown_id).await, unknown);
-    let provider_plaintext = current_service
-        .decrypt_current(
-            SecretDomain::ProviderApiKey(4_101),
-            &load_provider_secret(&database, provider.id, 4_101)
-                .await
-                .encrypted_secret()
-                .expect("postgres provider tuple should load"),
-        )
-        .expect("postgres provider secret should rotate");
-    assert_eq!(provider_plaintext.expose(), "postgres-provider-secret");
-
-    assert_eq!(
-        current_service
-            .decrypt_current(
-                SecretDomain::ManagerTotp(MANAGER_ID),
-                &load_manager_totp_secret(&database).await,
-            )
-            .expect("postgres manager TOTP should rotate to current")
-            .expose(),
-        manager_totp_plaintext.expose()
-    );
-    let current_summary = prepare_with_context(&context, &config)
-        .expect("postgres current manager TOTP should authenticate");
-    assert_eq!(
-        current_summary.manager_totp.state,
-        ManagerTotpPreparationState::Current
-    );
-
-    let unknown_manager_totp = unknown_service
-        .encrypt_current(
-            SecretDomain::ManagerTotp(MANAGER_ID),
-            &manager_totp_plaintext,
-        )
-        .expect("postgres unknown manager TOTP should encrypt");
-    store_manager_totp_secret(&database, &unknown_manager_totp, 124, 457).await;
-    let unknown_before = load_manager_totp_secret(&database).await;
-    let unknown_summary = prepare_with_context(&context, &config)
-        .expect("postgres unknown manager TOTP must not block startup");
-    assert_eq!(
-        unknown_summary.manager_totp.state,
-        ManagerTotpPreparationState::UnavailablePreserved
-    );
-    assert_eq!(
-        unknown_summary.manager_totp.failure,
-        Some(ManagerTotpPreparationFailure::UnknownKey)
-    );
-    assert_eq!(load_manager_totp_secret(&database).await, unknown_before);
-    drop(context);
-
-    TestDatabase::reset_dedicated_postgres_schema(&database_url, POSTGRES_SMOKE_DATABASE);
+        .unwrap();
+        assert!(!cfg.has_previous_encryption_key());
+        db.execute_batch("DELETE FROM user_totp_recovery_code; DELETE FROM user_totp")
+            .await
+            .unwrap();
+    }
 }
+async fn stale_cas(db: &TestDatabase) {
+    owners(db).await;
+    let old = downstream(db, 10, KEY_B, false).await;
+    let old_totp = totp(db, 7, KEY_B, 0).await;
+    let replacement = seal(KEY_A, SecretDomain::DownstreamApiKey(10), "replacement");
+    let before = snapshot(db);
+    with_startup_secret_transaction::<_, PersistenceError>(&mut db.startup_connection(), |store| {
+        let mut stale = old.clone();
+        stale.ciphertext[0] ^= 1;
+        assert_eq!(
+            store.rotate_downstream_secret(DownstreamSecretRotation {
+                id: 10,
+                expected: stale.to_stored_envelope(),
+                replacement: replacement.to_stored_envelope()
+            })?,
+            0
+        );
+        assert_eq!(
+            store.rotate_user_totp_secret(UserTotpSecretRotation {
+                user_id: 7,
+                expected: old_totp.to_stored_envelope(),
+                expected_last_accepted_step: 123455,
+                expected_enabled_at: 10,
+                replacement: seal(KEY_A, SecretDomain::UserTotp(7), TOTP).to_stored_envelope()
+            })?,
+            0
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(snapshot(db), before);
+}
+async fn sql_failure(db: &TestDatabase) {
+    owners(db).await;
+    downstream(db, 10, KEY_B, false).await;
+    totp(db, 7, KEY_B, 0).await;
+    provider(db, 41, KEY_B, 0).await;
+    let mut startup = db.startup_connection();
+    if db.backend() == DatabaseBackendKind::Postgres {
+        db.execute_batch("CREATE FUNCTION secret_rotation_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic write failure'; END $$; CREATE TRIGGER secret_rotation_fail BEFORE UPDATE ON provider_credential FOR EACH ROW EXECUTE FUNCTION secret_rotation_fail()").await.unwrap();
+    } else {
+        db.execute_batch("CREATE TRIGGER secret_rotation_fail BEFORE UPDATE ON provider_credential BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END").await.unwrap();
+    }
+    let before = snapshot(db);
+    let cfg = config(KEY_A, Some(KEY_B), DownstreamSecretMode::Recoverable);
+    assert!(prepare_secrets_before_startup(&cfg, &mut startup).is_err());
+    assert_eq!(snapshot(db), before);
+    assert!(cfg.has_previous_encryption_key());
+}
+macro_rules! both {
+    ($sqlite:ident,$postgres:ident,$body:ident) => {
+        #[tokio::test]
+        async fn $sqlite() {
+            let (_owner, db) = fixture(false).await;
+            $body(&db).await;
+            db.runtime().close_and_drain().await;
+        }
+        #[tokio::test]
+        #[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
+        async fn $postgres() {
+            let (_owner, db) = fixture(true).await;
+            $body(&db).await;
+            db.runtime().close_and_drain().await;
+        }
+    };
+}
+both!(
+    sqlite_all_domains_rotate,
+    postgres_all_domains_rotate,
+    all_domains
+);
+both!(
+    sqlite_one_time_rotation,
+    postgres_one_time_rotation,
+    one_time
+);
+both!(
+    sqlite_provider_failures_rollback,
+    postgres_provider_failures_rollback,
+    provider_failures
+);
+both!(
+    sqlite_sensitive_failures_rollback,
+    postgres_sensitive_failures_rollback,
+    sensitive_failures
+);
+both!(
+    sqlite_unavailable_totp_preserved,
+    postgres_unavailable_totp_preserved,
+    unavailable_totp
+);
+both!(sqlite_stale_cas, postgres_stale_cas, stale_cas);
+both!(
+    sqlite_sql_failure_rollback,
+    postgres_sql_failure_rollback,
+    sql_failure
+);

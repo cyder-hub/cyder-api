@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Synthetic Zen answer."}]},"index":0}],"modelVersion":"example-vendor/example-chat-model","responseId":"zen-gemini-synthetic-0001"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"STOP","index":0}],"modelVersion":"example-vendor/example-chat-model","responseId":"zen-gemini-synthetic-0001","usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":12,"totalTokenCount":52,"cachedContentTokenCount":8}}
+
+data: {"type":"ping","cost":"0.000123"}
+

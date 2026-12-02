@@ -1,143 +1,110 @@
 import { request } from "./http";
 import type {
-  ModelRequestPatchOverviewResponse,
+  ApiRequestContractId,
   RequestPatchExplainResponse,
-  RequestPatchPreviewResponse,
-  RequestPatchVariantAggregate,
   RequestPatchVariantInput,
+  RequestPatchVariantAggregate,
   RequestPatchVariantListResponse,
 } from "./types";
 
-export function listSourceRequestPatchVariants(
+const providerBase = (providerId: number) =>
+  `/api/admin/provider/${providerId}/request-patches`;
+const modelBase = (providerId: number, modelId: number) =>
+  `/api/admin/provider/${providerId}/models/${modelId}/request-patches`;
+
+export function listProviderRequestPatchVariants(
   providerId: number,
-  sourceId: number,
+  signal?: AbortSignal,
 ): Promise<RequestPatchVariantListResponse> {
-  return request.get(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch`,
-  );
+  return request.get(providerBase(providerId), { signal });
 }
 
-export function createSourceRequestPatchVariant(
+export function listModelRequestPatchVariants(
   providerId: number,
-  sourceId: number,
+  modelId: number,
+  signal?: AbortSignal,
+): Promise<RequestPatchVariantListResponse> {
+  return request.get(modelBase(providerId, modelId), { signal });
+}
+
+export function createProviderRequestPatchVariant(
+  providerId: number,
   payload: RequestPatchVariantInput,
 ): Promise<RequestPatchVariantAggregate> {
-  return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/variants`,
-    payload,
-  );
+  return request.post(providerBase(providerId), payload);
 }
 
-export function updateSourceRequestPatchVariant(
+export function replaceProviderRequestPatchVariant(
   providerId: number,
-  sourceId: number,
   variantId: number,
   payload: RequestPatchVariantInput,
 ): Promise<RequestPatchVariantAggregate> {
-  return request.put(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/variants/${variantId}`,
-    payload,
-  );
+  return request.put(`${providerBase(providerId)}/${variantId}`, payload);
 }
 
-export function deleteSourceRequestPatchVariant(
+export function deleteProviderRequestPatchVariant(
   providerId: number,
-  sourceId: number,
   variantId: number,
 ): Promise<RequestPatchVariantAggregate> {
-  return request.delete(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/variants/${variantId}`,
-  );
+  return request.delete(`${providerBase(providerId)}/${variantId}`);
 }
 
-export function previewSourceRequestPatchVariant(
+export function createModelRequestPatchVariant(
   providerId: number,
-  sourceId: number,
-  payload: RequestPatchVariantInput & { variant_id?: number | null },
-): Promise<RequestPatchPreviewResponse> {
-  return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/preview`,
-    payload,
-  );
+  modelId: number,
+  payload: RequestPatchVariantInput,
+): Promise<RequestPatchVariantAggregate> {
+  return request.post(modelBase(providerId, modelId), payload);
 }
 
-export function explainSourceRequestPatchVariants(
+export function replaceModelRequestPatchVariant(
   providerId: number,
-  sourceId: number,
+  modelId: number,
+  variantId: number,
+  payload: RequestPatchVariantInput,
+): Promise<RequestPatchVariantAggregate> {
+  return request.put(`${modelBase(providerId, modelId)}/${variantId}`, payload);
+}
+
+export function deleteModelRequestPatchVariant(
+  providerId: number,
+  modelId: number,
+  variantId: number,
+): Promise<RequestPatchVariantAggregate> {
+  return request.delete(`${modelBase(providerId, modelId)}/${variantId}`);
+}
+
+function explainParams(requestContract: ApiRequestContractId, suffix?: string | null, signal?: AbortSignal) {
+  return {
+    signal,
+    params: {
+      request_contract: requestContract,
+      ...(suffix ? { suffix } : {}),
+    },
+  };
+}
+
+export function explainProviderRequestPatchVariants(
+  providerId: number,
+  requestContract: ApiRequestContractId,
   suffix?: string | null,
+  signal?: AbortSignal,
 ): Promise<RequestPatchExplainResponse> {
   return request.get(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/explain`,
-    suffix ? { params: { suffix } } : undefined,
+    `${providerBase(providerId)}/explain`,
+    explainParams(requestContract, suffix, signal),
   );
 }
 
-export function listModelRequestPatchOverview(
+export function explainModelRequestPatchVariants(
+  providerId: number,
   modelId: number,
-): Promise<ModelRequestPatchOverviewResponse> {
-  return request.get(`/ai/manager/api/model/${modelId}/request_patch`);
-}
-
-export function listModelSourceRequestPatchVariants(
-  modelId: number,
-  sourceId: number,
-): Promise<RequestPatchVariantListResponse> {
-  return request.get(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch`,
-  );
-}
-
-export function createModelSourceRequestPatchVariant(
-  modelId: number,
-  sourceId: number,
-  payload: RequestPatchVariantInput,
-): Promise<RequestPatchVariantAggregate> {
-  return request.post(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/variants`,
-    payload,
-  );
-}
-
-export function updateModelSourceRequestPatchVariant(
-  modelId: number,
-  sourceId: number,
-  variantId: number,
-  payload: RequestPatchVariantInput,
-): Promise<RequestPatchVariantAggregate> {
-  return request.put(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/variants/${variantId}`,
-    payload,
-  );
-}
-
-export function deleteModelSourceRequestPatchVariant(
-  modelId: number,
-  sourceId: number,
-  variantId: number,
-): Promise<RequestPatchVariantAggregate> {
-  return request.delete(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/variants/${variantId}`,
-  );
-}
-
-export function previewModelSourceRequestPatchVariant(
-  modelId: number,
-  sourceId: number,
-  payload: RequestPatchVariantInput & { variant_id?: number | null },
-): Promise<RequestPatchPreviewResponse> {
-  return request.post(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/preview`,
-    payload,
-  );
-}
-
-export function explainModelSourceRequestPatchVariants(
-  modelId: number,
-  sourceId: number,
+  requestContract: ApiRequestContractId,
   suffix?: string | null,
+  signal?: AbortSignal,
 ): Promise<RequestPatchExplainResponse> {
   return request.get(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/explain`,
-    suffix ? { params: { suffix } } : undefined,
+    `${modelBase(providerId, modelId)}/explain`,
+    explainParams(requestContract, suffix, signal),
   );
 }

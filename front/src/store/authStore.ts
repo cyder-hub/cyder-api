@@ -4,8 +4,9 @@ import type {
   ManagerBootstrapState,
   ManagerBootstrapStatus,
   ManagerReauthStatus,
-  ManagerTotpState,
+  UserTotpState,
 } from "@/services/types";
+import type { AccountSubject } from "@/services/accountScope";
 
 export type BootstrapLoadState =
   | "unknown"
@@ -21,7 +22,8 @@ export type AuthLifecycle =
 
 export const useAuthStore = defineStore("auth", () => {
   const accessToken = ref<string | null>(null);
-  const totpState = ref<ManagerTotpState | null>(null);
+  const subject = ref<AccountSubject | null>(null);
+  const totpState = ref<UserTotpState | null>(null);
   const reauth = ref<ManagerReauthStatus | null>(null);
   const lifecycle = ref<AuthLifecycle>("unknown");
   const bootstrapState = ref<BootstrapLoadState>("unknown");
@@ -52,35 +54,41 @@ export const useAuthStore = defineStore("auth", () => {
   function setRestoring() {
     lifecycle.value = "restoring";
     accessToken.value = null;
-    totpState.value = null;
     clearReauth();
   }
 
   function setUnknown() {
     lifecycle.value = "unknown";
     accessToken.value = null;
+    subject.value = null;
     totpState.value = null;
     clearReauth();
   }
 
   function setAuthenticated(
     token: string,
-    managerTotpState: ManagerTotpState,
-    managerReauth: ManagerReauthStatus | null,
+    nextSubject: AccountSubject,
   ) {
+    const changed = subject.value?.user_id !== nextSubject.user_id ||
+      subject.value?.role !== nextSubject.role ||
+      subject.value?.is_enabled !== nextSubject.is_enabled;
     accessToken.value = token;
-    totpState.value = managerTotpState;
-    setReauth(managerTotpState === "unavailable" ? null : managerReauth);
+    subject.value = { ...nextSubject };
+    if (changed) {
+      totpState.value = "unavailable";
+      clearReauth();
+    }
     lifecycle.value = "authenticated";
   }
 
-  function setTotpState(managerTotpState: ManagerTotpState) {
+  function setTotpState(managerTotpState: UserTotpState) {
     totpState.value = managerTotpState;
     if (managerTotpState === "unavailable") clearReauth();
   }
 
   function setAnonymous() {
     accessToken.value = null;
+    subject.value = null;
     totpState.value = null;
     clearReauth();
     lifecycle.value = "anonymous";
@@ -100,7 +108,7 @@ export const useAuthStore = defineStore("auth", () => {
     bootstrapState.value = "loading";
     bootstrapRequest = loader()
       .then((result) => {
-        bootstrapState.value = result.state;
+        bootstrapState.value = result.initialized ? "ready" : "uninitialized";
         return bootstrapState.value;
       })
       .catch(() => {
@@ -119,6 +127,7 @@ export const useAuthStore = defineStore("auth", () => {
 
   return {
     accessToken,
+    subject,
     totpState,
     reauth,
     lifecycle,

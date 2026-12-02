@@ -1,0 +1,21 @@
+{
+  "_fixture": "synthetic OpenRouter embeddings response with float encoding",
+  "_source": "https://openrouter.ai/docs/api/api-reference/embeddings/submit-an-embedding-request",
+  "id": "embd-synthetic-0001",
+  "object": "list",
+  "model": "example-vendor/example-embedding-model",
+  "data": [
+    { "object": "embedding", "index": 0, "embedding": [0.0023064255, -0.009327292, 0.015797347] },
+    { "object": "embedding", "index": 1, "embedding": [0.011101234, 0.00456789, -0.007654321] }
+  ],
+  "usage": {
+    "prompt_tokens": 16,
+    "total_tokens": 16,
+    "cost": 0.000004,
+    "cost_details": {
+      "upstream_inference_prompt_cost": 0.000004,
+      "upstream_inference_completions_cost": 0.0,
+      "upstream_inference_cost": 0.000004
+    }
+  }
+}

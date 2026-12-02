@@ -1,0 +1,12 @@
+# syntax=docker/dockerfile:1.7
+
+# Buildx supplies the rust-tools target from the production Dockerfile.
+FROM production-tools AS registry
+ARG CARGO_SPARSE_INDEX
+RUN mkdir -p .cargo && printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n' \
+    "$CARGO_SPARSE_INDEX" > .cargo/config.toml
+
+FROM production-tools AS vendor
+COPY --from=vendor-source / /opt/cargo-vendor/
+RUN mkdir -p .cargo && printf '%s\n' '[source.crates-io]' 'replace-with = "vendor"' \
+    '[source.vendor]' 'directory = "/opt/cargo-vendor"' > .cargo/config.toml

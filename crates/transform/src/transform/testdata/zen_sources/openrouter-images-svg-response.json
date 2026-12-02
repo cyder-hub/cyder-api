@@ -1,0 +1,17 @@
+{
+  "_fixture": "synthetic SVG-only /images response; SVG bytes are UTF-8 markup base64-encoded, with no pixel specification",
+  "_source": "https://openrouter.ai/docs/guides/overview/multimodal/image-generation",
+  "created": 1748372410,
+  "data": [
+    {
+      "b64_json": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTAiLz48L3N2Zz4=",
+      "media_type": "image/svg+xml"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 900,
+    "total_tokens": 912,
+    "cost": 0.012
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "_fixture": "accepted OpenRouter /images request shapes; these are the normalized upstream bodies the gateway must produce",
+  "_source": "https://openrouter.ai/docs/api/api-reference/images/generate-an-image",
+  "generation": {
+    "model": "example-vendor/example-image-model",
+    "prompt": "a synthetic test pattern",
+    "n": 3,
+    "resolution": "2K",
+    "aspect_ratio": "16:9",
+    "quality": "max",
+    "background": "opaque",
+    "output_format": "svg",
+    "output_compression": 100,
+    "seed": 12345,
+    "provider": {
+      "only": ["example-provider"],
+      "allow_fallbacks": true,
+      "sort": "price"
+    },
+    "stream": false
+  },
+  "generation_tier_size": {
+    "model": "example-vendor/example-image-model",
+    "prompt": "a synthetic test pattern",
+    "size": "4K",
+    "aspect_ratio": "1:1"
+  },
+  "generation_pixel_size": {
+    "model": "example-vendor/example-image-model",
+    "prompt": "a synthetic test pattern",
+    "size": "2048x2048"
+  },
+  "edit_with_references": {
+    "model": "example-vendor/example-image-model",
+    "prompt": "repaint this scene",
+    "input_references": [
+      {
+        "type": "image_url",
+        "image_url": { "url": "data:image/png;base64,aW5saW5lLXBuZy1ieXRlcw==" }
+      },
+      {
+        "type": "image_url",
+        "image_url": { "url": "https://images.example.invalid/source-photo.jpg" }
+      }
+    ],
+    "output_format": "png"
+  },
+  "_expected_operations": {
+    "generation": "ImageGeneration",
+    "generation_tier_size": "ImageGeneration",
+    "generation_pixel_size": "ImageGeneration",
+    "edit_with_references": "ImageEdit"
+  }
+}

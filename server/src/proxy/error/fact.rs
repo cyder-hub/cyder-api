@@ -1,15 +1,54 @@
 use axum::http::StatusCode;
-use serde::Serialize;
 use std::{fmt, num::NonZeroU64, time::Duration};
+
+pub(crate) use cyder_domain::enums::{ExecutionStage, ProxyErrorCode, TimeoutPhase};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CreditBalanceResponseDetail {
+    currency: &'static str,
+    available_amount_picos: i64,
+    next_replenishment_at: Option<i64>,
+}
+
+impl CreditBalanceResponseDetail {
+    pub(crate) const fn new(
+        currency: &'static str,
+        available_amount_picos: i64,
+        next_replenishment_at: Option<i64>,
+    ) -> Self {
+        Self {
+            currency,
+            available_amount_picos,
+            next_replenishment_at,
+        }
+    }
+
+    pub(crate) const fn currency(self) -> &'static str {
+        self.currency
+    }
+
+    pub(crate) const fn available_amount_picos(self) -> i64 {
+        self.available_amount_picos
+    }
+
+    pub(crate) const fn next_replenishment_at(self) -> Option<i64> {
+        self.next_replenishment_at
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ErrorResponseHints {
     retry_after: Option<RetryAfterSeconds>,
+    credit_balance: Option<CreditBalanceResponseDetail>,
 }
 
 impl ErrorResponseHints {
     pub(crate) const fn retry_after(self) -> Option<RetryAfterSeconds> {
         self.retry_after
+    }
+
+    pub(crate) const fn credit_balance(self) -> Option<CreditBalanceResponseDetail> {
+        self.credit_balance
     }
 }
 
@@ -36,110 +75,27 @@ pub(crate) enum ProxyLogLevel {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ProxyErrorCode {
-    AuthenticationError,
-    ApiKeyDisabledError,
-    ApiKeyExpiredError,
-    InvalidRequestError,
-    PermissionError,
-    RequestBodyTooLargeError,
-    UnsupportedCapabilityError,
-    RequestPatchConflictError,
-    RateLimitError,
-    ConcurrencyLimitError,
-    QuotaExhaustedError,
-    BudgetExhaustedError,
-    ClientCancelledError,
-    ServerError,
-    ProtocolTransformError,
-    ProviderConfigurationError,
-    DownstreamSendError,
-    UpstreamInvalidRequestError,
-    UpstreamAuthenticationError,
-    UpstreamRateLimitError,
-    UpstreamPayloadTooLargeError,
-    UpstreamTimeoutError,
-    UpstreamServiceError,
-    UpstreamUnexpectedStatusError,
-    UpstreamConnectError,
-    UpstreamRequestError,
-    UpstreamResponseError,
+pub(crate) trait ProxyErrorCodeExt: Sized {
+    fn status_code(self) -> StatusCode;
+    fn default_public_message(self) -> &'static str;
+    fn operator_log_level(self) -> ProxyLogLevel;
+    fn allows_gateway_detail(self) -> bool;
+    fn requires_upstream_payload(self) -> bool;
+    fn accepts_upstream_payload(self) -> bool;
 }
 
-impl ProxyErrorCode {
-    #[cfg(test)]
-    pub(crate) const ALL: [Self; 27] = [
-        Self::AuthenticationError,
-        Self::ApiKeyDisabledError,
-        Self::ApiKeyExpiredError,
-        Self::InvalidRequestError,
-        Self::PermissionError,
-        Self::RequestBodyTooLargeError,
-        Self::UnsupportedCapabilityError,
-        Self::RequestPatchConflictError,
-        Self::RateLimitError,
-        Self::ConcurrencyLimitError,
-        Self::QuotaExhaustedError,
-        Self::BudgetExhaustedError,
-        Self::ClientCancelledError,
-        Self::ServerError,
-        Self::ProtocolTransformError,
-        Self::ProviderConfigurationError,
-        Self::DownstreamSendError,
-        Self::UpstreamInvalidRequestError,
-        Self::UpstreamAuthenticationError,
-        Self::UpstreamRateLimitError,
-        Self::UpstreamPayloadTooLargeError,
-        Self::UpstreamTimeoutError,
-        Self::UpstreamServiceError,
-        Self::UpstreamUnexpectedStatusError,
-        Self::UpstreamConnectError,
-        Self::UpstreamRequestError,
-        Self::UpstreamResponseError,
-    ];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::AuthenticationError => "authentication_error",
-            Self::ApiKeyDisabledError => "api_key_disabled_error",
-            Self::ApiKeyExpiredError => "api_key_expired_error",
-            Self::InvalidRequestError => "invalid_request_error",
-            Self::PermissionError => "permission_error",
-            Self::RequestBodyTooLargeError => "request_body_too_large_error",
-            Self::UnsupportedCapabilityError => "unsupported_capability_error",
-            Self::RequestPatchConflictError => "request_patch_conflict_error",
-            Self::RateLimitError => "rate_limit_error",
-            Self::ConcurrencyLimitError => "concurrency_limit_error",
-            Self::QuotaExhaustedError => "quota_exhausted_error",
-            Self::BudgetExhaustedError => "budget_exhausted_error",
-            Self::ClientCancelledError => "client_cancelled_error",
-            Self::ServerError => "server_error",
-            Self::ProtocolTransformError => "protocol_transform_error",
-            Self::ProviderConfigurationError => "provider_configuration_error",
-            Self::DownstreamSendError => "downstream_send_error",
-            Self::UpstreamInvalidRequestError => "upstream_invalid_request_error",
-            Self::UpstreamAuthenticationError => "upstream_authentication_error",
-            Self::UpstreamRateLimitError => "upstream_rate_limit_error",
-            Self::UpstreamPayloadTooLargeError => "upstream_payload_too_large_error",
-            Self::UpstreamTimeoutError => "upstream_timeout_error",
-            Self::UpstreamServiceError => "upstream_service_error",
-            Self::UpstreamUnexpectedStatusError => "upstream_unexpected_status_error",
-            Self::UpstreamConnectError => "upstream_connect_error",
-            Self::UpstreamRequestError => "upstream_request_error",
-            Self::UpstreamResponseError => "upstream_response_error",
-        }
-    }
-
-    pub(crate) fn status_code(self) -> StatusCode {
+impl ProxyErrorCodeExt for ProxyErrorCode {
+    fn status_code(self) -> StatusCode {
         match self {
             Self::AuthenticationError => StatusCode::UNAUTHORIZED,
-            Self::ApiKeyDisabledError
-            | Self::ApiKeyExpiredError
-            | Self::PermissionError
-            | Self::BudgetExhaustedError => StatusCode::FORBIDDEN,
+            Self::ApiKeyDisabledError | Self::ApiKeyExpiredError | Self::PermissionError => {
+                StatusCode::FORBIDDEN
+            }
             Self::InvalidRequestError
+            | Self::SensitiveContentBlocked
+            | Self::SensitiveContentRuleConflict
+            | Self::SensitiveContentReplacementCollision
+            | Self::SensitiveContentLimitExceeded
             | Self::UnsupportedCapabilityError
             | Self::UpstreamInvalidRequestError => StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLargeError | Self::UpstreamPayloadTooLargeError => {
@@ -148,11 +104,19 @@ impl ProxyErrorCode {
             Self::RateLimitError
             | Self::ConcurrencyLimitError
             | Self::QuotaExhaustedError
+            | Self::CreditBalanceExhausted
             | Self::UpstreamRateLimitError => StatusCode::TOO_MANY_REQUESTS,
+            Self::BillingServiceUnavailable
+            | Self::SensitiveContentPolicyUnavailable
+            | Self::SensitiveContentBusy
+            | Self::ConfigurationRestartRequiredError
+            | Self::GatewayShutdownError
+            | Self::ImageCapacityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::ClientCancelledError => {
                 StatusCode::from_u16(499).expect("499 should be a valid status code")
             }
             Self::RequestPatchConflictError
+            | Self::SensitiveContentProcessingFailed
             | Self::ServerError
             | Self::ProtocolTransformError
             | Self::ProviderConfigurationError
@@ -167,9 +131,30 @@ impl ProxyErrorCode {
         }
     }
 
-    pub(crate) const fn default_public_message(self) -> &'static str {
+    fn default_public_message(self) -> &'static str {
         match self {
             Self::AuthenticationError => "Authentication failed.",
+            Self::SensitiveContentBlocked => {
+                "The request was blocked by your sensitive content policy."
+            }
+            Self::SensitiveContentRuleConflict => {
+                "Sensitive content rules overlap without containment."
+            }
+            Self::SensitiveContentReplacementCollision => {
+                "Sensitive content replacements are ambiguous."
+            }
+            Self::SensitiveContentLimitExceeded => {
+                "The sensitive content processing limit was exceeded."
+            }
+            Self::SensitiveContentPolicyUnavailable => {
+                "The sensitive content policy is temporarily unavailable."
+            }
+            Self::SensitiveContentBusy => {
+                "Sensitive content processing is temporarily at capacity."
+            }
+            Self::SensitiveContentProcessingFailed => {
+                "The gateway could not process sensitive content."
+            }
             Self::ApiKeyDisabledError => "The API key is disabled.",
             Self::ApiKeyExpiredError => "The API key has expired.",
             Self::InvalidRequestError => "The request is invalid.",
@@ -184,8 +169,16 @@ impl ProxyErrorCode {
             Self::RateLimitError => "The API key rate limit was exceeded.",
             Self::ConcurrencyLimitError => "The API key concurrency limit was exceeded.",
             Self::QuotaExhaustedError => "The API key quota was exhausted.",
-            Self::BudgetExhaustedError => "The API key budget was exhausted.",
+            Self::CreditBalanceExhausted => "The API key credit balance is exhausted.",
+            Self::BillingServiceUnavailable => "The service is temporarily unavailable.",
+            Self::ImageCapacityUnavailable => {
+                "The image generation service is temporarily at capacity."
+            }
+            Self::ConfigurationRestartRequiredError => {
+                "The gateway configuration requires a process restart."
+            }
             Self::ClientCancelledError => "The client cancelled the request.",
+            Self::GatewayShutdownError => "The gateway is shutting down.",
             Self::ServerError => "The gateway encountered an internal error.",
             Self::ProtocolTransformError => {
                 "The gateway could not transform the request or response."
@@ -213,9 +206,14 @@ impl ProxyErrorCode {
         }
     }
 
-    pub(crate) const fn operator_log_level(self) -> ProxyLogLevel {
+    fn operator_log_level(self) -> ProxyLogLevel {
         match self {
             Self::AuthenticationError
+            | Self::SensitiveContentBlocked
+            | Self::SensitiveContentRuleConflict
+            | Self::SensitiveContentReplacementCollision
+            | Self::SensitiveContentLimitExceeded
+            | Self::SensitiveContentBusy
             | Self::ApiKeyDisabledError
             | Self::ApiKeyExpiredError
             | Self::InvalidRequestError
@@ -225,10 +223,16 @@ impl ProxyErrorCode {
             | Self::RateLimitError
             | Self::ConcurrencyLimitError
             | Self::QuotaExhaustedError
-            | Self::BudgetExhaustedError
-            | Self::ClientCancelledError => ProxyLogLevel::Debug,
+            | Self::CreditBalanceExhausted
+            | Self::ClientCancelledError
+            | Self::ConfigurationRestartRequiredError
+            | Self::GatewayShutdownError
+            | Self::ImageCapacityUnavailable => ProxyLogLevel::Debug,
             Self::RequestPatchConflictError
+            | Self::SensitiveContentPolicyUnavailable
+            | Self::SensitiveContentProcessingFailed
             | Self::ServerError
+            | Self::BillingServiceUnavailable
             | Self::ProtocolTransformError
             | Self::ProviderConfigurationError
             | Self::DownstreamSendError
@@ -245,7 +249,7 @@ impl ProxyErrorCode {
         }
     }
 
-    pub(crate) const fn allows_gateway_detail(self) -> bool {
+    fn allows_gateway_detail(self) -> bool {
         matches!(
             self,
             Self::AuthenticationError
@@ -258,11 +262,11 @@ impl ProxyErrorCode {
                 | Self::RateLimitError
                 | Self::ConcurrencyLimitError
                 | Self::QuotaExhaustedError
-                | Self::BudgetExhaustedError
+                | Self::CreditBalanceExhausted
         )
     }
 
-    pub(crate) const fn requires_upstream_payload(self) -> bool {
+    fn requires_upstream_payload(self) -> bool {
         matches!(
             self,
             Self::UpstreamInvalidRequestError
@@ -274,88 +278,8 @@ impl ProxyErrorCode {
         )
     }
 
-    pub(crate) const fn accepts_upstream_payload(self) -> bool {
+    fn accepts_upstream_payload(self) -> bool {
         self.requires_upstream_payload() || matches!(self, Self::UpstreamTimeoutError)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ExecutionStage {
-    Receive,
-    Authentication,
-    Parse,
-    Capability,
-    Patch,
-    Transform,
-    Materialize,
-    Governance,
-    Connect,
-    UpstreamResponse,
-    DownstreamSend,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TimeoutPhase {
-    Connect,
-    RequestSend,
-    FirstByte,
-    ResponseIdle,
-    Total,
-}
-
-impl TimeoutPhase {
-    #[cfg(test)]
-    pub(crate) const ALL: [Self; 5] = [
-        Self::Connect,
-        Self::RequestSend,
-        Self::FirstByte,
-        Self::ResponseIdle,
-        Self::Total,
-    ];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Connect => "connect",
-            Self::RequestSend => "request_send",
-            Self::FirstByte => "first_byte",
-            Self::ResponseIdle => "response_idle",
-            Self::Total => "total",
-        }
-    }
-}
-
-impl ExecutionStage {
-    #[cfg(test)]
-    pub(crate) const ALL: [Self; 11] = [
-        Self::Receive,
-        Self::Authentication,
-        Self::Parse,
-        Self::Capability,
-        Self::Patch,
-        Self::Transform,
-        Self::Materialize,
-        Self::Governance,
-        Self::Connect,
-        Self::UpstreamResponse,
-        Self::DownstreamSend,
-    ];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Receive => "receive",
-            Self::Authentication => "authentication",
-            Self::Parse => "parse",
-            Self::Capability => "capability",
-            Self::Patch => "patch",
-            Self::Transform => "transform",
-            Self::Materialize => "materialize",
-            Self::Governance => "governance",
-            Self::Connect => "connect",
-            Self::UpstreamResponse => "upstream_response",
-            Self::DownstreamSend => "downstream_send",
-        }
     }
 }
 
@@ -398,6 +322,11 @@ impl ProxyError {
         detailed_public_message: Option<String>,
         operator_message: impl Into<String>,
     ) -> Self {
+        assert_ne!(
+            code,
+            ProxyErrorCode::GatewayShutdownError,
+            "gateway shutdown errors must use the safe gateway_shutdown constructor"
+        );
         assert!(
             !code.requires_upstream_payload(),
             "explicit upstream status errors require an upstream payload"
@@ -418,6 +347,24 @@ impl ProxyError {
             response_visibility,
             client_payload: ClientErrorPayload::Gateway { message },
             operator_message: operator_message.into(),
+            response_hints: ErrorResponseHints::default(),
+            timeout_phase: None,
+        }
+    }
+
+    pub(crate) fn gateway_shutdown(
+        stage: ExecutionStage,
+        response_visibility: super::visibility::ResponseVisibility,
+    ) -> Self {
+        let message = ProxyErrorCode::GatewayShutdownError.default_public_message();
+        Self {
+            code: ProxyErrorCode::GatewayShutdownError,
+            stage,
+            response_visibility,
+            client_payload: ClientErrorPayload::Gateway {
+                message: message.to_string(),
+            },
+            operator_message: message.to_string(),
             response_hints: ErrorResponseHints::default(),
             timeout_phase: None,
         }
@@ -474,6 +421,19 @@ impl ProxyError {
         self
     }
 
+    pub(crate) fn with_credit_balance_detail(
+        mut self,
+        detail: CreditBalanceResponseDetail,
+    ) -> Self {
+        assert_eq!(
+            self.code,
+            ProxyErrorCode::CreditBalanceExhausted,
+            "only credit balance exhaustion may expose a balance detail"
+        );
+        self.response_hints.credit_balance = Some(detail);
+        self
+    }
+
     pub(crate) const fn code(&self) -> ProxyErrorCode {
         self.code
     }
@@ -482,7 +442,7 @@ impl ProxyError {
         self.code.status_code()
     }
 
-    pub(crate) const fn operator_log_level(&self) -> ProxyLogLevel {
+    pub(crate) fn operator_log_level(&self) -> ProxyLogLevel {
         self.code.operator_log_level()
     }
 
@@ -541,8 +501,8 @@ impl std::error::Error for ProxyError {}
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientErrorPayload, ExecutionStage, ProxyError, ProxyErrorCode, ProxyLogLevel,
-        RetryAfterSeconds, TimeoutPhase,
+        ClientErrorPayload, ExecutionStage, ProxyError, ProxyErrorCode, ProxyErrorCodeExt,
+        ProxyLogLevel, RetryAfterSeconds, TimeoutPhase,
     };
     use crate::proxy::error::visibility::ResponseVisibility;
     use axum::http::StatusCode;
@@ -595,7 +555,7 @@ mod tests {
 
     #[test]
     fn stable_error_metadata_is_exhaustive_and_unique() {
-        assert_eq!(ProxyErrorCode::ALL.len(), 27);
+        assert_eq!(ProxyErrorCode::ALL.len(), 38);
         let codes = ProxyErrorCode::ALL
             .iter()
             .map(|code| code.as_str())
@@ -603,7 +563,17 @@ mod tests {
         assert_eq!(codes.len(), ProxyErrorCode::ALL.len());
 
         for code in ProxyErrorCode::ALL {
-            assert!(code.as_str().ends_with("_error"));
+            assert!(
+                code.as_str().ends_with("_error")
+                    || code.as_str().starts_with("SENSITIVE_CONTENT_")
+                    || matches!(
+                        code,
+                        ProxyErrorCode::CreditBalanceExhausted
+                            | ProxyErrorCode::BillingServiceUnavailable
+                            | ProxyErrorCode::ConfigurationRestartRequiredError
+                            | ProxyErrorCode::ImageCapacityUnavailable
+                    )
+            );
             assert!(!code.default_public_message().is_empty());
             assert!(code.status_code().is_client_error() || code.status_code().is_server_error());
             assert!(matches!(
@@ -615,6 +585,23 @@ mod tests {
                 code.as_str()
             );
         }
+    }
+
+    #[test]
+    fn gateway_shutdown_uses_fixed_safe_messages_and_low_noise_metadata() {
+        let error = ProxyError::gateway_shutdown(
+            ExecutionStage::Governance,
+            ResponseVisibility::NotVisible,
+        );
+
+        assert_eq!(error.code(), ProxyErrorCode::GatewayShutdownError);
+        assert_eq!(error.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.public_message(), "The gateway is shutting down.");
+        assert_eq!(error.operator_message(), "The gateway is shutting down.");
+        assert_eq!(error.operator_log_level(), ProxyLogLevel::Debug);
+        assert!(ProxyErrorCode::GatewayShutdownError.is_cancellation());
+        assert!(ProxyErrorCode::ClientCancelledError.is_cancellation());
+        assert!(!ProxyErrorCode::BillingServiceUnavailable.is_cancellation());
     }
 
     #[test]
@@ -719,10 +706,25 @@ mod tests {
                 ProxyErrorCode::QuotaExhaustedError,
                 StatusCode::TOO_MANY_REQUESTS,
             ),
-            (ProxyErrorCode::BudgetExhaustedError, StatusCode::FORBIDDEN),
+            (
+                ProxyErrorCode::CreditBalanceExhausted,
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                ProxyErrorCode::BillingServiceUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyErrorCode::ConfigurationRestartRequiredError,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
             (
                 ProxyErrorCode::ClientCancelledError,
                 StatusCode::from_u16(499).expect("valid 499"),
+            ),
+            (
+                ProxyErrorCode::GatewayShutdownError,
+                StatusCode::SERVICE_UNAVAILABLE,
             ),
             (
                 ProxyErrorCode::ServerError,
@@ -779,6 +781,38 @@ mod tests {
             (
                 ProxyErrorCode::UpstreamResponseError,
                 StatusCode::BAD_GATEWAY,
+            ),
+            (
+                ProxyErrorCode::ImageCapacityUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentBlocked,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentRuleConflict,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentReplacementCollision,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentLimitExceeded,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentPolicyUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentBusy,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentProcessingFailed,
+                StatusCode::INTERNAL_SERVER_ERROR,
             ),
         ];
 

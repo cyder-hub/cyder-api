@@ -1,12 +1,11 @@
 # syntax=docker/dockerfile:1.7
 
 # Use the Builder Base Image workflow summary when updating this pin.
-FROM cyderhub/cyder-api-base@sha256:4c7089fa3bb10a31405f4dbb7773e54b4f37f3d4261afedc8487f013dd88a144 AS base
+FROM docker.io/cyderhub/cyder-api-base:build-46845012161-1@sha256:ade72416e750d6bd64e1d5f53063b0b514c5199713be4bfe054b839e3b654e84 AS base
 WORKDIR /work
 
 FROM base AS rust-tools
 # The allocator applies to the musl-hosted build tools only.
-RUN apk add --no-cache jemalloc=5.3.0-r6
 ENV LD_PRELOAD=/usr/lib/libjemalloc.so.2
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 

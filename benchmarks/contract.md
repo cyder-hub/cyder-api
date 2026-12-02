@@ -13,6 +13,8 @@ node scripts/benchmark/run.mjs --group all --output .tmp/benchmark-runs
 
 group闭集为all、transform、pricing-evidence、records-statistics、wallet-admission、gateway-artifact、frontend。单组命令把all替换为该组名。Rust测量程序使用release，前端使用production构建。不同全局CONFIG、DB、存储和全局分配计数器采用独立进程；允许复用纯计时／分配观察工具，不新增Criterion、Playwright、Vitest或nightly要求。
 
+GitHub 的检查模式共用一个 release 程序、一次运行标识和一个时间锚点。两个独立 runner 分别执行 PostgreSQL 5 万条记录的 10 个场景和其余 305 个场景。源码树、工具链、runner 镜像与构建参数匹配时复用可执行文件，每次检查重新准备数据并采样。两路原始结果和运行清单随任务保留，`benchmark-check` 验证全部 315 个 ID、制品摘要和原始样本，汇总六组结果。手工正式采样保持串行。
+
 场景ID按下表固定字段顺序组合，只包含该组适用的维度；每组recipe取并集，重复ID合并为同一场景。只在明确列出的子集展开乘积，禁止对所有维度做全组合。
 
 | 组 | ID格式 |

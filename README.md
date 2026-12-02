@@ -124,9 +124,7 @@ official `alpine3.24` images into the patch-pinned Alpine base.
 
 Once both registry digests match, the run summary provides the exact
 `FROM ... AS base` line for the product Dockerfile. Adopt it in a separate
-change. On the first switch to this builder, remove the product's
-`RUN apk add --no-cache jemalloc=5.3.0-r6` line because the base now ships the
-library. Keep `LD_PRELOAD` in the Rust stage so it applies during compilation.
+change. The builder ships jemalloc, and the Rust stage enables it during compilation.
 
 ## HTTP surfaces
 

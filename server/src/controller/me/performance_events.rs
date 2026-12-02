@@ -144,7 +144,6 @@ mod tests {
                 .await
                 .unwrap();
             if role == UserRole::Manager {
-                let now = chrono::Utc::now().timestamp();
                 UserAuthRepository::change_user_role(
                     &database,
                     UserSecurityMutationInput {
@@ -154,7 +153,7 @@ mod tests {
                             credential_revision: 1,
                         },
                         new_epoch: Uuid::new_v4().to_string(),
-                        now_ms: now * 1000,
+                        now_ms: chrono::Utc::now().timestamp_millis(),
                     },
                     role,
                 )

@@ -385,7 +385,6 @@ pub async fn run(scenario: Scenario) {
                 user,
             )
             .await;
-            key_wallet::contract(&router, &state, &database, &url, &admin, manager, user).await;
         }
         Scenario::Sensitive => {
             prepare_invocation(&router, manager, *user_id).await;

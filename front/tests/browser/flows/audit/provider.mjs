@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { productionConsole, database, delay, root } from "../../helpers/nativeConsole.mjs";
+import { productionConsole, database, delay, root, wait } from "../../helpers/nativeConsole.mjs";
 
 import { operationRecord } from "../../helpers/savedOperation.mjs";
 
@@ -37,15 +37,21 @@ c.close()`, [String(auxiliary.id)]);
   await page.click("button", messages.providerEditPage.buttonSaveOnly);
   await page.wait("location.pathname.startsWith('/app/admin/provider/edit/')", "committed creation retains its edit identity");
   const id = Number(await page.eval("location.pathname.split('/').at(-1)"));
-  const saved = database(app.dbPath, String.raw`import sqlite3,json,sys
-c=sqlite3.connect(sys.argv[1]); p=c.execute("SELECT id,revision FROM provider WHERE provider_key='browser-audited-provider'").fetchone(); assert p
-credentials=c.execute('SELECT COUNT(*) FROM provider_credential WHERE provider_id=? AND deleted_at IS NULL', (p[0],)).fetchone()[0]
-print(json.dumps({'id':p[0],'revision':p[1],'credentials':credentials})); c.close()`);
-  assert.equal(id, saved.id);
+  let saved;
+  await wait(() => {
+    saved = database(app.dbPath, `import sqlite3,json,sys
+with sqlite3.connect(sys.argv[1]) as c:
+    row=c.execute("""SELECT p.provider_key,p.revision,
+        (SELECT COUNT(*) FROM provider_credential WHERE provider_id=p.id AND deleted_at IS NULL)
+        FROM provider p WHERE p.id=?""", (int(sys.argv[2]),)).fetchone()
+    print(json.dumps(dict(zip(['key','revision','credentials'],row)) if row else None))`, [String(id)]);
+    return saved !== null;
+  }, "saved provider and bootstrap credential visible to the independent SQLite reader");
+  assert.equal(saved.key, "browser-audited-provider");
   assert.equal(saved.credentials, 1);
   const record = operationRecord(app, "PROVIDER_BOOTSTRAP");
   assert.equal(record.actor, String(database(app.dbPath, "import sqlite3,json,sys;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute(\"SELECT id FROM users WHERE username='admin'\").fetchone()[0]));c.close()")));
-  assert.equal(record.target_id, String(saved.id));
+  assert.equal(record.target_id, String(id));
   assert.equal(record.detail.content.post_commit_failure, "CACHE_SYNCHRONIZATION_FAILED");
   assert.ok(!JSON.stringify(record).includes("sk-browser"));
   await delay(600);

@@ -23,6 +23,15 @@ export function database(path, script, args = []) {
   return result.stdout.trim() ? JSON.parse(result.stdout) : null;
 }
 
+function browserFixtureBinary(artifactDir) {
+  if (process.env.CYDER_BROWSER_FIXTURE_BIN) return resolve(process.env.CYDER_BROWSER_FIXTURE_BIN);
+  const build = spawnSync("cargo", ["test", "--locked", "-p", "cyder-api", "--features", "test-support", "--test", "management_http", "--no-run", "--message-format=json"], { cwd: root, encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
+  writeFileSync(join(artifactDir, "fixture-build.log"), build.stderr ?? "", { mode: 0o600 });
+  assert.equal(build.status, 0, `native fixture compile failed; diagnostics: ${artifactDir}`);
+  const executables = build.stdout.split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(item => item.reason === "compiler-artifact" && item.target.name === "management_http" && item.executable).map(item => item.executable);
+  assert.equal(executables.length, 1, "one current management HTTP test executable");
+  return executables[0];
+}
 
 export async function productionConsole({ controlledClock = false } = {}) {
   const dist = join(root, "front/dist");
@@ -32,12 +41,7 @@ export async function productionConsole({ controlledClock = false } = {}) {
   for (const path of [artifactDir, dataDir, dbDir]) mkdirSync(path, { recursive: true, mode: 0o700 });
   symlinkSync(dist, join(temporary, "public"));
   const dbPath = join(dbDir, "test.sqlite"), base = `http://127.0.0.1:${await freePort()}`, config = join(temporary, "config.yaml");
-  const build = spawnSync("cargo", ["test", "--locked", "-p", "cyder-api", "--features", "test-support", "--test", "management_http", "--no-run", "--message-format=json"], { cwd: root, encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
-  writeFileSync(join(artifactDir, "fixture-build.log"), build.stderr ?? "", { mode: 0o600 });
-  assert.equal(build.status, 0, `native fixture compile failed; diagnostics: ${artifactDir}`);
-  const executables = build.stdout.split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(item => item.reason === "compiler-artifact" && item.target.name === "management_http" && item.executable).map(item => item.executable);
-  assert.equal(executables.length, 1, "one current management HTTP test executable");
-  const binary = executables[0];
+  const binary = browserFixtureBinary(artifactDir);
   writeFileSync(config, `host: 127.0.0.1\nport: ${new URL(base).port}\njwt_secret: '${randomBytes(48).toString("base64")}'\ndb_url: '${dbPath}'\nmanager_auth:\n  browser_origin: '${base}'\nrequest_artifact:\n  backend:\n    type: LOCAL\n    root: '${join(dataDir, "bodies")}'\nsecret_encryption:\n  encryption_key: '${randomBytes(32).toString("hex")}'\n`, { mode: 0o600 });
   const env = { PATH: process.env.PATH, LANG: "C.UTF-8", TZ: "UTC", CYDER_CONFIG_PATH: config };
   let clockFile = null;

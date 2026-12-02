@@ -95,7 +95,7 @@ jobs:
               esac
 
               case "$file" in
-                .github/workflows/ci.yml)
+                .github/workflows/ci.yml|.github/actions/load-rust-tests/*|scripts/ci-rust-tests.mjs)
                   run_backend=true
                   run_frontend=true
                   run_transform=true
@@ -210,23 +210,13 @@ jobs:
       - name: Run transform quality gate
         uses: ./.github/actions/transform-quality-gate
 
-  backend:
+  rust-test-build:
     needs: detect-changes
-    if: needs.detect-changes.outputs.run_backend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_frontend == 'true' || needs.detect-changes.outputs.run_postgres_contracts == 'true' || needs.detect-changes.outputs.run_s3_conformance == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
-      CARGO_TERM_COLOR: always
-    services:
-      redis:
-        image: redis:7
-        ports:
-          - 127.0.0.1:55444:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+      SUITE: ${{ (needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_postgres_contracts == 'true' || needs.detect-changes.outputs.run_s3_conformance == 'true') && 'workspace' || 'browser' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -239,6 +229,78 @@ jobs:
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Identify the compiled test suite
+        id: suite
+        shell: bash
+        run: |
+          fingerprint=$(
+            {
+              rustc -vV
+              cargo -V
+              cc --version
+              ld --version
+              printf '%s\n' "$ImageOS" "$ImageVersion" "$RUNNER_ARCH" "$GITHUB_WORKSPACE" \
+                "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_PROFILE_TEST_DEBUG" "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}"
+            } | sha256sum | cut -d' ' -f1
+          )
+          echo "key=rust-tests-$SUITE-$(git rev-parse HEAD)-$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the compiled suite for this checkout and toolchain
+        id: compiled
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/suite.tar.zst
+          key: ${{ steps.suite.outputs.key }}
+
+      - name: Check formatting and all workspace targets
+        if: needs.detect-changes.outputs.run_backend == 'true'
+        run: |
+          cargo fmt --all -- --check
+          cargo check --locked --workspace --all-targets
+
+      - name: Compile and pack native tests
+        if: steps.compiled.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          targets=(--workspace)
+          if [[ "$SUITE" == browser ]]; then
+            targets=(-p cyder-api --features test-support --test management_http)
+          fi
+          cargo test --locked "${targets[@]}" --no-run --message-format=json > "$RUNNER_TEMP/cargo-tests.jsonl"
+          node scripts/ci-rust-tests.mjs pack "$RUNNER_TEMP/cargo-tests.jsonl" "$RUNNER_TEMP/suite.tar.zst"
+
+      - name: Run workspace documentation tests
+        if: needs.detect-changes.outputs.run_backend == 'true'
+        run: cargo test --locked --workspace --doc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests
+          path: ${{ runner.temp }}/suite.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  backend:
+    needs: [detect-changes, rust-test-build]
+    if: needs.detect-changes.outputs.run_backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 127.0.0.1:55444:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/load-rust-tests
 
       - name: Prepare backend test configuration
         shell: bash
@@ -256,22 +318,8 @@ jobs:
           chmod 0600 "$ci_config_dir/config.yaml"
           echo "CYDER_CONFIG_PATH=$ci_config_dir/config.yaml" >> "$GITHUB_ENV"
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check all workspace targets
-        run: cargo check --locked --workspace --all-targets
-
       - name: Run log lint
-        shell: bash
-        run: |
-          CARGO_MANIFEST_DIR="$GITHUB_WORKSPACE/server" \
-            rustc --edition=2024 server/src/bin/log_lint.rs -o "$RUNNER_TEMP/log_lint"
-          "$RUNNER_TEMP/log_lint"
-
-      # Cargo builds the CLI and companion binaries for the HTTP and CLI test targets.
-      - name: Compile workspace tests and binaries
-        run: cargo test --locked --workspace --no-run
+        run: target/debug/log_lint
 
       - name: Check persistence boundaries
         run: target/debug/persistence_boundary_lint
@@ -283,15 +331,14 @@ jobs:
         run: node scripts/config-examples.mjs --check target/debug/cyder-api
 
       - name: Run backend tests
-        run: cargo test --locked --workspace
+        run: node scripts/ci-rust-tests.mjs run
 
       - name: Discover current HTTP and process contracts
         shell: bash
         run: |
           set -euo pipefail
           for target in management_http personal_http proxy_http config_cli lifecycle_process; do
-            listing="$(cargo test --locked -p cyder-api --features test-support --test "$target" -- --list)"
-            grep -Eq ': test$' <<< "$listing"
+            node scripts/ci-rust-tests.mjs list "server/test/$target"
           done
 
       - name: Run explicit isolated Redis contracts
@@ -301,21 +348,17 @@ jobs:
         run: |
           set -euo pipefail
           for family in service::runtime::user_governance::redis_contract_tests:: service::runtime::provider_key_selection::contract_tests::; do
-            listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
-            grep -Eq ': test$' <<< "$listing"
-            cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
+            node scripts/ci-rust-tests.mjs run server/lib/cyder_api "$family" --ignored --test-threads=1
           done
-          listing="$(cargo test --locked -p cyder-api --test runtime_redis -- --ignored --list)"
-          grep -Eq ': test$' <<< "$listing"
-          cargo test --locked -p cyder-api --test runtime_redis -- --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run server/test/runtime_redis --ignored --test-threads=1
 
   postgres-contracts:
-    needs: detect-changes
+    needs: [detect-changes, rust-test-build]
     if: needs.detect-changes.outputs.run_postgres_contracts == 'true'
     strategy:
       matrix:
         postgres: [17, 18]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
@@ -338,17 +381,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: postgres-contracts
-          save-if: ${{ matrix.postgres == 17 }}
+      - uses: ./.github/actions/load-rust-tests
 
       - name: Mark isolated PostgreSQL fixture ownership
         shell: bash
@@ -363,20 +396,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          listing="$(cargo test --locked -p cyder-database --lib -- --ignored --list)"
-          grep -Eq ': test$' <<< "$listing"
-          cargo test --locked -p cyder-database --lib -- --ignored --test-threads=1
-          listing="$(cargo test --locked -p cyder-database --test contracts postgres -- --ignored --list)"
-          grep -Eq ': test$' <<< "$listing"
-          cargo test --locked -p cyder-database --test contracts postgres -- --ignored --test-threads=1
-          listing="$(cargo test --locked -p cyder-api --features test-support --lib postgres -- --ignored --list)"
-          grep -Eq ': test$' <<< "$listing"
-          cargo test --locked -p cyder-api --features test-support --lib postgres -- --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run crates/database/lib/cyder_database --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run crates/database/test/contracts postgres --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run server/lib/cyder_api postgres --ignored --test-threads=1
 
   s3-conformance:
-    needs: detect-changes
+    needs: [detect-changes, rust-test-build]
     if: needs.detect-changes.outputs.run_s3_conformance == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
@@ -384,14 +411,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/load-rust-tests
 
       - name: Pull fixed MinIO community mirror
         run: docker pull "$MINIO_IMAGE"
@@ -434,16 +454,9 @@ jobs:
           export CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000
           export CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="$access_key"
           export CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$secret_key"
-          listing="$(cargo test --locked -p cyder-object-store --features test-support --test contracts s3_ -- --ignored --list)"
-          grep -Eq ': test$' <<< "$listing"
-          cargo test --locked -p cyder-object-store --features test-support --test contracts s3_ -- --ignored --test-threads=1
-          listing="$(cargo test --locked -p cyder-api --features test-support --test artifact_s3 -- --ignored --list)"
-          grep -Eq ': test$' <<< "$listing"
-          cargo test --locked -p cyder-api --features test-support --test artifact_s3 -- --ignored --test-threads=1
-          case=service::artifact::s3::minio_conformance::fixed_minio_artifact_end_to_end
-          listing="$(cargo test --locked -p cyder-api --features test-support --lib "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-api --features test-support --lib "$case" -- --ignored --exact --test-threads=1
+          node scripts/ci-rust-tests.mjs run crates/object-store/test/contracts s3_ --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run server/test/artifact_s3 --ignored --test-threads=1
+          node scripts/ci-rust-tests.mjs run server/lib/cyder_api service::artifact::s3::minio_conformance::fixed_minio_artifact_end_to_end --ignored --exact --test-threads=1
 
   frontend:
     needs: detect-changes
@@ -480,22 +493,15 @@ jobs:
         run: npm run security:check
 
   console-browser:
-    needs: detect-changes
+    needs: [detect-changes, rust-test-build]
     if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_postgres_contracts == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/load-rust-tests
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -509,9 +515,6 @@ jobs:
           npm --prefix front ci
           npm --prefix front run build
 
-      - name: Compile current browser fixture host before scenario deadlines
-        run: cargo test --locked -p cyder-api --features test-support --test management_http --no-run
-
       - name: Run native console browser gate
         shell: bash
         run: |
@@ -521,7 +524,7 @@ jobs:
             echo "Chrome is required for the native console browser gate" >&2
             exit 1
           fi
-          CHROME_BIN="$chrome_bin" node front/tests/browser/console.mjs
+          CYDER_BROWSER_FIXTURE_BIN="$GITHUB_WORKSPACE/target/ci-tests/server/test/management_http" CHROME_BIN="$chrome_bin" node front/tests/browser/console.mjs
 
   observability-assets:
     needs: detect-changes

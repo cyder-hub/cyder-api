@@ -132,6 +132,8 @@ Prometheus describes only the current process and fixed bounded series, never pe
 
 ## Verification
 
+In GitHub Actions, `rust-test-build` packages Cargo's native test executables for the backend, PostgreSQL 17/18, S3 and console browser jobs. A frontend-only run builds just the browser fixture. Each consumer executes its own tests and owns its own services. Reruns can restore the compiled suite for the same checked-out commit, runner image, toolchain and build settings. Cargo documentation tests run in the build job. Release benchmarks and the production Docker image use their respective release builds.
+
 Use native Cargo/npm/Docker commands. Unit and integration contracts are built from the current base and domain constructors; there are no historical fixture or schema-chain gates. Dedicated resources must be selected and discovered explicitly; zero cases or ignored cases alone do not pass.
 
 ```bash

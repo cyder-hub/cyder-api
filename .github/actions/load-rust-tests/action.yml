@@ -1,0 +1,11 @@
+name: Load compiled Rust tests
+description: Restore the native test executables built for this workflow run
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: rust-tests
+        path: ${{ runner.temp }}/ci-rust-tests
+    - shell: bash
+      run: tar -I zstd -xf "$RUNNER_TEMP/ci-rust-tests/suite.tar.zst"

@@ -5,6 +5,7 @@ import { join, relative } from 'node:path';
 import { root, scenarios, jobsFor, parseArgs, run, atomicJson, checkShard } from '../../scripts/benchmark/run.mjs';
 import { verify } from '../../scripts/benchmark/ci.mjs';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { differences } from '../../scripts/benchmark/frontend.mjs';
 import { pathToFileURL } from 'node:url';
 
@@ -94,6 +95,21 @@ test('CI joins only the two matching checks and requires each raw sample', async
   await atomicJson(file, remaining);
   await verify(output, runId, anchor, 'abc', digest);
   assert.match(JSON.parse(await readFile(join(runRoot, 'manifest.json'))).failures.remaining, /duplicate/);
+}));
+
+test('CI build entry point packages the Cargo executable and its digest', async () => temporaryRun(async directory => {
+  const executable = join(directory, 'fake-baseline');
+  await writeFile(executable, 'synthetic release binary');
+  const cargo = join(directory, 'cargo');
+  await writeFile(cargo, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo fixture-toolchain; else echo "$FIXTURE_ARTIFACT"; fi\n', { mode: 0o700 });
+  await symlink(cargo, join(directory, 'rustc'));
+  const fixture = { reason: 'compiler-artifact', target: { name: 'baseline' }, executable, profile: { opt_level: '3' } };
+  execFileSync(process.execPath, [join(root, 'scripts/benchmark/ci.mjs'), 'build'], {
+    env: { ...process.env, RUNNER_TEMP: directory, PATH: directory + ':' + process.env.PATH, FIXTURE_ARTIFACT: JSON.stringify(fixture) },
+  });
+  const build = JSON.parse(await readFile(join(directory, 'benchmark-bin/build.json')));
+  assert.deepEqual(build.profile, fixture.profile);
+  assert.equal(build.sha256, createHash('sha256').update(await readFile(join(directory, 'benchmark-bin/baseline'))).digest('hex'));
 }));
 
 function commandStub({ missing = false } = {}) {

@@ -111,10 +111,10 @@ async function main([command, arg]) {
   }
   assert.equal(command, 'run');
   assert.ok(shards.includes(arg));
-  const build = await json(join(directory, 'build.json'));
-  assert.equal(build.sha256, digest);
+  const prebuilt = await json(join(directory, 'build.json'));
+  assert.equal(prebuilt.sha256, digest);
   const result = await run({ output, group: 'all', check: true, shard: arg, runId, anchorMs,
-    prebuilt: { ...build, executable: join(directory, 'baseline') } });
+    prebuilt: { ...prebuilt, executable: join(directory, 'baseline') } });
   if (result.manifest.failure) console.error(result.manifest.failure.message);
   process.exitCode = result.exitCode;
 }

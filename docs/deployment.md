@@ -49,7 +49,7 @@ The checked Compose defaults are:
 | MinIO | `ghcr.1ms.run/netvark/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e` |
 | MinIO client | `ghcr.1ms.run/netvark/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727` |
 
-Deployment and CI use the same MinIO RELEASE.2025-09-07T16-13-09Z image and digest. The [netvark community mirror](https://github.com/netvark/minio-docker-build/blob/main/mirror-tags.txt) preserves the upstream manifest; [毫秒镜像](https://1ms.run/guide/temp) proxies its public GHCR images. The client image uses the same public proxy. MinIO is an external dependency: Cyder checks its availability and S3 compatibility, and does not provide a MinIO security guarantee or use its scan findings as an acceptance gate. Verify registry access for the exact images selected; see [security verification](security-hardening.md). This guide does not deploy or replace an image automatically.
+Deployment and CI use the same MinIO RELEASE.2025-09-07T16-13-09Z image and digest. GitHub runners pull directly from GHCR. The [netvark community mirror](https://github.com/netvark/minio-docker-build/blob/main/mirror-tags.txt) preserves the upstream manifest; [毫秒镜像](https://1ms.run/guide/temp) proxies its public GHCR images for deployment. The client image uses the same public proxy. MinIO is an external dependency: Cyder checks its availability and S3 compatibility, and does not provide a MinIO security guarantee or use its scan findings as an acceptance gate. Verify registry access for the exact images selected; see [security verification](security-hardening.md). This guide does not deploy or replace an image automatically.
 
 ## Prepare a deployment directory
 

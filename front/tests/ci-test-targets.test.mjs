@@ -113,6 +113,7 @@ test("CI and deployment use the same pinned public MinIO mirror", async () => {
   const compose = await readFile(new URL("deploy/full/compose.yaml", root), "utf8");
   const ciImages = [...workflow.matchAll(/^\s*MINIO_IMAGE: (\S+)$/gm)].map(match => match[1]);
   const deploymentImage = /MINIO_IMAGE:-([^}]+)/.exec(compose)?.[1];
-  assert.deepEqual(ciImages, [deploymentImage], "S3 and benchmark jobs must share the deployment artifact");
   assert.match(deploymentImage, /^ghcr\.1ms\.run\/netvark\/minio@sha256:[a-f0-9]{64}$/);
+  assert.deepEqual(ciImages, [deploymentImage.replace("ghcr.1ms.run/", "ghcr.io/")],
+    "GitHub runners must pull the deployment artifact directly from GHCR");
 });

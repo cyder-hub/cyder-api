@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  MINIO_IMAGE: ghcr.1ms.run/netvark/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+  MINIO_IMAGE: ghcr.io/netvark/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -581,8 +581,9 @@ jobs:
           trap cleanup EXIT
           docker exec "$POSTGRES_CONTAINER" psql -U cyder_rebase_test -d cyder_rebase_test -v ON_ERROR_STOP=1 \
             -c "COMMENT ON DATABASE cyder_rebase_test IS 'cyder task 1.0-rebase test resource'"
-          export CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="cyder$(openssl rand -hex 12)"
-          export CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$(openssl rand -hex 32)"
+          CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="cyder$(openssl rand -hex 12)"
+          CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$(openssl rand -hex 32)"
+          export CYDER_S3_CONFORMANCE_ACCESS_KEY_ID CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY
           echo "::add-mask::$CYDER_S3_CONFORMANCE_ACCESS_KEY_ID"
           echo "::add-mask::$CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY"
           docker run --detach --name "$container_name" --platform linux/amd64 \
@@ -597,7 +598,8 @@ jobs:
           done
           [[ "$ready" == true ]]
           export CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000
-          export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          export CHROME_BIN
           node scripts/benchmark/run.mjs --group all --check --output .tmp/benchmark-check
       - name: Retain check manifests and raw correctness results
         if: always()

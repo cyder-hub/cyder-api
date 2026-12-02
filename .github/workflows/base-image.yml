@@ -75,7 +75,7 @@ jobs:
           done
           {
             echo '### Verified builder images'
-            printf -- '- `%s:%s@%s`\n' "$GHCR_IMAGE" "$IMAGE_TAG" "$DIGEST"
-            printf -- '- `%s:%s@%s`\n' "$HUB_IMAGE" "$IMAGE_TAG" "$DIGEST"
-            printf '\n```dockerfile\nFROM %s:%s@%s AS base\n```\n' "$HUB_IMAGE" "$IMAGE_TAG" "$DIGEST"
+            printf -- '- %s:%s@%s\n' "$GHCR_IMAGE" "$IMAGE_TAG" "$DIGEST"
+            printf -- '- %s:%s@%s\n' "$HUB_IMAGE" "$IMAGE_TAG" "$DIGEST"
+            printf '\n~~~dockerfile\nFROM %s:%s@%s AS base\n~~~\n' "$HUB_IMAGE" "$IMAGE_TAG" "$DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"

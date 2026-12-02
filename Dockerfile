@@ -1,22 +1,44 @@
 # syntax=docker/dockerfile:1.7
 
-# 1.93.0-24.13.0-alpine3.23
+# Use the Builder Base Image workflow summary when updating this pin.
 FROM cyderhub/cyder-api-base@sha256:4c7089fa3bb10a31405f4dbb7773e54b4f37f3d4261afedc8487f013dd88a144 AS base
 WORKDIR /work
 
-# BuildKit retains Cargo dependencies and compiled targets across source changes.
-FROM base AS rust-builder
-ARG TARGETPLATFORM
+FROM base AS rust-tools
+# The allocator applies to the musl-hosted build tools only.
+RUN apk add --no-cache jemalloc=5.3.0-r6
+ENV LD_PRELOAD=/usr/lib/libjemalloc.so.2
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+
+FROM rust-tools AS rust-deps
 COPY Cargo.toml Cargo.lock ./
-COPY server ./server
-COPY crates ./crates
+COPY server/Cargo.toml server/
+COPY crates/database/Cargo.toml crates/database/
+COPY crates/domain/Cargo.toml crates/domain/
+COPY crates/object-store/Cargo.toml crates/object-store/
+COPY crates/transform/Cargo.toml crates/transform/
+
+# Cargo resolves the production feature graph from the real manifests. Remove
+# the empty workspace targets so source mtimes cannot make a stub look fresh.
+# Snapshot the registry so an imported layer also supports frozen builds.
 RUN --mount=type=cache,id=cyder-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=cyder-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=cyder-cargo-target-${TARGETPLATFORM}-release,target=/work/target,sharing=locked \
-    cargo build --locked -p cyder-api --release --bin cyder-api && \
-    mkdir -p /opt/cyder/bin && \
-    cp /work/target/release/cyder-api /opt/cyder/bin/cyder-api
+    mkdir -p server/src && echo 'fn main() {}' > server/src/main.rs && \
+    for crate in crates/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs" || exit 1; done && \
+    cargo build --locked --release -p cyder-api --bin cyder-api && \
+    cargo clean --release -p cyder-api -p cyder-database -p cyder-domain -p cyder-object-store -p cyder-transform && \
+    cp -a /usr/local/cargo/registry /opt/cargo-registry
+
+# Ordinary layers carry dependency artifacts to a fresh GitHub runner. Keeping
+# the real shared crates in this layer also makes server-only edits cheap.
+FROM rust-deps AS rust-builder
+COPY crates ./crates
+RUN --mount=type=bind,from=rust-deps,source=/opt/cargo-registry,target=/usr/local/cargo/registry \
+    cargo build --frozen --release -p cyder-api --bin cyder-api && \
+    cargo clean --release -p cyder-api
+COPY server ./server
+RUN --mount=type=bind,from=rust-deps,source=/opt/cargo-registry,target=/usr/local/cargo/registry \
+    cargo build --frozen --release -p cyder-api --bin cyder-api && \
+    install -Dm755 target/release/cyder-api /opt/cyder/bin/cyder-api
 
 # Build the frontend independently so frontend-only changes do not invalidate
 # the Rust binary layer, and backend-only changes keep the frontend layer hot.
@@ -27,12 +49,10 @@ COPY front ./front
 RUN npm --prefix front run build
 
 # Final runtime image.
-FROM alpine:3.23.5@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
+FROM alpine:3.24.4 AS runtime
 
 RUN apk add --no-cache --upgrade \
-        ca-certificates=20260611-r0 \
-        libcrypto3=3.5.8-r0 \
-        libssl3=3.5.8-r0 && \
+        ca-certificates libcrypto3 libssl3 && \
     mkdir -p /data && \
     chmod 1777 /data
 

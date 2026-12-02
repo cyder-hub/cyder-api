@@ -31,6 +31,44 @@ After browser bootstrap, configure Providers and credentials, Models and Groups,
 
 Use Rust 1.89+, Node.js 24+ and npm for local development and verification. Docker is used for isolated PostgreSQL, Redis and MinIO verification.
 
+Use `just dev` for the native development loop. For local container tests, pass an
+explicit tag to `just docker`. A short tag names an image in the `cyder-api`
+repository. A full image reference keeps its repository and explicit tag.
+
+```sh
+just docker 1.0.0-beta.56
+just docker myrepo/cyder-api:test
+```
+
+Local builds read optional `KEY=value` settings from `docker-build.local.conf` in the
+repository root. Git ignores this file. Omit unused entries, and enable at most one
+of the two Cargo sources.
+
+```ini
+HTTP_PROXY=http://proxy.example:1081
+HTTPS_PROXY=http://proxy.example:1081
+NO_PROXY=localhost,127.0.0.1,crates.example
+
+# CARGO_SPARSE_INDEX=https://crates.example/api/v1/cratesio/
+# CARGO_VENDOR_DIR=.tmp/docker-cargo-vendor
+```
+
+With just proxy settings or no configuration file, the recipe runs the standard
+Docker build. For a mirror, supply its credential-free HTTP(S) sparse index URL
+including the trailing slash. For a vendor directory, prepare the locked sources
+with `cargo vendor --locked --offline --respect-source-config .tmp/docker-cargo-vendor`
+and refresh them when the lockfile changes. Omit `--offline` once if the host
+needs to download missing crates.
+
+For either local Cargo source, Buildx starts `Dockerfile.local` from the
+production `rust-tools` stage and supplies the resulting tools to the main
+Dockerfile. The main Dockerfile owns compilation, frontend assets, packaging
+and the entrypoint. For final delivery verification use the same direct build
+as CI, for example `docker build --pull -t cyder-api:delivery .`. The runtime
+and builder base both use the patch tag `alpine:3.24.4`. To upgrade Alpine,
+update that tag in `Dockerfile` and `base.Dockerfile`. Packages installed by
+`apk` receive the versions available in the Alpine 3.24 repositories at build time.
+
 Configuration has exactly three layers: strongly typed defaults, one selected YAML, and five field overrides: `CYDER_HOST`, `CYDER_PORT`, `CYDER_LOG_LEVEL`, `CYDER_TIMEZONE`, `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`.
 
 A standalone binary reads `config.yaml` beside the executable. `CYDER_CONFIG_PATH` selects a different file. Docker sets it to `/data/cyder/config.yaml`. A missing selected file stops startup. Local paths in YAML resolve against the selected file's directory, including when Cargo, a service manager or Docker starts the program from another working directory. PostgreSQL and Redis URLs and S3 locators retain their protocol semantics.
@@ -70,6 +108,25 @@ cyder-api --help
 `check config` is read-only and offline. Exit 0 means valid local composition, including warnings; 1 means configuration cannot start; 2 means usage or checker failure. It does not prepare directories, connect to dependencies, open listeners or validate remote credentials. The generated [config example](config.example.yaml) is documentation, not a runtime source.
 
 Changing JWT configuration invalidates browser sessions. For encryption rotation, configure the new current key and the old `previous_encryption_key`, complete one successful startup, then remove the previous key. See [security](docs/security-hardening.md).
+
+### Publish the builder base image
+
+Once the workflow is on the default branch, run **Actions → Builder Base
+Image → Run workflow** and select the desired ref, or run
+`gh workflow run base-image.yml --ref master`.
+The workflow builds `base.Dockerfile` for `linux/amd64` and publishes the
+same `build-<run ID>-<attempt>` tag to GHCR and Docker Hub. It uses the
+repository variable `DOCKERHUB_NAMESPACE`, the secrets `DOCKERHUB_USERNAME`
+and `DOCKERHUB_TOKEN`, and the job's package-write `GITHUB_TOKEN` for GHCR.
+
+The builder copies Rust 1.99.1 and Node.js 26.13.1 with npm from their
+official `alpine3.24` images into the patch-pinned Alpine base.
+
+Once both registry digests match, the run summary provides the exact
+`FROM ... AS base` line for the product Dockerfile. Adopt it in a separate
+change. On the first switch to this builder, remove the product's
+`RUN apk add --no-cache jemalloc=5.3.0-r6` line because the base now ships the
+library. Keep `LD_PRELOAD` in the Rust stage so it applies during compilation.
 
 ## HTTP surfaces
 

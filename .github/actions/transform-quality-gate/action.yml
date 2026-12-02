@@ -10,21 +10,8 @@ runs:
         rustup toolchain install stable --profile minimal
         rustup default stable
 
-    - name: Resolve Rust cache key
-      id: rust-cache
-      shell: bash
-      run: echo "version=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-    - name: Cache cargo artifacts
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target/release
-        key: ${{ runner.os }}-cargo-transform-quality-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-transform-quality-${{ steps.rust-cache.outputs.version }}-
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
     - name: Set up sccache
       uses: mozilla-actions/sccache-action@v0.0.10

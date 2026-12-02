@@ -33,6 +33,7 @@ zeroize = { workspace = true }
 
 [[bench]]
 name = "sensitive_content"
+path = "benches/sensitive_content.rs"
 harness = false
 
 [dev-dependencies]

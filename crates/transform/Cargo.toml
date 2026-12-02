@@ -22,8 +22,10 @@ tempfile = "3.24.0"
 
 [[bench]]
 name = "transform_benchmark"
+path = "benches/transform_benchmark.rs"
 harness = false
 
 [[bench]]
 name = "sensitive_content"
+path = "benches/sensitive_content.rs"
 harness = false

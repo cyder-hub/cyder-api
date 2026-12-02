@@ -5,6 +5,7 @@
 
 # local configuration
 /config.yaml
+/docker-build.local.conf
 diesel.toml
 .env
 !/deploy/minimal/.env

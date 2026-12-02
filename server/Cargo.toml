@@ -75,5 +75,6 @@ tokio = { version = "1.49.0", features = ["test-util"] }
 
 [[bench]]
 name = "baseline"
+path = "benches/baseline.rs"
 harness = false
 required-features = ["test-support"]

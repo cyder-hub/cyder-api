@@ -53,9 +53,9 @@ jobs:
 
           if [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "push" ]]; then
             if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-              git diff-tree --no-commit-id --name-only -r "$HEAD_SHA" > "$changed_files"
+              git diff-tree --no-renames --root --no-commit-id --name-only -r "$HEAD_SHA" > "$changed_files"
             else
-              git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$changed_files"
+              git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$changed_files"
             fi
 
             while IFS= read -r file; do
@@ -80,6 +80,7 @@ jobs:
               esac
 
               case "$file" in
+                front/README.md) ;;
                 front/*|scripts/connection-examples/*|tests/connection-examples/*|deploy/observability/*|docs/openapi/*|docs/operation-audit.md|docs/operations-notifications.md|docs/home-usage-accounting.md|docs/model-diagnostics.md|docs/prometheus-metrics.md)
                   run_frontend=true
                   ;;
@@ -103,6 +104,7 @@ jobs:
               esac
 
               case "$file" in
+                crates/database/tests/*|crates/object-store/tests/*|crates/domain/benches/*|crates/transform/benches/*) ;;
                 Dockerfile|.dockerignore|docker-entrypoint|scripts/image-smoke.mjs|Cargo.toml|Cargo.lock|crates/*|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|config.example.full.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
                   run_docker_smoke=true
                   ;;
@@ -221,21 +223,8 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt
           rustup default stable
 
-      - name: Resolve Rust cache key
-        id: rust-cache
-        shell: bash
-        run: echo "version=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache cargo artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/debug
-          key: ${{ runner.os }}-cargo-backend-native-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-backend-native-${{ steps.rust-cache.outputs.version }}-
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Prepare backend test configuration
         shell: bash
@@ -337,6 +326,12 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: postgres-contracts
+          save-if: ${{ matrix.postgres == 17 }}
+
       - name: Mark isolated PostgreSQL fixture ownership
         shell: bash
         env:
@@ -377,22 +372,8 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - name: Resolve Rust cache key
-        id: rust-cache
-        shell: bash
-        run: echo "version=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache cargo artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/debug
-          key: ${{ runner.os }}-cargo-s3-conformance-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-s3-conformance-${{ steps.rust-cache.outputs.version }}-
-            ${{ runner.os }}-cargo-backend-native-${{ steps.rust-cache.outputs.version }}-
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Pull fixed MinIO community mirror
         run: docker pull "$MINIO_IMAGE"
@@ -495,6 +476,9 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -577,6 +561,9 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           npm --prefix front ci
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
       - name: Check runner contracts
         run: node --test front/tests/benchmark-baseline.test.mjs
       - name: Pull fixed MinIO community mirror
@@ -644,6 +631,7 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          pull: true
           push: false
           load: true
           tags: cyder-api:ci-smoke

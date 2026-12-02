@@ -55,13 +55,14 @@ jobs:
             build_reason="Manual dispatch always builds the requested ref."
           else
             if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-              git diff-tree --no-commit-id --name-only -r "$HEAD_SHA" > "$changed_files"
+              git diff-tree --no-renames --root --no-commit-id --name-only -r "$HEAD_SHA" > "$changed_files"
             else
-              git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$changed_files"
+              git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$changed_files"
             fi
 
             while IFS= read -r file; do
               case "$file" in
+                server/benches/*|server/tests/*|crates/database/tests/*|crates/object-store/tests/*|crates/domain/benches/*|crates/transform/benches/*|front/tests/*|front/README.md) continue ;;
                 Dockerfile|.dockerignore|docker-entrypoint|Cargo.toml|Cargo.lock|server/*|crates/*|front/*|config.example.yaml|config.example.full.yaml)
                   run_build=true
                   build_reason="Runtime image inputs changed."
@@ -170,6 +171,7 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          pull: true
           push: true
           tags: ${{ steps.source.outputs.image }}:${{ steps.source.outputs.source_sha }}
           cache-from: type=gha,scope=master-image,version=2

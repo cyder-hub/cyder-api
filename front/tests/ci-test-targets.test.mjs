@@ -14,7 +14,9 @@ test("CI and image detection cover shared crates, configuration and paired test 
     for (const [file, step, scenarios] of [
       [".github/workflows/ci.yml", "Detect changed paths", [
         ["crates/database/src/bootstrap/mod.rs", ["run_backend=true", "run_postgres_contracts=true", "run_docker_smoke=true"]],
+        ["crates/database/tests/contracts.rs", ["run_backend=true", "run_postgres_contracts=true", "run_docker_smoke=false"]],
         ["front/tests/connection-guide.test.mjs", ["run_backend=true", "run_frontend=true"]],
+        ["front/README.md", ["run_backend=false", "run_frontend=false", "run_docker_smoke=false"]],
         ["config.example.full.yaml", ["run_backend=true", "run_docker_smoke=true"]],
         ["deploy/full/config.example.yaml", ["run_backend=true"]],
         ["scripts/image-smoke.mjs", ["run_docker_smoke=true"]],
@@ -30,6 +32,13 @@ test("CI and image detection cover shared crates, configuration and paired test 
         ["crates/database/migrations/sqlite/20261106000000_base/up.sql", ["run_build=true"]],
         ["config.example.yaml", ["run_build=true"]],
         ["config.example.full.yaml", ["run_build=true"]],
+        ["server/tests/management_http.rs", ["run_build=false"]],
+        ["server/benches/baseline.rs", ["run_build=false"]],
+        ["crates/transform/benches/transform_benchmark.rs", ["run_build=false"]],
+        ["crates/object-store/tests/contracts.rs", ["run_build=false"]],
+        ["front/tests/ci-test-targets.test.mjs", ["run_build=false"]],
+        ["front/README.md", ["run_build=false"]],
+        ["server/tests/management_http.rs\nserver/src/main.rs", ["run_build=true"]],
         ["README.md", ["run_build=false"]],
       ]],
     ]) {

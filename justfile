@@ -35,6 +35,10 @@ front-ci-deps:
 # Build backend and frontend release artifacts.
 build: build-backend build-front
 
+# Build a tagged local image using optional settings from docker-build.local.conf.
+docker $tag:
+	@node scripts/docker-build.mjs "$tag"
+
 # Build the backend release binary.
 build-backend:
 	cargo build -p cyder-api --release

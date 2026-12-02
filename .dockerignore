@@ -12,6 +12,17 @@
 !config.example.full.yaml
 !docker-entrypoint
 
+# Explicit bench paths in the manifests allow Cargo to resolve production targets
+# without sending benchmark or integration-test sources.
+server/benches/
+crates/domain/benches/
+crates/transform/benches/
+server/tests/
+crates/database/tests/
+crates/object-store/tests/
+front/tests/
+front/README.md
+
 # Exclude local files even when they are inside a source directory.
 **/target/
 **/node_modules/

@@ -33,6 +33,8 @@ async fn serve() {
         "browser owns an absolute private directory"
     );
     let url = data.join("db/test.sqlite").to_string_lossy().into_owned();
+    // Match production startup: finish configuration path probes before SQLite takes file locks.
+    assert_eq!(CONFIG.db_url, url, "browser must use its private database");
     assert!(
         !std::path::Path::new(&url).exists(),
         "browser starts a fresh native database"

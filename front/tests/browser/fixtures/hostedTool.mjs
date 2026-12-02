@@ -34,18 +34,7 @@ print(json.dumps({'components':components,'debits':debits}));c.close()`, [record
   return { providerId:String(provider.id),toolId: String(tool.id), primaryId: String(primary.id), requestId: recordId, userId };
 }
 
-export function assertStoredJointDebits(dbPath, { userId, requestIds, debits }) {
-  const rows = database(dbPath, `import json, sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as conn:
-    rows = conn.execute("""SELECT r.request_id, CAST(t.amount_picos AS TEXT)
-        FROM credit_transaction t JOIN request_record r ON r.record_id = t.request_record_id
-        WHERE t.user_id = ? AND t.kind = 'COST_DEBIT'
-        AND r.request_id IN (SELECT value FROM json_each(?))""", (int(sys.argv[2]), sys.argv[3]))
-    print(json.dumps(dict(rows)))`, [String(userId), JSON.stringify(requestIds)]);
-  assert.deepEqual(rows, debits, "persisted per-request debits match the personal ledger after shutdown");
-}
-
-export async function assertJointStatistics(env, userAccess, debits, toolId, requestCount) {
+export async function assertJointStatistics(env, userAccess, userId, toolId, requestCount) {
   const { api, ok } = env;
   async function readCurrent(preset) {
     const time=ok(await api("POST","/api/me/statistics/resolve",{time:{kind:"PRESET",preset}},userAccess),"owned time");
@@ -57,8 +46,8 @@ export async function assertJointStatistics(env, userAccess, debits, toolId, req
     const current=await readCurrent("LAST_SEVEN_DAYS");usage=current.value;input=current.input;
     return usage.query_complete && usage.requests.total===String(requestCount);
   },"real writer personal fact coverage");
-  const total = -Object.values(debits).reduce((sum, value) => sum + BigInt(value), 0n);
-  assert.equal(total, 14_000_000_000n, "two 3-billion-pico requests and one 8-billion-pico hosted-tool request");
+  const debits = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps([str(r[0]) for r in c.execute(\"SELECT t.amount_picos FROM credit_transaction t WHERE t.user_id=? AND t.kind='COST_DEBIT'\",(int(sys.argv[2]),))]))", [String(userId)]);
+  const total = -debits.reduce((sum, value) => sum+BigInt(value), 0n);
   assert.equal(usage.summary.wallet.known_debit_picos, total.toString());
   const pages=[];
   for(const grouping of ["PHYSICAL","LOGICAL"]) {

@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, mkdtemp, readFile, readdir, mkdir, symlink, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { root, scenarios, jobsFor, parseArgs, run, atomicJson } from '../../scripts/benchmark/run.mjs';
+import { root, scenarios, jobsFor, parseArgs, run, atomicJson, checkShard } from '../../scripts/benchmark/run.mjs';
+import { verify } from '../../scripts/benchmark/ci.mjs';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { differences } from '../../scripts/benchmark/frontend.mjs';
 import { pathToFileURL } from 'node:url';
 
@@ -54,6 +57,61 @@ async function temporaryRun(callback) {
   const directory = await mkdtemp(join(root, '.tmp/benchmark-runner-test-'));
   try { return await callback(directory); } finally { await rm(directory, { recursive: true, force: true }); }
 }
+test('CI joins only the two matching checks and requires each raw sample', async () => temporaryRun(async output => {
+  const all = scenarios(), runId = 'ci-42-1', anchor = 1700000000000, digest = '1'.repeat(64);
+  const source = { commit: 'abc', dirty: false, scenario_sha256: createHash('sha256').update(JSON.stringify(all)).digest('hex') };
+  const runRoot = join(output, 'runs', runId);
+  let firstRaw;
+  for (const shard of ['postgres-50000', 'remaining']) {
+    const selected = all.filter(s => checkShard(s) === shard);
+    assert.equal(selected.length, shard === 'remaining' ? 305 : 10);
+    const manifest = { run_id: runId, run_kind: 'check', anchor_ms: anchor, source, build: { executable_sha256: digest },
+      started_at: new Date(anchor).toISOString(), finished_at: new Date(anchor + 1000).toISOString(),
+      status: 'completed', expected_ids: selected.map(s => s.id), scenarios: [], jobs: [] };
+    for (const job of jobsFor(selected)) {
+      const path = join(output, job.group, runId, job.key, 'results.json');
+      firstRaw ??= path;
+      const results = relative(runRoot, path);
+      manifest.jobs.push({ key: job.key, group: job.group, results, exit_code: 0 });
+      await atomicJson(path, { scenarios: job.scenarios.map(s => ({ id: s.id, status: 'completed',
+        samples: [{ phase: 'sample', operations: 1, round: 0, elapsed_ms: 1, elapsed_ns: 1 }] })) });
+      for (const s of job.scenarios) manifest.scenarios.push({ id: s.id, status: 'completed', result: results });
+    }
+    manifest.scenarios.sort((a, b) => a.id < b.id ? -1 : 1);
+    await atomicJson(join(runRoot, shard + '.json'), manifest);
+  }
+  assert.equal(await verify(output, runId, anchor, 'abc', digest), true);
+  const merged = JSON.parse(await readFile(join(output, 'manifest.json')));
+  assert.equal(merged.status, 'completed');
+  assert.equal(merged.groups.length, 6);
+  for (const item of merged.scenarios) await access(join(output, item.result));
+  const raw = JSON.parse(await readFile(firstRaw));
+  raw.scenarios.pop();
+  await atomicJson(firstRaw, raw);
+  assert.equal(await verify(output, runId, anchor, 'abc', digest), false);
+  assert.equal(JSON.parse(await readFile(join(output, 'manifest.json'))).status, 'incomplete');
+  const file = join(runRoot, 'remaining.json'), remaining = JSON.parse(await readFile(file));
+  remaining.scenarios[1] = remaining.scenarios[0];
+  await atomicJson(file, remaining);
+  await verify(output, runId, anchor, 'abc', digest);
+  assert.match(JSON.parse(await readFile(join(runRoot, 'manifest.json'))).failures.remaining, /duplicate/);
+}));
+
+test('CI build entry point packages the Cargo executable and its digest', async () => temporaryRun(async directory => {
+  const executable = join(directory, 'fake-baseline');
+  await writeFile(executable, 'synthetic release binary');
+  const cargo = join(directory, 'cargo');
+  await writeFile(cargo, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo fixture-toolchain; else echo "$FIXTURE_ARTIFACT"; fi\n', { mode: 0o700 });
+  await symlink(cargo, join(directory, 'rustc'));
+  const fixture = { reason: 'compiler-artifact', target: { name: 'baseline' }, executable, profile: { opt_level: '3' } };
+  execFileSync(process.execPath, [join(root, 'scripts/benchmark/ci.mjs'), 'build'], {
+    env: { ...process.env, RUNNER_TEMP: directory, PATH: directory + ':' + process.env.PATH, FIXTURE_ARTIFACT: JSON.stringify(fixture) },
+  });
+  const build = JSON.parse(await readFile(join(directory, 'benchmark-bin/build.json')));
+  assert.deepEqual(build.profile, fixture.profile);
+  assert.equal(build.sha256, createHash('sha256').update(await readFile(join(directory, 'benchmark-bin/baseline'))).digest('hex'));
+}));
+
 function commandStub({ missing = false } = {}) {
   return async (program, args) => {
     const command = [program, ...args].join(' ');

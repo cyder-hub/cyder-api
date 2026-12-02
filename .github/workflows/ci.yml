@@ -72,7 +72,8 @@ jobs:
               esac
 
               case "$file" in
-                scripts/benchmark/*|benchmarks/contract.md) run_benchmark=true ;;
+                Cargo.toml|Cargo.lock|.cargo/*|rust-toolchain*|crates/*|server/Cargo.toml|server/src/*|server/benches/*|server/build.rs|front/src/*|front/public/*|front/build/*|front/tests/browser/helpers/*|front/tests/benchmark-baseline.test.mjs|front/package*.json|front/tsconfig*.json|front/*.config.*|front/index.html|scripts/benchmark/*|benchmarks/contract.md|config.example*.yaml|.github/workflows/ci.yml)
+                  run_benchmark=true ;;
               esac
 
               case "$file" in
@@ -143,9 +144,6 @@ jobs:
             run_docker_smoke=true
             run_postgres_contracts=true
             run_s3_conformance=true
-          fi
-
-          if [[ "$run_backend" == true || "$run_frontend" == true ]]; then
             run_benchmark=true
           fi
 
@@ -542,11 +540,85 @@ jobs:
           docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 check rules /work/prometheus.rules.yaml
           docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 test rules /work/prometheus.rules.test.yaml
 
-  benchmark-check:
+  benchmark-build:
     needs: detect-changes
     if: needs.detect-changes.outputs.run_benchmark == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      run_id: ${{ steps.inputs.outputs.run_id }}
+      anchor_ms: ${{ steps.inputs.outputs.anchor_ms }}
+      sha256: ${{ steps.inputs.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check benchmark runner contracts
+        run: node --test front/tests/benchmark-baseline.test.mjs
+      - name: Install release toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Identify release inputs
+        id: key
+        run: |
+          fingerprint=$(
+            {
+              git rev-parse 'HEAD^{tree}'
+              rustc -vV
+              cargo -V
+              cc --version
+              ld --version
+              printf '%s\n' "$ImageOS" "$ImageVersion" "$RUNNER_ARCH" "$GITHUB_WORKSPACE"
+              env | LC_ALL=C sort | grep -E '^(CARGO_PROFILE_|CARGO_BUILD_|CARGO_TARGET_|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CFLAGS=|CXXFLAGS=)' || true
+            } | sha256sum | cut -d' ' -f1
+          )
+          echo "key=release-benchmark-$fingerprint" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: binary
+        with:
+          path: ${{ runner.temp }}/benchmark.tar.zst
+          key: ${{ steps.key.outputs.key }}
+      - name: Cache Cargo dependencies
+        if: steps.binary.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Compile release benchmark
+        if: steps.binary.outputs.cache-hit != 'true'
+        run: |
+          node scripts/benchmark/ci.mjs build || { cat "$RUNNER_TEMP/benchmark-bin/build.stderr.log"; exit 1; }
+          tar -I 'zstd -3 -T2' -cf "$RUNNER_TEMP/benchmark.tar.zst" -C "$RUNNER_TEMP/benchmark-bin" baseline build.json
+      - name: Set shared run identity and time anchor
+        id: inputs
+        run: |
+          digest=$(tar -I zstd -xOf "$RUNNER_TEMP/benchmark.tar.zst" build.json | jq -er .sha256)
+          {
+            echo "sha256=$digest"
+            echo "run_id=ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            echo "anchor_ms=$(date +%s)000"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-binary
+          path: ${{ runner.temp }}/benchmark.tar.zst
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+
+  benchmark-run:
+    needs: benchmark-build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [postgres-50000, remaining]
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      SHARD: ${{ matrix.shard }}
+      BENCHMARK_RUN_ID: ${{ needs.benchmark-build.outputs.run_id }}
+      BENCHMARK_ANCHOR_MS: ${{ needs.benchmark-build.outputs.anchor_ms }}
+      BENCHMARK_SHA256: ${{ needs.benchmark-build.outputs.sha256 }}
     services:
       postgres:
         image: postgres:17
@@ -562,7 +634,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:7
+        image: ${{ matrix.shard == 'remaining' && 'redis:7' || '' }}
         ports:
           - 127.0.0.1:55444:6379
         options: >-
@@ -575,33 +647,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
+          cache: ${{ matrix.shard == 'remaining' && 'npm' || '' }}
           cache-dependency-path: front/package-lock.json
-      - name: Install release build dependencies
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          npm --prefix front ci
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Check runner contracts
-        run: node --test front/tests/benchmark-baseline.test.mjs
-      - name: Pull fixed MinIO community mirror
-        run: docker pull "$MINIO_IMAGE"
-      - name: Check all finite benchmark recipes without collecting a baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: benchmark-binary
+          path: ${{ runner.temp }}/benchmark-bin
+      - name: Load release binary
+        run: tar -I zstd -xf "$RUNNER_TEMP/benchmark-bin/benchmark.tar.zst" -C "$RUNNER_TEMP/benchmark-bin"
+      - name: Install frontend dependencies
+        if: matrix.shard == 'remaining'
+        run: npm --prefix front ci
+      - name: Check assigned benchmark recipes
         shell: bash
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           CYDER_TEST_POSTGRES_URL: postgres://cyder_rebase_test:cyder_benchmark_ci_fixture@127.0.0.1:5432/cyder_rebase_test
-          CYDER_TEST_REDIS_URL: redis://127.0.0.1:55444/15
         run: |
           set -euo pipefail
+          docker exec "$POSTGRES_CONTAINER" psql -U cyder_rebase_test -d cyder_rebase_test -v ON_ERROR_STOP=1 \
+            -c "COMMENT ON DATABASE cyder_rebase_test IS 'cyder task 1.0-rebase test resource'"
+          if [[ "$SHARD" == postgres-50000 ]]; then
+            exec node scripts/benchmark/ci.mjs run "$SHARD"
+          fi
+          export CYDER_TEST_REDIS_URL=redis://127.0.0.1:55444/15
           container_name="cyder-benchmark-minio-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           cleanup() { docker rm -f "$container_name" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          docker exec "$POSTGRES_CONTAINER" psql -U cyder_rebase_test -d cyder_rebase_test -v ON_ERROR_STOP=1 \
-            -c "COMMENT ON DATABASE cyder_rebase_test IS 'cyder task 1.0-rebase test resource'"
           CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="cyder$(openssl rand -hex 12)"
           CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$(openssl rand -hex 32)"
           export CYDER_S3_CONFORMANCE_ACCESS_KEY_ID CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY
@@ -621,13 +693,47 @@ jobs:
           export CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000
           CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           export CHROME_BIN
-          node scripts/benchmark/run.mjs --group all --check --output .tmp/benchmark-check
-      - name: Retain check manifests and raw correctness results
+          node scripts/benchmark/ci.mjs run "$SHARD"
+      - name: Retain shard manifest and raw results
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          name: benchmark-results-${{ matrix.shard }}
+          path: .tmp/benchmark-check/
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: warn
+
+  benchmark-check:
+    needs: [detect-changes, benchmark-build, benchmark-run]
+    if: always() && needs.detect-changes.outputs.run_benchmark == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-results-*
+          path: .tmp/benchmark-check
+          merge-multiple: true
+      - name: Verify the complete benchmark catalog
+        env:
+          BENCHMARK_RUN_ID: ${{ needs.benchmark-build.outputs.run_id }}
+          BENCHMARK_ANCHOR_MS: ${{ needs.benchmark-build.outputs.anchor_ms }}
+          BENCHMARK_SHA256: ${{ needs.benchmark-build.outputs.sha256 }}
+          WORKERS: ${{ needs.benchmark-run.result }}
+        run: |
+          node scripts/benchmark/ci.mjs verify
+          test "$WORKERS" = success
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
           name: benchmark-check
           path: .tmp/benchmark-check/
+          overwrite: true
           if-no-files-found: warn
 
   # Previous capacity matrix: SKIPPED_NOT_REQUIRED; retired projection targets are absent.

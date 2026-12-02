@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -106,7 +106,7 @@ export async function atomicJson(path, value) {
   await rename(`${path}.tmp`, path);
 }
 
-function validateSampling(scene, result, check) {
+export function validateSampling(scene, result, check) {
   const recipe = scene.sampling;
   const samples = result.samples ?? result.rounds?.flatMap(round => round.samples ?? []) ?? [];
   const total = check ? 1 : recipe.kind === 'read' ? 34 : recipe.kind === 'operation' ? 3300 : 35;
@@ -135,10 +135,53 @@ async function command(program, args, options = {}) {
   });
 }
 
+export async function compileBenchmark(log, execute = command) {
+  const build = await execute('cargo', ['bench', '--locked', '-p', 'cyder-api', '--features', 'test-support', '--bench', 'baseline', '--no-run', '--message-format=json']);
+  await writeFile(log, build.stderr);
+  if (build.code !== 0) throw new Error('release benchmark build failed; see build.stderr.log');
+  const artifacts = build.stdout.split('\n').flatMap(line => { try { const x = JSON.parse(line); return x.reason === 'compiler-artifact' && x.target.name === 'baseline' && x.executable ? [x] : []; } catch { return []; } });
+  const artifact = artifacts.at(-1);
+  if (!artifact) throw new Error('cargo did not report the baseline executable');
+  return artifact;
+}
+
+export function checkShard(scene) {
+  const p = scene.parameters;
+  return scene.group === 'records-statistics' && p.db === 'postgres' && p.count === 50000 ? 'postgres-50000' : 'remaining';
+}
+
+export async function saveManifest(output, runRoot, manifest, all) {
+  const runId = manifest.run_id;
+  const selected = manifest.scenarios;
+  const manifestPath = join(runRoot, 'manifest.json');
+  await atomicJson(manifestPath, manifest);
+  await atomicJson(join(output, 'latest-run.json'), { run_id: runId, run_kind: manifest.run_kind, manifest: relative(output, manifestPath), status: manifest.status });
+  let previous;
+  try { previous = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8')); } catch { previous = null; }
+  const catalogHash = createHash('sha256').update(JSON.stringify(all)).digest('hex');
+  const compatible = previous?.run_kind === manifest.run_kind && previous.scenario_sha256 === catalogHash && (!manifest.source || previous.source_code_sha256 === manifest.source.worktree_code_sha256);
+  const states = new Map(compatible ? previous.scenarios?.map(x => [x.id, x]) : []);
+  const groupStates = new Map(compatible ? previous.groups?.map(x => [x.group, x]) : []);
+  for (const scenario of manifest.scenarios) states.set(scenario.id, { id: scenario.id, group: scenario.group, status: scenario.status, run_id: runId, manifest: relative(output, manifestPath), result: scenario.result ? relative(output, join(runRoot, scenario.result)) : null });
+  for (const group of new Set(selected.map(x => x.group))) {
+    const items = manifest.scenarios.filter(x => x.group === group);
+    const jobs = manifest.jobs.filter(x => x.group === group);
+    const expectedJobs = jobsFor(selected.filter(x => x.group === group)).length;
+    const status = items.every(x => x.status === 'completed') && jobs.length === expectedJobs && jobs.every(x => x.exit_code === 0 && !x.signal) ? 'completed' : manifest.status;
+    const groupPath = join(output, group, runId, 'manifest.json');
+    if (groupPath !== manifestPath) await atomicJson(groupPath, { ...manifest, group, expected_ids: items.map(x => x.id), scenarios: items.map(x => ({ ...x, result: x.result ? relative(dirname(groupPath), join(runRoot, x.result)) : null })), jobs: jobs.map(x => ({ ...x, results: relative(dirname(groupPath), join(runRoot, x.results)) })), status });
+    await atomicJson(join(output, group, 'latest-run.json'), { run_id: runId, run_kind: manifest.run_kind, status, manifest: relative(join(output, group), groupPath) });
+    groupStates.set(group, { group, status, run_id: runId, manifest: relative(output, groupPath) });
+  }
+  const collected = all.map(x => states.get(x.id) ?? { id: x.id, group: x.group, status: 'not_completed', manifest: null, result: null });
+  const collectedGroups = groups.map(group => groupStates.get(group) ?? { group, status: 'not_completed', manifest: null });
+  await atomicJson(join(output, 'manifest.json'), { run_kind: manifest.run_kind, source_code_sha256: manifest.source?.worktree_code_sha256 ?? previous?.source_code_sha256 ?? null, scenario_sha256: catalogHash, expected_ids: all.map(x => x.id), status: collectedGroups.every(x => x.status === 'completed') ? 'completed' : 'incomplete', groups: collectedGroups, scenarios: collected });
+}
+
 export async function run(options, hooks = {}) {
   const all = scenarios();
-  const selected = all.filter(x => options.group === 'all' || x.group === options.group);
-  const runId = `${new Date().toISOString().replaceAll(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
+  const selected = all.filter(x => (options.group === 'all' || x.group === options.group) && (!options.shard || checkShard(x) === options.shard));
+  const runId = options.runId ?? `${new Date().toISOString().replaceAll(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
   const runRoot = join(options.output, options.group === 'all' ? 'runs' : options.group, runId);
   const started = Date.now();
   // Validate existing ancestors before mkdir can follow an output symlink.
@@ -153,37 +196,14 @@ export async function run(options, hooks = {}) {
   const manifest = {
     run_id: runId, run_kind: options.check ? 'check' : 'baseline', group: options.group,
     started_at: new Date(started).toISOString(), status: 'preparing',
-    anchor_ms: Math.floor(started / 1000) * 1000,
+    anchor_ms: options.anchorMs ?? Math.floor(started / 1000) * 1000,
     source: null, resources: {}, environment: { os: `${platform()} ${release()}`, cpu: cpus()[0]?.model ?? null, logical_cpus: cpus().length, ram_bytes: totalmem(), node: process.version, profile: 'release', timezone: 'Asia/Shanghai' },
     measurement_limits: { million_scale: 'SKIPPED_NOT_REQUIRED', historical_comparison: false, performance_thresholds: false, missing_metrics: null, frontend_completion: 'DOM; not screen paint' },
     expected_ids: selected.map(x => x.id),
     scenarios: selected.map(x => ({ ...x, status: 'not_completed', result: null })), jobs: [],
   };
-  const manifestPath = join(runRoot, 'manifest.json');
-  const save = async () => {
-    await atomicJson(manifestPath, manifest);
-    await atomicJson(join(options.output, 'latest-run.json'), { run_id: runId, run_kind: manifest.run_kind, manifest: relative(options.output, manifestPath), status: manifest.status });
-    let previous;
-    try { previous = JSON.parse(await readFile(join(options.output, 'manifest.json'), 'utf8')); } catch { previous = null; }
-    const catalogHash = createHash('sha256').update(JSON.stringify(all)).digest('hex');
-    const compatible = previous?.run_kind === manifest.run_kind && previous.scenario_sha256 === catalogHash && (!manifest.source || previous.source_code_sha256 === manifest.source.worktree_code_sha256);
-    const states = new Map(compatible ? previous.scenarios?.map(x => [x.id, x]) : []);
-    const groupStates = new Map(compatible ? previous.groups?.map(x => [x.group, x]) : []);
-    for (const scenario of manifest.scenarios) states.set(scenario.id, { id: scenario.id, group: scenario.group, status: scenario.status, run_id: runId, manifest: relative(options.output, manifestPath), result: scenario.result ? relative(options.output, join(runRoot, scenario.result)) : null });
-    for (const group of new Set(selected.map(x => x.group))) {
-      const items = manifest.scenarios.filter(x => x.group === group);
-      const jobs = manifest.jobs.filter(x => x.group === group);
-      const expectedJobs = jobsFor(selected.filter(x => x.group === group)).length;
-      const status = items.every(x => x.status === 'completed') && jobs.length === expectedJobs && jobs.every(x => x.exit_code === 0 && !x.signal) ? 'completed' : manifest.status;
-      const groupPath = join(options.output, group, runId, 'manifest.json');
-      if (groupPath !== manifestPath) await atomicJson(groupPath, { ...manifest, group, expected_ids: items.map(x => x.id), scenarios: items.map(x => ({ ...x, result: x.result ? relative(dirname(groupPath), join(runRoot, x.result)) : null })), jobs: jobs.map(x => ({ ...x, results: relative(dirname(groupPath), join(runRoot, x.results)) })), status });
-      await atomicJson(join(options.output, group, 'latest-run.json'), { run_id: runId, run_kind: manifest.run_kind, status, manifest: relative(join(options.output, group), groupPath) });
-      groupStates.set(group, { group, status, run_id: runId, manifest: relative(options.output, groupPath) });
-    }
-    const collected = all.map(x => states.get(x.id) ?? { id: x.id, group: x.group, status: 'not_completed', manifest: null, result: null });
-    const collectedGroups = groups.map(group => groupStates.get(group) ?? { group, status: 'not_completed', manifest: null });
-    await atomicJson(join(options.output, 'manifest.json'), { run_kind: manifest.run_kind, source_code_sha256: manifest.source?.worktree_code_sha256 ?? previous?.source_code_sha256 ?? null, scenario_sha256: catalogHash, expected_ids: all.map(x => x.id), status: collectedGroups.every(x => x.status === 'completed') ? 'completed' : 'incomplete', groups: collectedGroups, scenarios: collected });
-  };
+  const manifestPath = join(runRoot, options.shard ? options.shard + '.json' : 'manifest.json');
+  const save = () => options.shard ? atomicJson(manifestPath, manifest) : saveManifest(options.output, runRoot, manifest, all);
   await save();
   try {
     const git = await execute('git', ['rev-parse', 'HEAD']);
@@ -193,12 +213,13 @@ export async function run(options, hooks = {}) {
     const contract = await readFile(join(root, 'benchmarks/contract.md'));
     const listing = await execute('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
     if (listing.code !== 0) throw new Error('source file identity unavailable');
-    const paths = [...new Set(listing.stdout.split('\0'))].filter(path => /^(?:Cargo\.(?:toml|lock)$|crates\/|server\/|front\/(?:src\/|public\/|tests\/browser\/helpers\/|package(?:-lock)?\.json$|[^/]*config[^/]*$|index\.html$)|scripts\/benchmark\/|benchmarks\/contract\.md$)/.test(path)).sort();
+    const paths = [...new Set(listing.stdout.split('\0'))].filter(path => /^(?:Cargo\.(?:toml|lock)$|crates\/|server\/|front\/(?:src\/|public\/|build\/|tests\/browser\/helpers\/|package(?:-lock)?\.json$|[^/]*config[^/]*$|index\.html$)|scripts\/benchmark\/|benchmarks\/contract\.md$)/.test(path)).sort();
     const sourceHash = createHash('sha256'); let hashedFiles = 0;
     for (const path of paths) { try { const bytes = await readFile(join(root, path)); sourceHash.update(path).update('\0').update(bytes); hashedFiles++; } catch (error) { if (error.code !== 'ENOENT') throw error; } }
     manifest.environment.release_profile = { opt_level: 3, debug: false, harness: false, features: ['test-support'], command: 'cargo bench --locked -p cyder-api --features test-support --bench baseline --no-run' };
     manifest.source = { commit: git.stdout.trim(), dirty: Boolean(dirty.stdout.trim()), worktree_code_sha256: sourceHash.digest('hex'), hashed_source_files: hashedFiles, contract_sha256: createHash('sha256').update(contract).digest('hex'), scenario_sha256: createHash('sha256').update(JSON.stringify(all)).digest('hex') };
-    for (const program of ['rustc', 'cargo', ...(selected.some(x => x.parameters.db === 'postgres' || x.parameters.backend === 'postgres' || x.parameters.admission === 'redis' || x.parameters.backend === 'redis' || x.parameters.store === 's3') ? ['docker'] : [])]) {
+    if (options.prebuilt) Object.assign(manifest.environment, options.prebuilt.toolchain);
+    for (const program of [...(options.prebuilt ? [] : ['rustc', 'cargo']), ...(selected.some(x => x.parameters.db === 'postgres' || x.parameters.backend === 'postgres' || x.parameters.admission === 'redis' || x.parameters.backend === 'redis' || x.parameters.store === 's3') ? ['docker'] : [])]) {
       const probe = await execute(program, ['--version']);
       if (probe.code !== 0) throw new Error(`missing dependency: ${program}`);
       manifest.environment[program] = probe.stdout.trim();
@@ -226,17 +247,15 @@ export async function run(options, hooks = {}) {
       manifest.resources[name] = { container: metadata, database_process_peak_memory: null, note: metadata ? 'Zero container limits mean Docker imposes no explicit limit; they are not measured resource use.' : 'No unique Docker container could be attributed to the loopback port.' };
     }
     const buildStart = Date.now();
-    const build = await execute('cargo', ['bench', '--locked', '-p', 'cyder-api', '--features', 'test-support', '--bench', 'baseline', '--no-run', '--message-format=json']);
-    await writeFile(join(runRoot, 'build.stderr.log'), build.stderr);
-    if (build.code !== 0) throw new Error('release benchmark build failed; see build.stderr.log');
-    const artifacts = build.stdout.split('\n').flatMap(line => { try { const x = JSON.parse(line); return x.reason === 'compiler-artifact' && x.target.name === 'baseline' && x.executable ? [x] : []; } catch { return []; } });
-    const artifact = artifacts.at(-1);
-    const executable = artifact?.executable;
-    if (!executable) throw new Error('cargo did not report the baseline executable');
-    if (!hooks.command && !(await stat(executable)).isFile()) throw new Error('benchmark executable missing');
-    manifest.build_ms = Date.now() - buildStart;
+    const artifact = options.prebuilt ?? await compileBenchmark(join(runRoot, 'build.stderr.log'), execute);
+    const executable = artifact.executable;
     manifest.environment.cargo_artifact_profile = artifact.profile ?? null;
-    if (!hooks.command) {const binary = await readFile(executable); manifest.build = { executable_sha256: createHash('sha256').update(binary).digest('hex'), executable_bytes: binary.length };}
+    if (!hooks.command) {
+      const binary = await readFile(executable);
+      manifest.build = { executable_sha256: createHash('sha256').update(binary).digest('hex'), executable_bytes: binary.length };
+      if (options.prebuilt && manifest.build.executable_sha256 !== options.prebuilt.sha256) throw new Error('prebuilt executable digest mismatch');
+    }
+    if (!options.prebuilt) manifest.build_ms = Date.now() - buildStart;
     if (selected.some(x => x.group === 'frontend')) {
       const built = await execute('npm', ['--prefix', 'front', 'run', 'build']);
       await writeFile(join(runRoot, 'frontend-build.log'), built.stdout + built.stderr);

@@ -165,7 +165,7 @@ async function prepare(page, scenario, fixture, host, messages) {
     if (action === 'group') return { point: await page.point('[data-statistics-models] button', messages.adminStatistics.groupKinds.PHYSICAL) };
     if (action === 'sort') return { point: await page.point('[data-statistics-models] button', messages.adminStatistics.orders.TOTAL_TOKENS) };
     assert.equal(await page.eval('!!document.querySelector("[data-usage-analysis]")'), false);
-    return { point: await page.point('[data-usage-performance] button', messages.adminStatistics.performance.expand), analysis: true };
+    return { point: await page.point('[data-usage-performance-value=duration] button'), analysis: true };
   }
   const selectModel = async () => {
     await page.click('[data-self-filter=MODEL]');

@@ -80,7 +80,7 @@ export async function productionConsole({ controlledClock = false } = {}) {
     }
     await stopServer();
     } finally {
-    rmSync(join(temporary, "chrome"), { recursive: true, force: true }); rmSync(config, { force: true });
+    rmSync(join(temporary, "chrome"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); rmSync(config, { force: true });
     writeFileSync(join(artifactDir, "server.log"), serverLog, { mode: 0o600 });
     assert.ok(!chrome?.pid || chrome.exitCode !== null || chrome.signalCode !== null, "Chrome exited before profile removal");
     }

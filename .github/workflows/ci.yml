@@ -11,6 +11,8 @@ permissions:
 
 env:
   MINIO_IMAGE: ghcr.io/netvark/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -26,6 +28,7 @@ jobs:
       run_docker_smoke: ${{ steps.detect.outputs.run_docker_smoke }}
       run_postgres_contracts: ${{ steps.detect.outputs.run_postgres_contracts }}
       run_s3_conformance: ${{ steps.detect.outputs.run_s3_conformance }}
+      run_benchmark: ${{ steps.detect.outputs.run_benchmark }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -48,6 +51,7 @@ jobs:
           run_docker_smoke=false
           run_postgres_contracts=false
           run_s3_conformance=false
+          run_benchmark=false
           changed_files="$(mktemp)"
           : > "$changed_files"
 
@@ -62,9 +66,13 @@ jobs:
               [[ -z "$file" ]] && continue
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml|config.example.full.yaml|deploy/minimal/*|deploy/full/*|scripts/config-examples.mjs|front/tests/*|scripts/benchmark/*|benchmarks/contract.md)
+                Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml|config.example.full.yaml|deploy/minimal/*|deploy/full/*|scripts/config-examples.mjs|front/tests/fixtures/*|front/tests/browser/console.mjs)
                   run_backend=true
                   ;;
+              esac
+
+              case "$file" in
+                scripts/benchmark/*|benchmarks/contract.md) run_benchmark=true ;;
               esac
 
               case "$file" in
@@ -137,7 +145,12 @@ jobs:
             run_s3_conformance=true
           fi
 
+          if [[ "$run_backend" == true || "$run_frontend" == true ]]; then
+            run_benchmark=true
+          fi
+
           {
+            echo "run_benchmark=$run_benchmark"
             echo "run_backend=$run_backend"
             echo "run_frontend=$run_frontend"
             echo "run_transform=$run_transform"
@@ -150,6 +163,7 @@ jobs:
             echo "### Change Detection"
             echo ""
             echo "- run_backend: $run_backend"
+            echo "- run_benchmark: $run_benchmark"
             echo "- run_frontend: $run_frontend"
             echo "- run_transform: $run_transform"
             echo "- run_docker_smoke: $run_docker_smoke"
@@ -255,14 +269,18 @@ jobs:
             rustc --edition=2024 server/src/bin/log_lint.rs -o "$RUNNER_TEMP/log_lint"
           "$RUNNER_TEMP/log_lint"
 
+      # Cargo builds the CLI and companion binaries for the HTTP and CLI test targets.
+      - name: Compile workspace tests and binaries
+        run: cargo test --locked --workspace --no-run
+
       - name: Check persistence boundaries
-        run: cargo run --locked -p cyder-api --bin persistence_boundary_lint
+        run: target/debug/persistence_boundary_lint
 
       - name: Check protocol compatibility matrix
-        run: cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
+        run: target/debug/compatibility_matrix --check
 
       - name: Check generated configuration examples
-        run: node scripts/config-examples.mjs --check
+        run: node scripts/config-examples.mjs --check target/debug/cyder-api
 
       - name: Run backend tests
         run: cargo test --locked --workspace
@@ -523,7 +541,7 @@ jobs:
 
   benchmark-check:
     needs: detect-changes
-    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
+    if: needs.detect-changes.outputs.run_benchmark == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     services:

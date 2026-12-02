@@ -4,10 +4,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
 const check = process.argv[2] === '--check';
-if (process.argv.length !== (check ? 3 : 2)) throw new Error('Usage: node scripts/config-examples.mjs [--check]');
+const binary = check ? process.argv[3] : undefined;
+if (process.argv.length > (check ? 4 : 2)) throw new Error('Usage: node scripts/config-examples.mjs [--check [binary]]');
 
 function example(...args) {
-  return execFileSync('cargo', ['run', '--quiet', '--locked', '-p', 'cyder-api', '--bin', 'cyder-api', '--', 'config', 'example', ...args], {
+  const prefix = binary ? [] : ['run', '--quiet', '--locked', '-p', 'cyder-api', '--bin', 'cyder-api', '--'];
+  return execFileSync(binary ?? 'cargo', [...prefix, 'config', 'example', ...args], {
     cwd: fileURLToPath(root), encoding: 'utf8',
   });
 }

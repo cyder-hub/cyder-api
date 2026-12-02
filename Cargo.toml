@@ -40,3 +40,7 @@ opt-level = 3
 
 [profile.test.package.libsqlite3-sys]
 opt-level = 3
+
+# Authentication contracts exercise the production Argon2id parameters.
+[profile.test.package.argon2]
+opt-level = 3

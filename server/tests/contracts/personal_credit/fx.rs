@@ -143,7 +143,9 @@ pub(super) async fn verify(
     let preset_id = initial["data"]["current_fact_id"].as_i64().unwrap();
     let mut fault = cyder_database::test_support::SqliteFixtureConnection::connect(db_url).unwrap();
     fault
-        .batch_execute("ALTER TABLE fx_rate_fact RENAME TO synthetic_unreadable_fx")
+        .batch_execute(
+            "PRAGMA busy_timeout=5000; ALTER TABLE fx_rate_fact RENAME TO synthetic_unreadable_fx",
+        )
         .unwrap();
     let (status, _, _) = send(router, fx_status()).await;
     assert!(status.is_server_error());
@@ -189,6 +191,8 @@ pub(super) async fn verify(
         .0,
         StatusCode::OK
     );
+    // Rejected requests can still persist failure evidence after their HTTP responses.
+    state.flush_request_records().await;
     fault
         .batch_execute("ALTER TABLE synthetic_unreadable_fx RENAME TO fx_rate_fact")
         .unwrap();

@@ -1560,9 +1560,9 @@ async fn personal_ordinary_summaries(db: TestDatabase) {
             graph.record.user_id =
                 cyder_domain::request_evidence::facts::FactId::try_new(8).unwrap();
             graph.record.api_key_id =
-                cyder_domain::request_evidence::facts::FactId::try_new(60).unwrap();
+                Some(cyder_domain::request_evidence::facts::FactId::try_new(60).unwrap());
             graph.record.api_key_credential_id =
-                cyder_domain::request_evidence::facts::FactId::try_new(600).unwrap();
+                Some(cyder_domain::request_evidence::facts::FactId::try_new(600).unwrap());
         }
         let pricing = if owner == 8 {
             use cyder_domain::{

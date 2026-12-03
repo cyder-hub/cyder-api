@@ -61,6 +61,63 @@ fn profile(amount_picos: i64) -> PriceProfile {
     }
 }
 
+#[tokio::test]
+async fn diagnostic_effective_card_with_missing_schedule_is_unavailable() {
+    use super::tests::{dispatch, seed_fx};
+    use crate::service::bootstrap::TestAppStateBuilder;
+    use cyder_domain::cost::rating::DiagnosticCostParticipation;
+    use std::{sync::Arc, time::Duration};
+
+    let db = TestDatabase::new_sqlite_default("diagnostic-unavailable-calendar.sqlite").await;
+    let fx_at = chrono::Utc::now().timestamp_millis();
+    let pricing_at = fx_at + 10;
+    let calendar_at = pricing_at + 400;
+    let calendar = payload(0, 1440);
+    let rate = ValidatedPricingPayload::try_new(
+        BillingScene::Conversation,
+        Some(100),
+        PricingPayload {
+            standard: None,
+            scheduled: Some(ScheduledPricing {
+                default_profile: profile(20),
+                alternate_profile: profile(30),
+            }),
+        },
+    )
+    .unwrap();
+    // Project an inconsistent selection in this owned fixture, keeping ordinary schema constraints enabled.
+    db.execute_transactional_fixture_batch(format!("INSERT INTO pricing_schedule(id,name,revision,created_at,updated_at) VALUES(100,'Future calendar',0,1,1);
+        INSERT INTO pricing_schedule_version(id,schedule_id,effective_from,schedule_payload,created_at) VALUES(101,100,{calendar_at},'{}',1);
+        INSERT INTO rate_card(id,name_key,name,billing_scene,currency_code,revision,created_at,updated_at) VALUES(200,'scheduled diagnostic','Scheduled diagnostic','CONVERSATION','USD',0,1,1);
+        INSERT INTO rate_card_version(id,rate_card_id,effective_from,pricing_payload,schedule_id,created_at) VALUES(201,200,20,'{}',100,1);", calendar.canonical(), rate.canonical())).await.unwrap();
+    seed_fx(&db, fx_at).await;
+    let state = TestAppStateBuilder::new(db)
+        .fx_clock(Arc::new(move || pricing_at))
+        .build()
+        .await;
+    let request = AccountingDispatchTarget {
+        subject: AccountingSubject::Diagnostic,
+        ..dispatch(AccountingMode::WalletAndCost, Some(200))
+    };
+    let resolution = resolve_dispatch_accounting_context(
+        &state,
+        request,
+        Instant::now() + Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    let owner = resolution.snapshot().request.primary();
+    assert!(owner.includes_cost());
+    assert_eq!(
+        owner.diagnostic_participation(),
+        Some(DiagnosticCostParticipation::PriceUnavailable(
+            PricingUnavailableReason::MissingEffectiveScheduleVersion
+        ))
+    );
+    assert_eq!(resolution.snapshot().valid_until, Some(calendar_at));
+    assert!(state.evidence_writer().close_and_drain().await.completed);
+}
+
 fn frozen_resolution(
     catalog: &CatalogService,
     version: &cyder_domain::cost::pricing_schedule::PricingScheduleVersion,
@@ -111,6 +168,7 @@ fn frozen_resolution(
             rate_card_id: Some(200),
         },
         identity,
+        diagnostic: false,
         pricing: ComponentPrice::Ready(FrozenValuationPrice {
             rate_card: card,
             adjustment: None,

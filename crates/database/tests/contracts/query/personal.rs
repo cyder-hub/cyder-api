@@ -28,8 +28,11 @@ use cyder_domain::{
 
 async fn assert_catalog_and_group_reads(database: &TestDatabase) {
     drop(
-        StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
-            .unwrap(),
+        StartupDatabaseConnection::establish_for_test(
+            database.database_url(),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
     );
     let seed_sql = current_catalog::sql()
         .replace("logical-target", "retained-physical")
@@ -356,7 +359,10 @@ async fn assert_user_request_reads(database: &TestDatabase) {
         a_page.items[0].record.request_id,
         "00000000-0000-0000-0000-000000001001"
     );
-    assert_eq!(a_page.items[0].display.api_key_name, "a-key");
+    assert_eq!(
+        a_page.items[0].display.api_key_name.as_deref(),
+        Some("a-key")
+    );
     assert_eq!(a_page.items[0].data.primary_input_tokens, 15);
     assert_eq!(a_page.items[0].data.primary_wallet_amount_picos, 100);
     assert_eq!(
@@ -702,7 +708,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(retained.display.api_key_name, "a-key");
+    assert_eq!(retained.display.api_key_name.as_deref(), Some("a-key"));
     assert_eq!(
         retained.display.physical_model_name.as_deref(),
         Some("retained-physical")

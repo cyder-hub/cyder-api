@@ -179,8 +179,8 @@ pub async fn insert(
         graph.record.request_id =
             RequestRecordId::parse(format!("00000000-0000-0000-0000-{record:012}")).unwrap();
         graph.record.user_id = FactId::try_new(user).unwrap();
-        graph.record.api_key_id = FactId::try_new(key).unwrap();
-        graph.record.api_key_credential_id = FactId::try_new(credential).unwrap();
+        graph.record.api_key_id = Some(FactId::try_new(key).unwrap());
+        graph.record.api_key_credential_id = Some(FactId::try_new(credential).unwrap());
         graph.record.model_version_id = Some(FactId::try_new(version).unwrap());
         graph.record.requested_model_name = Some(
             if index == 0 {

@@ -47,7 +47,7 @@ test("Settings and legacy deep links stay guarded and cancel route-bound reauthe
       new RegExp(`name:\\s*RouteName\\.${name}[\\s\\S]*redirect:\\s*\\{ name:\\s*RouteName\\.Settings, hash:\\s*"#${hash}" \\}`),
     );
   }
-  assert.match(page, /\["#security", "#model-diagnostics", "#user-key-policy", "#fx-rate", "#portable-config", "#performance-logs"\]\.includes\(route\.hash\)/);
+  assert.match(page, /\["#security", "#user-key-policy", "#fx-rate", "#portable-config", "#performance-logs"\]\.includes\(route\.hash\)/);
   assert.match(page, /watch\(\(\) => route\.hash, revealSection\)/);
   assert.match(dialog, /\(\) => route\.fullPath,[\s\S]*if \(resolvePrompt\) finish\(false\)/);
   assert.match(dialog, /onBeforeUnmount\([\s\S]*unregisterPresenter\?\.\(\)[\s\S]*finish\(false\)/);

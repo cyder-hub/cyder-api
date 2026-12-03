@@ -172,7 +172,7 @@ mod tests {
     async fn performance_logs_admin_only_gzip_headers_and_body_drop_own_cleanup() {
         let database = TestDatabase::new_sqlite_default("performance-export-http.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish(
+            StartupDatabaseConnection::establish_for_test(
                 database.database_url(),
                 std::time::Duration::from_secs(5),
             )

@@ -15,20 +15,22 @@ use std::{sync::Arc, time::Duration};
 
 #[tokio::test]
 async fn all_modes_require_one_eligible_fx_even_for_same_currency_or_missing_optional_price() {
-    let db = TestDatabase::new_sqlite_default("dispatch-no-fx.sqlite").await;
+    const AT: i64 = 1_900_000_000_000;
+    let db = TestDatabase::new_sqlite_default("dispatch-ineligible-fx.sqlite").await;
     card(&db, "USD", 20).await;
     let _ = account(&db, "OPEN", 100).await;
-    let control = Fx::control(&db).await.unwrap();
-    Fx::toggle(
-        &db,
-        control.pair(),
-        false,
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
+    let latest = seed_fx(&db, AT + 1).await;
+    assert_eq!(latest.effective_at(), AT + 1);
+    assert_eq!(
+        Fx::effective_at(&db, AT)
+            .await
+            .unwrap()
+            .unwrap()
+            .candidate(),
+        &FxFactCandidate::preset()
+    );
     let state = TestAppStateBuilder::new(db.clone())
-        .fx_clock(Arc::new(|| 1_900_000_000_000))
+        .fx_clock(Arc::new(|| AT))
         .build()
         .await;
     for mode in AccountingMode::ALL {
@@ -39,8 +41,8 @@ async fn all_modes_require_one_eligible_fx_even_for_same_currency_or_missing_opt
         )
         .await
         .err()
-        .expect("no FX must reject");
-        assert_eq!(failure.kind, BillingPreflightFailureKind::GlobalFxMissing);
+        .expect("a rolled-back clock must reject even with an older effective preset");
+        assert_eq!(failure.kind, BillingPreflightFailureKind::FxIntegrity);
         if !mode.requires_wallet() {
             assert_eq!(
                 resolve_dispatch_accounting_context(
@@ -52,7 +54,7 @@ async fn all_modes_require_one_eligible_fx_even_for_same_currency_or_missing_opt
                 .err()
                 .unwrap()
                 .kind,
-                BillingPreflightFailureKind::GlobalFxMissing
+                BillingPreflightFailureKind::FxIntegrity
             );
         }
     }

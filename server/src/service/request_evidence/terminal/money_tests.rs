@@ -17,12 +17,12 @@ fn facts(request_id: &str) -> RequestRecordInput {
     RequestRecordInput {
         request_id: RequestRecordId::parse(request_id).unwrap(),
         client_request_id: start.client_request_id,
-        api_key: ApiKeySnapshot {
+        api_key: Some(ApiKeySnapshot {
             id: 50,
             credential_id: 52,
             name: "synthetic".into(),
             key_mask: "cyder****test".into(),
-        },
+        }),
         client_ip: start.client_ip,
         operation: start.operation,
         downstream_protocol: start.downstream_protocol,

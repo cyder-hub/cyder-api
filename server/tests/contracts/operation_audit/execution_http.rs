@@ -1,8 +1,6 @@
 use super::*;
 use axum::Json;
-use diesel::{
-    Connection, QueryableByName, RunQueryDsl, connection::SimpleConnection, sql_types::Text,
-};
+use diesel::{Connection, QueryableByName, RunQueryDsl, sql_types::Text};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(QueryableByName)]
@@ -17,12 +15,6 @@ fn rows(url: &str, sql: &str) -> Vec<String> {
         .into_iter()
         .map(|row| row.value)
         .collect()
-}
-fn execute(url: &str, sql: &str) {
-    diesel::SqliteConnection::establish(url)
-        .unwrap()
-        .batch_execute(sql)
-        .unwrap();
 }
 // Full rows of the actual immutable source/financial tables, including nulls
 // and binary evidence. Only isolated fixture-derived projections are repaired.
@@ -44,7 +36,6 @@ pub(super) async fn contract(
     state: &Arc<AppState>,
     database: &Arc<DatabaseRuntime>,
     url: &str,
-    admin: &str,
     manager: &str,
     ordinary: &str,
     owner: i64,
@@ -93,30 +84,6 @@ pub(super) async fn contract(
     )
     .await;
     let kid = issued["key"]["id"].as_i64().unwrap();
-    let settings_path = "/api/admin/model-diagnostics/settings";
-    let (settings_status, settings_response) = send(
-        router,
-        request(Method::GET, settings_path, Some(admin), None),
-    )
-    .await;
-    assert_eq!(settings_status, StatusCode::OK, "{settings_response}");
-    let current = settings_response["data"].clone();
-    let (manager_read, manager_settings) = send(
-        router,
-        request(Method::GET, settings_path, Some(manager), None),
-    )
-    .await;
-    assert_eq!(manager_read, StatusCode::OK, "{manager_settings}");
-    assert_eq!(manager_settings["data"], current);
-    assert_eq!(
-        send(
-            router,
-            request(Method::GET, settings_path, Some(ordinary), None)
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
     for path in [
         format!("/api/admin/user/{owner}/keys"),
         format!("/api/admin/user/{owner}/keys/{kid}"),
@@ -130,60 +97,8 @@ pub(super) async fn contract(
         );
     }
 
-    let selector = json!({"expected_revision":current["revision"],"default_api_key_id":kid});
-    assert_eq!(
-        send(
-            router,
-            request(
-                Method::PUT,
-                settings_path,
-                Some(manager),
-                Some(selector.clone())
-            )
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    provider::assert_no_logs(url);
-    execute(
-        url,
-        "CREATE TRIGGER diagnostic_settings_insert_fault BEFORE INSERT ON system_setting WHEN NEW.setting_key='diagnostic.consumer_key_id' BEGIN SELECT RAISE(ABORT,'synthetic settings write failure'); END; CREATE TRIGGER diagnostic_settings_update_fault BEFORE UPDATE ON system_setting WHEN NEW.setting_key='diagnostic.consumer_key_id' BEGIN SELECT RAISE(ABORT,'synthetic settings write failure'); END;",
-    );
-    assert_ne!(
-        send(
-            router,
-            request(
-                Method::PUT,
-                settings_path,
-                Some(admin),
-                Some(selector.clone())
-            )
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    execute(
-        url,
-        "DROP TRIGGER diagnostic_settings_insert_fault; DROP TRIGGER diagnostic_settings_update_fault;",
-    );
-    assert_eq!(
-        send(
-            router,
-            request(Method::GET, settings_path, Some(admin), None)
-        )
-        .await
-        .1["data"],
-        current
-    );
-    provider::assert_no_logs(url);
-    let selected = call(router, admin, Method::PUT, settings_path, selector).await;
-    assert_eq!(selected["default_api_key_id"], kid);
-    assert_eq!(
-        selected["revision"].as_i64().unwrap(),
-        current["revision"].as_i64().unwrap() + 1
-    );
+    let me = call(router, manager, Method::GET, "/api/me", Value::Null).await;
+    let manager_id = me["user_id"].as_i64().unwrap();
     let plan_path = format!("/api/admin/provider/{pid}/diagnostics/plan");
     let mut plan_body = json!({"intent":"PREVIEW","entry_kind":"MODEL_QUICK","model_id":mid,"provider_credential_id":cid});
     let calls_before_prepare = calls.load(Ordering::SeqCst);
@@ -212,7 +127,7 @@ pub(super) async fn contract(
     // while independent operation log storage is unavailable.
     state.flush_request_records().await;
     let source_before = source_snapshot(url);
-    let before_requests=rows(url,&format!("SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record WHERE provider_id={pid} AND user_id={owner}"))[0].parse::<i64>().unwrap();
+    let before_requests=rows(url,&format!("SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record WHERE provider_id={pid} AND user_id={manager_id}"))[0].parse::<i64>().unwrap();
     assert_eq!(
         send(
             router,
@@ -235,13 +150,13 @@ pub(super) async fn contract(
     let saved_requests = rows(
         url,
         &format!(
-            "SELECT request_id AS value FROM request_record WHERE provider_id={pid} AND user_id={owner} ORDER BY record_id"
+            "SELECT request_id AS value FROM request_record WHERE provider_id={pid} AND user_id={manager_id} ORDER BY record_id"
         ),
     );
     assert_eq!(
         saved_requests.len() as i64,
         before_requests + 2,
-        "formal/check calls retain actual consumer-owned facts"
+        "formal/check calls retain actual management actor facts"
     );
     assert_eq!(
         result["result"]["persistence_statuses"],
@@ -252,7 +167,7 @@ pub(super) async fn contract(
         rows(
             url,
             &format!(
-                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id={pid} AND r.user_id={owner} AND d.request_transform_status='PASSTHROUGH' AND d.response_transform_status='PASSTHROUGH'"
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id={pid} AND r.user_id={manager_id} AND d.request_transform_status='PASSTHROUGH' AND d.response_transform_status='PASSTHROUGH'"
             )
         ),
         ["2"],
@@ -262,7 +177,7 @@ pub(super) async fn contract(
         rows(
             url,
             &format!(
-                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record WHERE provider_id={pid} AND user_id={owner} AND request_source='ADMIN_DIAGNOSTIC'"
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record WHERE provider_id={pid} AND user_id={manager_id} AND api_key_id IS NULL AND api_key_credential_id IS NULL AND request_source='ADMIN_DIAGNOSTIC'"
             )
         ),
         ["2"]

@@ -69,7 +69,7 @@ fn submission_with_terminal_receipt(
         terminal_stage,
         true,
     );
-    completion.set_terminal(input.terminal());
+    completion.set_terminal(&input);
     (
         EvidenceSubmission::with_resources(sequence, input, Vec::new(), Some(completion)),
         RequestCompletionReceiver::new(receiver),
@@ -403,8 +403,8 @@ async fn completion_receipt_distinguishes_existing_failure_and_worker_panic_with
             receipt.cost.applicability,
             RequestCompletionCostApplicability::Applicable
         );
-        assert_eq!(receipt.cost.currency.as_ref().unwrap().as_str(), "USD");
-        assert_eq!(receipt.cost.amount_picos.unwrap().get(), 0);
+        assert_eq!(receipt.cost.known_totals[0].currency.as_str(), "USD");
+        assert_eq!(receipt.cost.known_totals[0].amount_picos.get(), 0);
         assert_eq!(
             receipt.cost.completeness,
             cyder_domain::model_diagnostics::CostCompleteness::Complete

@@ -111,6 +111,7 @@ async fn missing_binding_card_and_timeout_are_strict_only_for_wallet_policies() 
                 target(mode, binding),
                 100,
                 deadline,
+                false,
             )
             .await;
             if mode.requires_wallet() {
@@ -138,6 +139,7 @@ async fn non_wallet_valuation_does_not_read_wallet_fx_even_when_its_store_is_una
             target(mode, Some(100)),
             100,
             Instant::now() + Duration::from_secs(1),
+            false,
         )
         .await
         .unwrap();
@@ -155,6 +157,7 @@ async fn non_wallet_valuation_does_not_read_wallet_fx_even_when_its_store_is_una
         target(AccountingMode::WalletOnly, Some(100)),
         100,
         Instant::now() + Duration::from_secs(1),
+        false,
     )
     .await
     .unwrap();
@@ -173,6 +176,7 @@ async fn missing_effective_price_retains_its_next_boundary_for_non_wallet_refres
         target(AccountingMode::CostOnly, Some(100)),
         100,
         Instant::now() + Duration::from_secs(1),
+        false,
     )
     .await
     .unwrap();
@@ -187,6 +191,7 @@ async fn missing_effective_price_retains_its_next_boundary_for_non_wallet_refres
         target(AccountingMode::CostOnly, Some(100)),
         500,
         Instant::now() + Duration::from_secs(1),
+        false,
     )
     .await
     .unwrap();
@@ -197,6 +202,7 @@ async fn missing_effective_price_retains_its_next_boundary_for_non_wallet_refres
         target(AccountingMode::WalletAndCost, Some(100)),
         100,
         Instant::now() + Duration::from_secs(1),
+        false,
     )
     .await;
     assert_eq!(
@@ -217,6 +223,7 @@ async fn invalid_component_identity_never_becomes_a_lenient_price_failure() {
         target,
         100,
         Instant::now() + Duration::from_secs(1),
+        false,
     )
     .await;
     assert_eq!(

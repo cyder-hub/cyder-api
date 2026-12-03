@@ -1,4 +1,5 @@
 //! Bounded catalog queries shared by the two synchronous startup connections.
+use cyder_domain::fx::FxRateFact;
 use diesel::{
     PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::SimpleConnection,
@@ -97,6 +98,24 @@ impl Connection<'_> {
         if inserted != 1 {
             return Err(BootstrapError::Settings);
         }
+        Ok(())
+    }
+
+    pub fn seed_preset_fx(&mut self, fact: &FxRateFact) -> Result<()> {
+        let row = crate::fx_rate::FxRateFactRow::from(fact);
+        let query = diesel::sql_query(
+            "INSERT INTO fx_rate_fact(id,quote_currency,rate_numerator,rate_denominator,source,provider_date,manual_reason,effective_at) VALUES($1,$2,$3,$4,$5,NULL,NULL,$6)",
+        )
+        .bind::<BigInt, _>(row.id)
+        .bind::<Text, _>(row.quote_currency)
+        .bind::<BigInt, _>(row.rate_numerator)
+        .bind::<BigInt, _>(row.rate_denominator)
+        .bind::<Text, _>(row.source)
+        .bind::<BigInt, _>(row.effective_at);
+        match self {
+            Self::Sqlite(conn) => query.execute(*conn),
+            Self::Postgres(conn) => query.execute(*conn),
+        }?;
         Ok(())
     }
 }

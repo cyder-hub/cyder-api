@@ -26,7 +26,7 @@ const PREVIEW: &str = "/me/sensitive-content/preview";
 async fn fixture(name: &str) -> (TestDatabase, Arc<AppState>, String) {
     let database = TestDatabase::new_sqlite_default(name).await;
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             database.database_url(),
             Duration::from_secs(5),
         )

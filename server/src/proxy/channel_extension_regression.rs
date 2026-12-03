@@ -2209,7 +2209,7 @@ async fn native_key_owner_group_reaches_the_channel_exactly_once() {
         .assert_native_terminal(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let request = fixture.request_summary(&request_id).await;
-    assert_eq!(request.record.api_key_id, fixture.downstream_key_id());
+    assert_eq!(request.record.api_key_id, Some(fixture.downstream_key_id()));
     assert_eq!(request.record.request_id, request_id);
     let page = cyder_database::query::RequestQueryRepository::list_cursor(
         fixture.database(),
@@ -2225,7 +2225,7 @@ async fn native_key_owner_group_reaches_the_channel_exactly_once() {
         page.items
             .iter()
             .any(|item| item.record.request_id == request_id
-                && item.record.api_key_id == fixture.downstream_key_id()),
+                && item.record.api_key_id == Some(fixture.downstream_key_id())),
         "the granted Key request must be listed"
     );
     upstream.stop().await;

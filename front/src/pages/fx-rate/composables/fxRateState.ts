@@ -1,4 +1,5 @@
 import type {
+  FxRateFact,
   FxRateStatus,
   FxStatePair,
   FxSourceHealth,
@@ -144,7 +145,7 @@ export function formatFxDecimal(
   return `${negative ? "-" : ""}${whole}${fraction ? `.${fraction}` : ""}${truncated ? "…" : ""}`;
 }
 
-export function fxSourceLabelKey(source: "ECB" | "MANUAL"): `fxRatePage.sources.${"ECB" | "MANUAL"}` {
+export function fxSourceLabelKey(source: FxRateFact["source"]): `fxRatePage.sources.${FxRateFact["source"]}` {
   return `fxRatePage.sources.${source}`;
 }
 

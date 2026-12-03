@@ -232,7 +232,10 @@ async fn ollama_cloud_all_24_conversation_cells_keep_wire_and_commit_one_native_
                     Some(fixture.requested_model())
                 );
                 assert_eq!(saved.record.user_id.get(), fixture.downstream_user_id());
-                assert_eq!(saved.record.api_key_id.get(), fixture.downstream_key_id());
+                assert_eq!(
+                    saved.record.api_key_id.unwrap().get(),
+                    fixture.downstream_key_id()
+                );
                 assert_eq!(saved.data.primary_input_tokens.get(), 2);
                 assert_eq!(saved.data.primary_cache_read_input_tokens.get(), 1);
                 assert_eq!(saved.data.primary_uncached_input_tokens.get(), 1);

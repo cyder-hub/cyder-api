@@ -13,7 +13,7 @@ const calls=[];
 const upstream=createServer((req,res)=>{calls.push({method:req.method,path:req.url});res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({code:true,data:{unlimited_quota:false,total_available:'1.0000000000000000000000000001'}}));});
 await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));let app, page;
 try {
- app=await productionConsole();const {actors,access}=await nativeAccounts(app);
+ app=await productionConsole();const {actors,access}=await nativeAccounts(app, { managerBalanceMicros: 0 });
  const provider=app.ok(await app.api('POST','/api/admin/provider',{name:'Synthetic detail A',provider_key:'synthetic-detail-a',channel_type:'NEW_API',channel_config:{channel_type:'NEW_API',config:{base_url:`http://127.0.0.1:${upstream.address().port}/prefix/`,use_proxy:false,generation_api_policy:{default_api:'chat_completions',disabled_apis:['responses']}}}},access.manager),'detail provider');
  const go=app.ok(await app.api('POST','/api/admin/provider',{name:'Synthetic detail B',provider_key:'synthetic-detail-b',channel_type:'OPENCODE_GO',channel_config:{channel_type:'OPENCODE_GO',config:{base_url_override:null,use_proxy:true,generation_api_policy:{default_api:'messages',disabled_apis:[]},options:{fixed_session_id:'saved-visible-fixed-session'}}}},access.manager),'Go saved config');
  const models=[];for(let i=1;i<=101;i++)models.push(app.ok(await app.api('POST','/api/admin/model',{provider_id:provider.id,public_name:`detail-${i}`,upstream_model_name:`synthetic-${i}`,capabilities:['CONVERSATION'],is_enabled:true,direct_access_enabled:true,billing_profiles:[{scene:'CONVERSATION',accounting_mode:'COST_ONLY',rate_card_id:null}]},access.manager),'finite model'));

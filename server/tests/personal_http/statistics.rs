@@ -45,8 +45,8 @@ async fn cancelled(database: &DatabaseRuntime, key_id: i64, at: i64) {
     graph.artifacts.clear();
     let root = &mut graph.record;
     root.user_id = FactId::try_new(key.user_id).unwrap();
-    root.api_key_id = FactId::try_new(key.id).unwrap();
-    root.api_key_credential_id = FactId::try_new(key.credential_id).unwrap();
+    root.api_key_id = Some(FactId::try_new(key.id).unwrap());
+    root.api_key_credential_id = Some(FactId::try_new(key.credential_id).unwrap());
     root.provider_id = None;
     root.provider_version_id = None;
     root.provider_credential_id = None;

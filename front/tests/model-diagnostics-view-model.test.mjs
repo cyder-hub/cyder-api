@@ -90,7 +90,7 @@ test("received execution, successful transport, failed assertion and failed pers
   const facts = diagnosticResultFacts("FAILED", {
     assertion_status: "FAILED", request_statuses: ["SUCCESS"],
     persistence_statuses: ["FAILED"], billing_confirmed: false,
-    known_costs: [{ currency: "USD", amount_picos: "1" }], unknown_cost_request_count: 1,
+    known_costs: [], cost_status: "UNKNOWN", unknown_cost_request_count: 1,
     request_ids: ["record-1"],
   });
   assert.equal(facts.receipt, "RECEIVED");
@@ -99,7 +99,8 @@ test("received execution, successful transport, failed assertion and failed pers
   assert.deepEqual(facts.persistenceStatuses, ["FAILED"]);
   assert.equal(facts.billing, "UNCONFIRMED");
   assert.equal(facts.dispatch, "UNKNOWN");
-  assert.deepEqual(facts.knownCosts, ["USD 0.000000000001"]);
+  assert.deepEqual(facts.knownCosts, []);
+  assert.equal(facts.costStatus, "UNKNOWN");
   assert.equal(facts.unknownCostRequestCount, 1);
 });
 
@@ -135,7 +136,7 @@ test("explicit zero, exact currencies, repeated record links and closed unknown 
     assertion_status: "PASSED", request_statuses: ["SUCCESS", "FUTURE"],
     persistence_statuses: ["INSERTED", "ALREADY_PERSISTED", "FUTURE"], billing_confirmed: true,
     known_costs: [{ currency: "USD", amount_picos: "0" }, { currency: "CNY", amount_picos: "900719925474099300000" }],
-    unknown_cost_request_count: 0, input_tokens: 0, output_tokens: null, elapsed_ms: 0,
+    cost_status: "COMPLETE", unknown_cost_request_count: 0, input_tokens: 0, output_tokens: null, elapsed_ms: 0,
     request_ids: ["a", "a", "", "b"],
   });
   assert.deepEqual(facts.knownCosts, ["USD 0", "CNY 900719925.4740993"]);
@@ -144,4 +145,15 @@ test("explicit zero, exact currencies, repeated record links and closed unknown 
   assert.deepEqual(facts.requestStatuses, ["SUCCESS", "UNKNOWN"]);
   assert.deepEqual(facts.persistenceStatuses, ["INSERTED", "ALREADY_PERSISTED", "UNKNOWN"]);
   assert.equal(facts.billing, "CONFIRMED");
+});
+
+test("waived costs round-trip the saved reasons without adding unknown requests", () => {
+  const facts = diagnosticResultFacts("SUCCEEDED", {
+    cost_status: "NOT_BILLABLE", cost_exemptions: ["COST_DISABLED", "NO_EFFECTIVE_RATE_CARD"],
+    known_costs: [], unknown_cost_request_count: 0, billing_confirmed: true,
+  });
+  assert.equal(facts.costStatus, "NOT_BILLABLE");
+  assert.deepEqual(facts.costExemptions, ["COST_DISABLED", "NO_EFFECTIVE_RATE_CARD"]);
+  assert.equal(facts.unknownCostRequestCount, 0);
+  assert.deepEqual(facts.knownCosts, []);
 });

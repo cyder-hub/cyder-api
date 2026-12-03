@@ -384,7 +384,9 @@ pub(super) fn apply_lookups(
                 value.reference,
                 AssociationReference::Root | AssociationReference::Related
             )
-            && permitted(value, scope)
+            && (permitted(value, scope)
+                || value.target.kind == TargetKind::DiagnosticSettings
+                    && scope.reader().role() == cyder_domain::user::UserRole::Admin)
         {
             value.available = true;
             value.href = root_href(value.target, None, scope);
@@ -426,7 +428,7 @@ fn root_href(
         TargetKind::UserKey => format!("user/{}", owner?),
         TargetKind::UserGroup | TargetKind::GroupPolicy => "user-groups".into(),
         TargetKind::KeyPolicy => "settings#user-key-policy".into(),
-        TargetKind::DiagnosticSettings => "settings#model-diagnostics".into(),
+        TargetKind::DiagnosticSettings => return None,
         TargetKind::ModelBatch => "model".into(),
     };
     Some(format!("/app/admin/{path}"))

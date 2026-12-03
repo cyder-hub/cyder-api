@@ -116,11 +116,16 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
     let app_state = create_test_app_state(database.clone()).await;
     let (status, empty) = send_direct(&app_state, Method::GET, "/fx-rates/status", None).await;
     assert_eq!(status, StatusCode::OK, "{empty}");
-    assert_eq!(empty["data"]["health"], "MISSING");
+    assert_eq!(empty["data"]["health"], "NOT_REFRESHED");
     assert_eq!(empty["data"]["automatic_enabled"], true);
-    assert!(empty["data"]["current_fact_id"].is_null());
+    let preset = empty["data"]["current_fact_id"].as_i64().unwrap();
     assert!(empty["data"]["last_success_at"].is_null());
-    let manual = json!({"expected_revision":0,"expected_fact_id":null,"rate_picos":"7250000000000","reason":"  private operator evidence  "});
+    let (_, current) = send_direct(&app_state, Method::GET, "/fx-rates/current", None).await;
+    assert_eq!(current["data"]["current"]["id"], preset);
+    assert_eq!(current["data"]["current"]["source"], "PRESET");
+    assert_eq!(current["data"]["current"]["rate_numerator"], "72691");
+    assert_eq!(current["data"]["current"]["rate_denominator"], "10907");
+    let manual = json!({"expected_revision":0,"expected_fact_id":preset,"rate_picos":"7250000000000","reason":"  private operator evidence  "});
     let (status, saved) = send_direct(
         &app_state,
         Method::POST,
@@ -187,8 +192,10 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
         None,
     )
     .await;
-    assert_eq!(page2["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page2["data"]["items"].as_array().unwrap().len(), 2);
     assert_eq!(page2["data"]["items"][0]["id"], first);
+    assert_eq!(page2["data"]["items"][1]["id"], preset);
+    assert_eq!(page2["data"]["items"][1]["source"], "PRESET");
     assert!(page2["data"]["next_cursor_id"].is_null());
     let (_, current) = send_direct(&app_state, Method::GET, "/fx-rates/current", None).await;
     assert_eq!(current["data"]["current"]["id"], third);
@@ -277,11 +284,13 @@ async fn fx_manual_optional_unicode_reason_and_explicit_nullable_state_pair_are_
     )
     .await;
     let app_state = create_test_app_state(database.clone()).await;
+    let (_, initial) = send_direct(&app_state, Method::GET, "/fx-rates/status", None).await;
+    let preset = initial["data"]["current_fact_id"].as_i64().unwrap();
     let (status, off) = send_direct(
         &app_state,
         Method::PUT,
         "/fx-rates/automatic-source",
-        Some(json!({"expected_revision":0,"expected_fact_id":null,"enabled":false})),
+        Some(json!({"expected_revision":0,"expected_fact_id":preset,"enabled":false})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{off}");
@@ -307,7 +316,7 @@ async fn fx_manual_optional_unicode_reason_and_explicit_nullable_state_pair_are_
             StatusCode::BAD_REQUEST
         );
     }
-    let base = json!({"expected_revision":1,"expected_fact_id":null,"rate_picos":"1"});
+    let base = json!({"expected_revision":1,"expected_fact_id":preset,"rate_picos":"1"});
     let (status, saved) = send_direct(
         &app_state,
         Method::POST,
@@ -355,7 +364,7 @@ async fn fx_manual_optional_unicode_reason_and_explicit_nullable_state_pair_are_
         assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
     }
     let (_, page) = send_direct(&app_state, Method::GET, "/fx-rates/facts", None).await;
-    assert_eq!(page["data"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["data"]["items"].as_array().unwrap().len(), 3);
     app_state.evidence_writer().close_and_drain().await;
     database.runtime().close_and_drain().await;
 }
@@ -366,7 +375,7 @@ async fn manager_fx_route_enforces_auth_no_store_and_web_security() {
         crate::service::admin::model::audit_tests::current_database("fx-manager-security.sqlite")
             .await;
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             database.database_url(),
             std::time::Duration::from_secs(5),
         )

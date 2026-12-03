@@ -1,5 +1,6 @@
-//! Fresh-base SQL fixtures; no historical bootstrap, schema or statistics boundary.
+//! Test connections for immutable base DDL and the current startup path.
 
+use diesel::migration::MigrationConnection;
 use diesel::{
     Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::SimpleConnection, sql_types::Text,
@@ -9,15 +10,47 @@ pub fn initialize_sqlite(
     conn: &mut SqliteConnection,
     fault: super::BootstrapFailure,
 ) -> Result<bool, String> {
-    crate::bootstrap::initialize_sqlite(conn, std::time::Duration::from_secs(10), fault)
-        .map_err(|error| error.to_string())
+    initialize_sqlite_with_clock(conn, fault, || chrono::Utc::now().timestamp_millis())
+}
+
+pub fn initialize_sqlite_with_clock(
+    conn: &mut SqliteConnection,
+    fault: super::BootstrapFailure,
+    now: impl Fn() -> i64,
+) -> Result<bool, String> {
+    crate::bootstrap::initialize_sqlite(
+        conn,
+        std::time::Duration::from_secs(10),
+        &crate::bootstrap::PresetFxSeed {
+            ids: super::test_id_generator(),
+            now: &now,
+        },
+        fault,
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub fn initialize_postgres(
     conn: &mut PgConnection,
     fault: super::BootstrapFailure,
 ) -> Result<bool, String> {
-    crate::bootstrap::initialize_postgres(conn, fault).map_err(|error| error.to_string())
+    initialize_postgres_with_clock(conn, fault, || chrono::Utc::now().timestamp_millis())
+}
+
+pub fn initialize_postgres_with_clock(
+    conn: &mut PgConnection,
+    fault: super::BootstrapFailure,
+    now: impl Fn() -> i64,
+) -> Result<bool, String> {
+    crate::bootstrap::initialize_postgres(
+        conn,
+        &crate::bootstrap::PresetFxSeed {
+            ids: super::test_id_generator(),
+            now: &now,
+        },
+        fault,
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub const SQLITE_BASE: &str = include_str!("../../migrations/sqlite/2026-11-06-000000_base/up.sql");
@@ -54,14 +87,14 @@ pub fn open_sqlite_file() -> (tempfile::TempDir, SqliteConnection) {
 }
 
 impl Database {
-    pub fn sqlite() -> Self {
+    pub fn sqlite_base_ddl() -> Self {
         let mut db = Self::Sqlite(SqliteConnection::establish(":memory:").unwrap());
         db.execute("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
         db.execute(SQLITE_BASE);
         db
     }
 
-    pub fn postgres() -> Self {
+    pub fn postgres_base_ddl() -> Self {
         let url = std::env::var("CYDER_TEST_POSTGRES_URL")
             .expect("selected PostgreSQL contracts require CYDER_TEST_POSTGRES_URL");
         assert!(
@@ -111,6 +144,73 @@ impl Database {
         }
         .unwrap_or_else(|e| panic!("query failed: {e}\n{sql}"))
         .value
+    }
+
+    fn rows(&mut self, sql: &str) -> Vec<String> {
+        let result = match self {
+            Self::Sqlite(conn) => diesel::sql_query(sql).load::<TextRow>(conn),
+            Self::Postgres(conn) => diesel::sql_query(sql).load::<TextRow>(conn),
+        };
+        result
+            .unwrap_or_else(|e| panic!("query failed: {e}\n{sql}"))
+            .into_iter()
+            .map(|row| row.value)
+            .collect()
+    }
+
+    /// Install exactly the original registered schema on an owned, empty database.
+    pub fn install_registered_base(&mut self) {
+        self.execute(if self.is_postgres() {
+            "BEGIN"
+        } else {
+            "BEGIN IMMEDIATE"
+        });
+        match self {
+            Self::Sqlite(conn) => conn.setup().unwrap(),
+            Self::Postgres(conn) => conn.setup().unwrap(),
+        };
+        self.execute(if self.is_postgres() {
+            POSTGRES_BASE
+        } else {
+            SQLITE_BASE
+        });
+        self.execute(
+            "INSERT INTO __diesel_schema_migrations(version,run_on)
+               VALUES('20261106000000','2026-11-06 00:00:00');
+             INSERT INTO system_setting(setting_key,value_json,revision,updated_at) VALUES
+               ('user.max_keys_per_user','5',0,1),('user.default_group_id','null',0,1),
+               ('fx.automatic_enabled','true',0,1),('diagnostic.consumer_key_id','null',0,1);
+             COMMIT",
+        );
+    }
+
+    pub fn snapshot(&mut self) -> BusinessSnapshot {
+        snapshot_rows(self.is_postgres(), |sql| self.rows(sql))
+    }
+
+    /// Base-version evidence, including a committed nonzero debit and no-debit cost.
+    pub fn seed_legacy_diagnostics(&mut self) {
+        let binary = |digits: String| {
+            if self.is_postgres() {
+                format!("decode('{digits}','hex')")
+            } else {
+                format!("X'{digits}'")
+            }
+        };
+        let evidence = include_str!("legacy_diagnostics.sql")
+            .replace("FIXTURE_CIPHERTEXT", &binary("11".repeat(32)))
+            .replace("FIXTURE_NONCE", &binary("22".repeat(24)));
+        self.execute("BEGIN");
+        self.execute(&evidence);
+        self.execute(
+            "UPDATE system_setting SET value_json='50',revision=2,updated_at=71
+              WHERE setting_key='diagnostic.consumer_key_id';
+             UPDATE system_setting SET value_json='8',revision=1,updated_at=70
+              WHERE setting_key='user.max_keys_per_user';
+             UPDATE system_setting SET value_json='false',revision=3,updated_at=73
+              WHERE setting_key='fx.automatic_enabled';
+             COMMIT",
+        );
     }
 
     pub fn is_postgres(&self) -> bool {
@@ -248,34 +348,41 @@ pub fn verify_sqlite_restart(database: &TestDatabase) {
     assert!(!initialize_sqlite(&mut connection, super::BootstrapFailure::None).unwrap());
 }
 
-pub fn snapshot(database: &TestDatabase) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
-    let tables_sql = match database.backend() {
-        DatabaseBackendKind::Sqlite => {
-            "SELECT name AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations' ORDER BY name"
-        }
-        DatabaseBackendKind::Postgres => {
-            "SELECT table_name AS value FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND table_name<>'__diesel_schema_migrations' ORDER BY table_name"
-        }
+pub type BusinessSnapshot = BTreeMap<String, (Vec<String>, Vec<String>)>;
+
+pub fn snapshot(database: &TestDatabase) -> BusinessSnapshot {
+    snapshot_rows(database.backend() == DatabaseBackendKind::Postgres, |sql| {
+        rows(database, sql)
+    })
+}
+
+fn snapshot_rows(postgres: bool, mut rows: impl FnMut(&str) -> Vec<String>) -> BusinessSnapshot {
+    let tables_sql = if postgres {
+        "SELECT table_name AS value FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND table_name<>'__diesel_schema_migrations' ORDER BY table_name"
+    } else {
+        "SELECT name AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations' ORDER BY name"
     };
-    rows(database, tables_sql)
+    rows(tables_sql)
         .into_iter()
         .map(|table| {
             assert!(table.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'));
-            let columns_sql = match database.backend() {
-                DatabaseBackendKind::Sqlite => format!("SELECT name AS value FROM pragma_table_info('{table}') ORDER BY cid"),
-                DatabaseBackendKind::Postgres => format!("SELECT column_name AS value FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='{table}' ORDER BY ordinal_position"),
+            let columns_sql = if postgres {
+                format!("SELECT column_name AS value FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='{table}' ORDER BY ordinal_position")
+            } else {
+                format!("SELECT name AS value FROM pragma_table_info('{table}') ORDER BY cid")
             };
-            let columns = rows(database, &columns_sql);
+            let columns = rows(&columns_sql);
             assert!(!columns.is_empty(), "{table}");
             let encoded = columns.iter().map(|column| {
                 assert!(column.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'));
-                let quoted = match database.backend() {
-                    DatabaseBackendKind::Sqlite => format!("quote(\"{column}\")"),
-                    DatabaseBackendKind::Postgres => format!("quote_nullable(\"{column}\"::text)"),
+                let quoted = if postgres {
+                    format!("quote_nullable(\"{column}\"::text)")
+                } else {
+                    format!("quote(\"{column}\")")
                 };
                 format!("length({quoted}) || ':' || {quoted}")
             }).collect::<Vec<_>>();
-            let mut values = rows(database, &format!("SELECT {} AS value FROM \"{table}\"", encoded.join(" || ")));
+            let mut values = rows(&format!("SELECT {} AS value FROM \"{table}\"", encoded.join(" || ")));
             values.sort();
             (table, (columns, values))
         })

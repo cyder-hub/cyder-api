@@ -25,12 +25,12 @@ pub struct RequestRoot {
     #[diesel(sql_type = BigInt)]
     #[serde(serialize_with = "exact")]
     pub user_id: i64,
-    #[diesel(sql_type = BigInt)]
-    #[serde(serialize_with = "exact")]
-    pub api_key_id: i64,
-    #[diesel(sql_type = BigInt)]
-    #[serde(serialize_with = "exact")]
-    pub api_key_credential_id: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    #[serde(serialize_with = "exact_optional")]
+    pub api_key_id: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    #[serde(serialize_with = "exact_optional")]
+    pub api_key_credential_id: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
     #[serde(serialize_with = "exact_optional")]
     pub logical_model_id: Option<i64>,
@@ -231,10 +231,10 @@ pub struct RequestToolSummary {
 pub struct RequestDisplay {
     #[diesel(sql_type = Text)]
     pub user_name: String,
-    #[diesel(sql_type = Text)]
-    pub api_key_name: String,
-    #[diesel(sql_type = Text)]
-    pub api_key_mask: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    pub api_key_name: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    pub api_key_mask: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     pub provider_name: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]

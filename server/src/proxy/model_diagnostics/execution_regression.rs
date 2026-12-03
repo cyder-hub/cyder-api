@@ -56,6 +56,7 @@ async fn collection_failure_is_observational_but_real_writer_failure_remains_unc
         }
         let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
             Arc::clone(fixture.app_state()),
+            DiagnosticActor::for_test(fixture.downstream_user_id()),
             credential,
             DiagnosticRequestCancellation::new(),
         )
@@ -113,7 +114,8 @@ async fn collection_failure_is_observational_but_real_writer_failure_remains_unc
             let data = &saved.input().data;
             assert_eq!(data.request_transform_status, TransformStatus::Passthrough);
             assert_eq!(data.response_transform_status, TransformStatus::Passthrough);
-            assert_eq!(data.primary_wallet_amount_picos.get(), 6_000_000);
+            assert_eq!(data.primary_wallet_amount_picos.get(), 0);
+            assert_eq!(data.primary_amount_picos.get(), 6_000_000);
             let diagnostic = data.diagnostic_json.as_ref().unwrap();
             for side in [&diagnostic.request, &diagnostic.response] {
                 assert_eq!(
@@ -131,19 +133,11 @@ async fn collection_failure_is_observational_but_real_writer_failure_remains_unc
         )
         .await
         .unwrap();
-        let debits: Vec<_> = ledger
-            .items
-            .iter()
-            .filter(|row| row.request_id.as_deref() == Some(result.request_ids[0].as_str()))
-            .map(|row| row.amount_picos)
-            .collect();
-        assert_eq!(
-            debits,
-            if writer_failure {
-                vec![]
-            } else {
-                vec![-6_000_000]
-            }
+        assert!(
+            ledger
+                .items
+                .iter()
+                .all(|row| row.kind != cyder_domain::credit::CreditTransactionKind::CostDebit)
         );
         assert_eq!(
             cyder_database::user::UserRepository::get(
@@ -155,7 +149,7 @@ async fn collection_failure_is_observational_but_real_writer_failure_remains_unc
             .wallet
             .amounts()
             .available(),
-            before - if writer_failure { 0 } else { 6_000_000 }
+            before
         );
         assert_eq!(
             fixture

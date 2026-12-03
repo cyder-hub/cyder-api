@@ -29,13 +29,13 @@ export async function management({ app, page, actors, messages: m, provider, mod
       await page.navigate("/app/admin/user");
       await page.wait("location.pathname === '/app/admin/user' && document.body.textContent.includes('User groups')", "manager unified route lands on user groups");
       assert.equal(page.requests.slice(before).some(({ url }) => /^\/api\/admin\/user(?:[/?]|$)/.test(new URL(url).pathname)), false);
-      for (const [method, path, body] of [["GET", "/api/admin/user/"], ["GET", "/api/admin/user/defaults"], ["GET", "/api/admin/performance-logs/status"], ["PUT", "/api/admin/model-diagnostics/settings", { consumer_key_id: null, expected_revision: 0 }]]) {
+      for (const [method, path, body] of [["GET", "/api/admin/user/"], ["GET", "/api/admin/user/defaults"], ["GET", "/api/admin/performance-logs/status"]]) {
         assert.equal((await app.api(method, path, body, manager.access)).status, 403, `closed manager permission ${path}`);
       }
     }
     await page.navigate("/app/account"); await page.logout();
   }
-  report.checks.push("admin/manager native management reads at both widths; manager account and diagnostic selection permissions denied before dispatch");
+  report.checks.push("admin/manager native management reads at both widths; manager account-governance routes denied before dispatch");
 
   await page.viewport(1440, 1000);
   await page.login(manager.name, manager.password);

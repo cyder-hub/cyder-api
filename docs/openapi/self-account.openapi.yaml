@@ -292,7 +292,7 @@ paths:
         - { name: api_key_id, in: query, description: Historical Key filter; still constrained to the authenticated User and includes revoked Keys., schema: { type: integer, format: int64, minimum: 1 } }
         - { name: logical_model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: status, in: query, schema: { type: string, enum: [SUCCESS, ERROR, CANCELLED] } }
-        - { name: request_source, in: query, schema: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] } }
+        - { name: request_source, in: query, schema: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }, description: "Personal records contain STANDARD requests. Selecting ADMIN_DIAGNOSTIC returns an empty page." }
         - { name: operation, in: query, schema: { type: string, enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS] } }
         - { name: downstream_protocol, in: query, schema: { type: string, enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI] } }
         - { name: received_at_from, in: query, schema: { type: integer, format: int64, minimum: 0 } }
@@ -944,7 +944,7 @@ components:
             - { type: string }
         operation: { type: string }
         downstream_protocol: { type: string }
-        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        request_source: { type: string, const: STANDARD }
         status: { type: string, enum: [SUCCESS, ERROR, CANCELLED] }
         error:
           anyOf:
@@ -1600,6 +1600,7 @@ components:
           format: int64
           minimum: 0
         request_id:
+          description: A linked ordinary request is navigable. A historical diagnostic debit retains its original ledger values and has a null request ID in this view.
           anyOf:
             - type: string
               format: uuid

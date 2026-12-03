@@ -64,8 +64,11 @@ async fn send(
 async fn state() -> (TestDatabase, Arc<AppState>) {
     let database = TestDatabase::new_sqlite_default("user-group-controller.sqlite").await;
     drop(
-        StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
-            .unwrap(),
+        StartupDatabaseConnection::establish_for_test(
+            database.database_url(),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
     );
     let state = create_test_app_state(database.clone()).await;
     (database, state)

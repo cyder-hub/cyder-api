@@ -33,7 +33,7 @@ export interface SelfRecordSummary {
   logical_model_name: string | null;
   operation: string;
   downstream_protocol: string;
-  request_source: "STANDARD" | "ADMIN_DIAGNOSTIC";
+  request_source: "STANDARD";
   status: "SUCCESS" | "ERROR" | "CANCELLED";
   error: SelfRecordError | null;
   total_duration_ms: number;

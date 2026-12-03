@@ -151,7 +151,7 @@ async fn worker_ticks_immediately_then_daily_and_shutdown_cancels_sleep() {
     assert_eq!(calls.calls.load(Ordering::Acquire), 2);
     assert_eq!(
         Repository::list(&db, None, 200).await.unwrap().items.len(),
-        1,
+        2,
         "provider date alone does not create another fact"
     );
     cancel.cancel();
@@ -365,7 +365,7 @@ async fn two_instances_and_restart_reuse_current_value_without_persisted_fetch_h
     assert_eq!(result.state.current().unwrap().effective_at(), NOW);
     assert_eq!(
         Repository::list(&db, None, 200).await.unwrap().items.len(),
-        1
+        2
     );
     db.runtime().close_and_drain().await;
 }

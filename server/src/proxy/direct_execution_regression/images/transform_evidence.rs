@@ -576,12 +576,6 @@ async fn diagnostic_plan_observation_failure_preserves_real_target_proof_and_nat
         .await
         .unwrap();
     let credential_id = credentials[0].id;
-    let key = cyder_database::api_key::ApiKeyRepository::get_by_id(
-        fixture.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap();
     let user = cyder_database::user::UserRepository::get_root(
         fixture.database(),
         fixture.downstream_user_id,
@@ -611,12 +605,6 @@ async fn diagnostic_plan_observation_failure_preserves_real_target_proof_and_nat
         .await,
         Err(ExecutionPlanBuildError::TargetInvariant(_))
     ));
-    let access = fixture
-        .app_state
-        .user_model_access()
-        .trusted_lease()
-        .await
-        .unwrap();
     for fail in [false, true] {
         let resolved = resolve_diagnostic_execution_target(
             &fixture.app_state,
@@ -631,13 +619,10 @@ async fn diagnostic_plan_observation_failure_preserves_real_target_proof_and_nat
                 request_id: request_id.clone(),
                 observation: crate::logging::RequestObservationContext::for_test(&request_id),
                 client_request_id: None,
-                api_key: cyder_domain::request_evidence::ApiKeySnapshot {
-                    id: key.id,
-                    credential_id: key.credential_id,
-                    name: key.name.clone(),
-                    key_mask: key.key_mask.clone(),
-                },
-                user_identity: user.identity(),
+                identity:
+                    crate::service::request_evidence::RequestEvidenceIdentity::DiagnosticActor(
+                        user.identity(),
+                    ),
                 client_ip: None,
                 operation: RequestOperation::Conversation,
                 downstream_protocol: D::Openai,
@@ -666,8 +651,6 @@ async fn diagnostic_plan_observation_failure_preserves_real_target_proof_and_nat
             .inject_transform_collection_failure_for_test(fail);
         let plan = build_diagnostic_execution_plan(
             &fixture.app_state,
-            &access,
-            user.id(),
             &evidence,
             resolved,
             D::Openai,

@@ -4,7 +4,9 @@ use axum::{body::Body, http::HeaderMap, response::Response};
 use serde_json::Value;
 
 use super::{
-    executor::{RequestExecutionInput, RequestExecutionKind, execute_request},
+    executor::{
+        RequestExecutionInput, RequestExecutionKind, RequestExecutionSubject, execute_request,
+    },
     route_resolver::ExecutionPlan,
 };
 use {
@@ -12,14 +14,14 @@ use {
         ProxyError, cancellation::ProxyCancellationContext, request_context::ProxyRequestContext,
         utility::UtilityOperation,
     },
-    crate::service::{app_state::AppState, cache::types::CacheApiKey},
+    crate::service::app_state::AppState,
     cyder_domain::enums::DownstreamProtocol,
     cyder_transform::images::{ImagesRequest, MultipartAttachment},
 };
 
 pub(in crate::proxy) struct GenerationOrchestrationInput {
     pub cancellation: ProxyCancellationContext,
-    pub api_key: Arc<CacheApiKey>,
+    pub subject: RequestExecutionSubject,
     pub downstream_protocol: DownstreamProtocol,
     pub execution_plan: ExecutionPlan,
     pub is_stream: bool,
@@ -29,7 +31,7 @@ pub(in crate::proxy) struct GenerationOrchestrationInput {
 
 pub(in crate::proxy) struct UtilityOrchestrationInput {
     pub cancellation: ProxyCancellationContext,
-    pub api_key: Arc<CacheApiKey>,
+    pub subject: RequestExecutionSubject,
     pub operation: UtilityOperation,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
@@ -39,7 +41,7 @@ pub(in crate::proxy) struct UtilityOrchestrationInput {
 
 pub(in crate::proxy) struct ImagesOrchestrationInput {
     pub cancellation: ProxyCancellationContext,
-    pub api_key: Arc<CacheApiKey>,
+    pub subject: RequestExecutionSubject,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
     pub request_context: Arc<ProxyRequestContext>,
@@ -55,7 +57,7 @@ pub(in crate::proxy) async fn execute_generation(
         app_state,
         RequestExecutionInput {
             cancellation: input.cancellation,
-            api_key: input.api_key,
+            subject: input.subject,
             execution_plan: input.execution_plan,
             original_headers: input.original_headers,
             request_context: input.request_context,
@@ -76,7 +78,7 @@ pub(in crate::proxy) async fn execute_utility(
         app_state,
         RequestExecutionInput {
             cancellation: input.cancellation,
-            api_key: input.api_key,
+            subject: input.subject,
             execution_plan: input.execution_plan,
             original_headers: input.original_headers,
             request_context: input.request_context,
@@ -97,7 +99,7 @@ pub(in crate::proxy) async fn execute_images(
         app_state,
         RequestExecutionInput {
             cancellation: input.cancellation,
-            api_key: input.api_key,
+            subject: input.subject,
             execution_plan: input.execution_plan,
             original_headers: input.original_headers,
             request_context: input.request_context,

@@ -114,6 +114,7 @@ async fn snapshot(db: TestDatabase) {
 }
 async fn committed_fx(db: TestDatabase) {
     let state = Fx::control(&db).await.unwrap();
+    let preset = state.current().unwrap();
     let first = Fx::manual(
         &db,
         state.pair(),
@@ -184,11 +185,12 @@ async fn committed_fx(db: TestDatabase) {
             .id(),
         999
     );
-    assert!(
+    assert_eq!(
         Fx::effective_at(&db, 1_899_999_999_999)
             .await
             .unwrap()
-            .is_none()
+            .as_ref(),
+        Some(preset)
     );
     db.runtime().close_and_drain().await;
 }

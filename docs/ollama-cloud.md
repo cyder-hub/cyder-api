@@ -23,7 +23,7 @@ Ollama Cloud 渠道支持对话生成、公开模型目录和手动查询上游�
 
 Responses 使用完整历史和 `store:false`。普通函数由客户端执行，下一次请求提交函数结果。JSON 模式和普通函数的参数 schema 可用。JSON Schema 约束输出、强制工具选择、托管工具与 custom/freeform 回放会被拒绝。Chat 和 Messages 的远程图片 URL 也会被拒绝，读图请使用对应协议的内联 Base64 格式，并选择可读图的模型。独立生图、改图、Embedding、Rerank、Token Count 和音频操作不属于此渠道合同。见 [Ollama 结构化输出说明](https://docs.ollama.com/capabilities/structured-outputs)。
 
-发生错误时，在请求记录中核对所选 API、物理及公开模型身份、状态和保存的用量。断流、取消和上游错误各自保留失败或取消终态。用量按对应协议采集，已知零和缺失字段分别保存。正式诊断由 admin 选定消费 Key，沿用实际生成的授权、证据、定价和扣费。见 [正式诊断](model-diagnostics.md)。
+发生错误时，在请求记录中核对所选 API、物理及公开模型身份、状态和保存的用量。断流、取消和上游错误各自保留失败或取消终态。用量按对应协议采集，已知零和缺失字段分别保存。admin 和 manager 可用自己的管理会话对已保存目标执行正式诊断，核对实际用量和适用成本。诊断不扣个人钱包。见 [正式诊断](model-diagnostics.md)。
 
 ## 查询余额
 

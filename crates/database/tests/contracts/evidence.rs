@@ -182,7 +182,6 @@ async fn atomic(db: TestDatabase) {
     db.execute_batch("UPDATE request_artifact SET object_state='MISSING',object_state_updated_at=111 WHERE request_record_id=9001").await.unwrap();
     let mut retry = input.terminal().input().clone();
     retry.record.requested_model_name = Some("different retry body".into());
-    retry.record.request_source = RequestSource::Standard;
     retry.data.diagnostic_json = None;
     let retry = TerminalRequestInput::new(
         TerminalRecord::try_new(retry).unwrap(),
@@ -351,7 +350,7 @@ async fn replay_and_identity(db: TestDatabase) {
             .unwrap();
         }
         if different_owner {
-            changed.record.api_key_credential_id = FactId::try_new(999).unwrap();
+            changed.record.api_key_credential_id = Some(FactId::try_new(999).unwrap());
         }
         let input = TerminalRequestInput::new(
             TerminalRecord::try_new(changed).unwrap(),
@@ -527,10 +526,17 @@ async fn base_reads(db: TestDatabase) {
         Query::get_user_request(&db, 7, request_id.clone())
             .await
             .unwrap()
-            .is_some()
+            .is_none()
     );
     assert!(
         Query::get_user_detail(&db, 7, request_id.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let standard_id = uuid::Uuid::from_u128(9002).hyphenated().to_string();
+    assert!(
+        Query::get_user_detail(&db, 7, standard_id)
             .await
             .unwrap()
             .is_some()
@@ -571,7 +577,8 @@ async fn base_reads(db: TestDatabase) {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].record.record_id, expected_id);
         assert_eq!(
-            page.items[0].record.api_key_id, 50,
+            page.items[0].record.api_key_id,
+            Some(50),
             "same Key does not infer diagnostic source"
         );
     }

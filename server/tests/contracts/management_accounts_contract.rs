@@ -150,7 +150,7 @@ async fn production_management_operation_matrix_and_member_selector_child() {
         "formal HTTP fixture owns its process ID generator"
     );
     let db_url = db_path.to_string_lossy().into_owned();
-    drop(StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)).unwrap());
+    drop(StartupDatabaseConnection::establish_for_test(&db_url, Duration::from_secs(5)).unwrap());
     let mut seed = diesel::SqliteConnection::establish(&db_url).unwrap();
     let channel_config = cyder_domain::channel::ChannelConfig::Openai(
         cyder_domain::channel::KnownApiRootConfig::default(),
@@ -239,7 +239,12 @@ async fn production_management_operation_matrix_and_member_selector_child() {
                 username: name.into(),
                 nickname: name.into(),
                 currency: AccountCurrency::Usd,
-                opening_balance: ManagerAmountMicros::try_new(100).unwrap(),
+                opening_balance: ManagerAmountMicros::try_new(if name == "manager" {
+                    0
+                } else {
+                    100
+                })
+                .unwrap(),
                 password_verifier: verifier(USER_PASSWORD),
                 credential_epoch: uuid::Uuid::new_v4().to_string(),
                 now_ms: now,
@@ -591,11 +596,6 @@ async fn production_management_operation_matrix_and_member_selector_child() {
             "/api/admin/user-key-policy".into(),
             json!({"expected_revision":0,"max_keys_per_user":20}),
         ),
-        (
-            Method::PUT,
-            "/api/admin/model-diagnostics/settings".into(),
-            json!({"expected_revision":0,"default_api_key_id":null}),
-        ),
     ] {
         assert_eq!(
             send(&router, request(method, &path, Some(manager), Some(body)))
@@ -651,20 +651,25 @@ async fn production_management_operation_matrix_and_member_selector_child() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        send(
-            &router,
-            request(
-                Method::GET,
-                "/api/admin/model-diagnostics/settings",
-                Some(manager),
-                None
+    for (method, token) in [
+        (Method::GET, manager.as_str()),
+        (Method::PUT, admin_access.as_str()),
+    ] {
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    method,
+                    "/api/admin/model-diagnostics/settings",
+                    Some(token),
+                    None
+                )
             )
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+    }
     security::verify(&router, &database, &db_url, &admin_access, group_id).await;
     state.shutdown_persistence().await;
     database.close_and_drain().await;

@@ -118,12 +118,6 @@ management_routes! {
         ("POST", "/provider/{provider_id}/diagnostics/plan"),
         ("POST", "/provider/{provider_id}/diagnostics/execute"),
     ],
-    DiagnosticsSettingsRead => [
-        ("GET", "/model-diagnostics/settings"),
-    ],
-    DiagnosticsSettingsWrite => [
-        ("PUT", "/model-diagnostics/settings"),
-    ],
     OperationsRead => [
         ("GET", "/provider/runtime/snapshot"),
         ("GET", "/request-evidence/runtime"),
@@ -492,14 +486,16 @@ mod tests {
             operation(&Method::GET, Some("/api/admin/user/{id}")),
             UserOperation::UserManagement
         );
-        assert_eq!(
-            operation(&Method::GET, Some("/api/admin/model-diagnostics/settings")),
-            UserOperation::DiagnosticsSettingsRead
+        assert!(
+            !MANAGEMENT_ROUTES
+                .iter()
+                .any(|route| route.path == "/model-diagnostics/settings")
         );
-        assert_eq!(
-            operation(&Method::PUT, Some("/api/admin/model-diagnostics/settings")),
-            UserOperation::DiagnosticsSettingsWrite
-        );
+        for method in [Method::GET, Method::PUT] {
+            let retired = operation(&method, Some("/api/admin/model-diagnostics/settings"));
+            assert_eq!(retired, UserOperation::SystemGovernance);
+            assert!(!UserRole::Manager.allows(retired));
+        }
         for path in [
             "/api/admin/provider/{id}/new-operation",
             "/api/admin/user/{id}/wallet",

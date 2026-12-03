@@ -418,9 +418,7 @@ impl AppStateBuilder {
             provider_balance,
             account_balance,
             model_diagnostics: Arc::new(
-                crate::service::model_diagnostics::ModelDiagnosticsRuntime::new(Arc::clone(
-                    &persistence.database,
-                )),
+                crate::service::model_diagnostics::ModelDiagnosticsRuntime::new(),
             ),
             user_model_access,
             user_group_admin,

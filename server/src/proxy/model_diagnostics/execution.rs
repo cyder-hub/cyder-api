@@ -24,10 +24,11 @@ use crate::{
             ImagesExecutionInput, ParsedImagesProxyRequest, execute_images_proxy,
             hold_image_lease_until_body_completion, parse_images_downstream_request,
         },
-        pipeline::{ProxyPipelineContext, execution_plan_build_error},
+        pipeline::execution_plan_build_error,
         request::{ParsedProxyRequest, parse_json_request},
         request_context::{ProxyRequestContext, ProxyRequestControl, ProxyRouteMetadata},
         runtime::{
+            executor::RequestExecutionSubject,
             log_writer::{
                 finish_request_evidence_error, finish_request_evidence_error_async,
                 record_request_evidence_timing,
@@ -41,9 +42,8 @@ use crate::{
     },
     service::{
         app_state::AppState,
-        cache::types::CacheApiKey,
         lifecycle::{ProxyRequestRegistrationError, RequestCancellation},
-        model_diagnostics::{DiagnosticConsumerIdentityError, DiagnosticConsumerIdentityResolver},
+        model_diagnostics::DiagnosticActor,
         request_evidence::{
             RequestCompletionReceipt, RequestCompletionSubscriptionError,
             RequestCompletionWaitError, RequestEvidenceHandle, RequestEvidenceStart,
@@ -54,7 +54,6 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct DiagnosticRequestCancellation {
     cancellation: RequestCancellation,
-    consumer_binding: Option<DiagnosticConsumerBinding>,
     #[cfg(test)]
     response_body_ready: Arc<AtomicBool>,
     #[cfg(test)]
@@ -65,17 +64,10 @@ pub(crate) struct DiagnosticRequestCancellation {
     before_completion_wait_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
-#[derive(Clone, Copy)]
-struct DiagnosticConsumerBinding {
-    api_key_id: i64,
-    api_key_revision: i64,
-}
-
 impl DiagnosticRequestCancellation {
     pub(crate) fn new() -> Self {
         Self {
             cancellation: RequestCancellation::new(),
-            consumer_binding: None,
             #[cfg(test)]
             response_body_ready: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
@@ -85,14 +77,6 @@ impl DiagnosticRequestCancellation {
             #[cfg(test)]
             before_completion_wait_gate: None,
         }
-    }
-
-    pub(crate) fn bind_consumer(mut self, api_key_id: i64, api_key_revision: i64) -> Self {
-        self.consumer_binding = Some(DiagnosticConsumerBinding {
-            api_key_id,
-            api_key_revision,
-        });
-        self
     }
 
     #[cfg(test)]
@@ -151,6 +135,7 @@ impl DiagnosticRequestCancellation {
 }
 
 pub(crate) struct DiagnosticConversationInput {
+    pub(crate) actor: DiagnosticActor,
     pub(crate) entry_kind: DiagnosticEntryKind,
     pub(crate) case_id: DiagnosticCaseId,
     pub(crate) provider_id: i64,
@@ -169,6 +154,7 @@ pub(crate) struct DiagnosticConversationInput {
 }
 
 pub(crate) struct DiagnosticUtilityInput {
+    pub(crate) actor: DiagnosticActor,
     pub(crate) entry_kind: DiagnosticEntryKind,
     pub(crate) case_id: DiagnosticCaseId,
     pub(crate) provider_id: i64,
@@ -186,6 +172,7 @@ pub(crate) struct DiagnosticUtilityInput {
 }
 
 pub(crate) struct DiagnosticImagesInput {
+    pub(crate) actor: DiagnosticActor,
     pub(crate) entry_kind: DiagnosticEntryKind,
     pub(crate) case_id: DiagnosticCaseId,
     pub(crate) provider_id: i64,
@@ -251,6 +238,7 @@ impl DiagnosticExecutionPayload {
 }
 
 struct DiagnosticExecutionInput {
+    actor: DiagnosticActor,
     entry_kind: DiagnosticEntryKind,
     case_id: DiagnosticCaseId,
     provider_id: i64,
@@ -304,12 +292,6 @@ pub(crate) struct DiagnosticConversationOutcome {
 pub(crate) enum DiagnosticConversationSetupError {
     #[error("diagnostic case and execution operation do not match")]
     OperationMismatch,
-    #[error(transparent)]
-    ConsumerIdentity(#[from] DiagnosticConsumerIdentityError),
-    #[error("the prepared diagnostic consumer identity changed before dispatch")]
-    ConsumerIdentityChanged,
-    #[error(transparent)]
-    ConsumerAccess(#[from] crate::service::user_model_access::UserModelAccessError),
     #[error(transparent)]
     Target(#[from] ExecutionPlanBuildError),
     #[error("gateway lifecycle rejected the diagnostic request: {0:?}")]
@@ -374,6 +356,7 @@ pub(crate) async fn execute_diagnostic_conversation(
     execute_diagnostic_request(
         app_state,
         DiagnosticExecutionInput {
+            actor: input.actor,
             entry_kind: input.entry_kind,
             case_id: input.case_id,
             provider_id: input.provider_id,
@@ -403,6 +386,7 @@ pub(crate) async fn execute_diagnostic_utility(
     execute_diagnostic_request(
         app_state,
         DiagnosticExecutionInput {
+            actor: input.actor,
             entry_kind: input.entry_kind,
             case_id: input.case_id,
             provider_id: input.provider_id,
@@ -431,6 +415,7 @@ pub(crate) async fn execute_diagnostic_images(
     execute_diagnostic_request(
         app_state,
         DiagnosticExecutionInput {
+            actor: input.actor,
             entry_kind: input.entry_kind,
             case_id: input.case_id,
             provider_id: input.provider_id,
@@ -468,22 +453,6 @@ async fn execute_diagnostic_request(
     if case.operation != operation {
         return Err(DiagnosticConversationSetupError::OperationMismatch);
     }
-    let consumer = app_state
-        .model_diagnostics()
-        .resolve(chrono::Utc::now().timestamp_millis())
-        .await?;
-    if input.cancellation.consumer_binding.is_some_and(|binding| {
-        consumer.api_key.id != binding.api_key_id
-            || consumer.api_key.revision != binding.api_key_revision
-    }) {
-        return Err(DiagnosticConversationSetupError::ConsumerIdentityChanged);
-    }
-    let api_key = Arc::new(CacheApiKey::from_current_projection(consumer.api_key));
-    let user_identity = crate::proxy::auth::resolve_user_identity(&app_state, &api_key)
-        .await
-        .map_err(|_| DiagnosticConversationSetupError::ConsumerIdentityChanged)?;
-    let user_id = user_identity.user_id();
-    let access = app_state.user_model_access().trusted_lease().await?;
     let resolved_target = resolve_diagnostic_execution_target(
         &app_state,
         DiagnosticExecutionTargetInput {
@@ -535,13 +504,9 @@ async fn execute_diagnostic_request(
             request_id: request_context.request_id.as_str().to_string(),
             observation: request_context.observation(),
             client_request_id: None,
-            api_key: cyder_domain::request_evidence::ApiKeySnapshot {
-                id: api_key.id,
-                credential_id: api_key.credential_id,
-                name: api_key.name.clone(),
-                key_mask: api_key.key_mask.clone(),
-            },
-            user_identity,
+            identity: crate::service::request_evidence::RequestEvidenceIdentity::DiagnosticActor(
+                input.actor.identity().clone(),
+            ),
             client_ip: None,
             operation,
             downstream_protocol,
@@ -576,9 +541,6 @@ async fn execute_diagnostic_request(
 
     let result = execute_registered_diagnostic_request(
         &app_state,
-        &api_key,
-        user_id,
-        access,
         resolved_target,
         &request_context,
         &evidence,
@@ -610,9 +572,6 @@ async fn execute_diagnostic_request(
 
 async fn execute_registered_diagnostic_request(
     app_state: &Arc<AppState>,
-    api_key: &Arc<CacheApiKey>,
-    user_id: i64,
-    access: crate::service::user_model_access::UserModelAccessLease,
     resolved_target: super::super::runtime::route_resolver::ResolvedDiagnosticExecutionTarget,
     request_context: &Arc<ProxyRequestContext>,
     evidence: &RequestEvidenceHandle,
@@ -678,13 +637,9 @@ async fn execute_registered_diagnostic_request(
                 .header(CONTENT_TYPE, content_type)
                 .body(Body::from(body))
                 .map_err(|_| diagnostic_request_materialization_error())?;
-            let context = ProxyPipelineContext {
-                app_state: Arc::clone(app_state),
-                api_key: Arc::clone(api_key),
-                original_headers: headers.clone(),
-                request_context: Arc::clone(request_context),
-            };
-            let parsed = parse_images_downstream_request(&context, request, operation).await?;
+            let parsed =
+                parse_images_downstream_request(app_state, request_context, request, operation)
+                    .await?;
             if parsed.request().stream.unwrap_or(false) != is_stream {
                 return Err(ProxyError::gateway(
                     ProxyErrorCode::InvalidRequestError,
@@ -716,15 +671,12 @@ async fn execute_registered_diagnostic_request(
     };
     let execution_plan = build_diagnostic_execution_plan(
         app_state,
-        &access,
-        user_id,
         evidence,
         resolved_target,
         downstream_protocol,
         request_body,
     )
     .map_err(execution_plan_build_error)?;
-    drop(access);
     if execution_plan.target.requires_image_resources && image_lease.is_none() {
         image_lease = Some(acquire_image_lease(app_state)?);
     }
@@ -744,7 +696,7 @@ async fn execute_registered_diagnostic_request(
                 Arc::clone(app_state),
                 ConversationExecutionInput {
                     cancellation: cancellation.clone(),
-                    api_key: Arc::clone(api_key),
+                    subject: RequestExecutionSubject::Diagnostic,
                     downstream_protocol,
                     execution_plan,
                     is_stream,
@@ -764,7 +716,7 @@ async fn execute_registered_diagnostic_request(
                 Arc::clone(app_state),
                 UtilityExecutionInput {
                     cancellation: cancellation.clone(),
-                    api_key: Arc::clone(api_key),
+                    subject: RequestExecutionSubject::Diagnostic,
                     operation,
                     execution_plan,
                     original_headers: headers,
@@ -781,7 +733,7 @@ async fn execute_registered_diagnostic_request(
                 Arc::clone(app_state),
                 ImagesExecutionInput {
                     cancellation: cancellation.clone(),
-                    api_key: Arc::clone(api_key),
+                    subject: RequestExecutionSubject::Diagnostic,
                     execution_plan,
                     original_headers: headers,
                     request_context: Arc::clone(request_context),

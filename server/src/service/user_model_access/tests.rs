@@ -19,8 +19,11 @@ use crate::service::{
 async fn current_database() -> TestDatabase {
     let database = TestDatabase::new_sqlite_default("user-model-access-service.sqlite").await;
     drop(
-        StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
-            .unwrap(),
+        StartupDatabaseConnection::establish_for_test(
+            database.database_url(),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
     );
     database
 }

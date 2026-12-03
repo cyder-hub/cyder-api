@@ -1,8 +1,3 @@
-#[cfg(test)]
-use cyder_domain::{
-    cost::rate_card::CurrencyCode,
-    model_diagnostics::{CostCompleteness, ExactPicos},
-};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use cyder_domain::{
@@ -33,6 +28,7 @@ const MULTI_TURN_ACK: &str = "ACK";
 
 #[derive(Clone)]
 pub(crate) struct DiagnosticSequenceTarget {
+    pub(crate) actor: crate::service::model_diagnostics::DiagnosticActor,
     pub(crate) provider_id: i64,
     pub(crate) provider_version_id: i64,
     pub(crate) model_id: i64,
@@ -70,21 +66,6 @@ pub(crate) struct DiagnosticSequenceOutcome {
 }
 
 #[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DiagnosticSequenceSummary {
-    pub(crate) request_ids: Vec<String>,
-    pub(crate) request_statuses: Vec<RequestRecordStatus>,
-    pub(crate) known_cost_totals: Vec<(CurrencyCode, ExactPicos)>,
-    pub(crate) unknown_cost_request_count: u32,
-    pub(crate) component_count: u32,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-#[error("diagnostic sequence summary counters overflowed")]
-pub(crate) struct DiagnosticSequenceSummaryError;
-
-#[cfg(test)]
 impl DiagnosticSequenceOutcome {
     pub(crate) fn succeeded(&self) -> bool {
         self.failure.is_none()
@@ -101,59 +82,6 @@ impl DiagnosticSequenceOutcome {
                             )
                     })
             })
-    }
-
-    pub(crate) fn summary(
-        &self,
-    ) -> Result<DiagnosticSequenceSummary, DiagnosticSequenceSummaryError> {
-        let mut request_ids = Vec::new();
-        let mut request_statuses = Vec::new();
-        let mut known_cost_totals = BTreeMap::<CurrencyCode, ExactPicos>::new();
-        let mut unknown_cost_request_count = 0u32;
-        let mut component_count = 0u32;
-        for step in &self.steps {
-            request_ids.push(step.request_id.clone());
-            let Ok(receipt) = &step.completion else {
-                unknown_cost_request_count = unknown_cost_request_count
-                    .checked_add(1)
-                    .ok_or(DiagnosticSequenceSummaryError)?;
-                continue;
-            };
-            request_statuses.push(receipt.request_status);
-            let mut request_unknown = receipt.cost.completeness != CostCompleteness::Complete
-                || receipt.cost.unknown_component_count > 0
-                || receipt.cost.incomplete_component_count > 0
-                || matches!(
-                    receipt.persistence,
-                    crate::service::request_evidence::RequestCompletionPersistence::Failed { .. }
-                );
-            component_count = component_count
-                .checked_add(u32::from(receipt.cost.component_count))
-                .ok_or(DiagnosticSequenceSummaryError)?;
-            match (receipt.cost.currency.clone(), receipt.cost.amount_picos) {
-                (Some(currency), Some(amount)) => {
-                    let total = known_cost_totals
-                        .entry(currency)
-                        .or_insert(ExactPicos::ZERO);
-                    *total = total
-                        .checked_add(amount)
-                        .map_err(|_| DiagnosticSequenceSummaryError)?;
-                }
-                _ => request_unknown = true,
-            }
-            if request_unknown {
-                unknown_cost_request_count = unknown_cost_request_count
-                    .checked_add(1)
-                    .ok_or(DiagnosticSequenceSummaryError)?;
-            }
-        }
-        Ok(DiagnosticSequenceSummary {
-            request_ids,
-            request_statuses,
-            known_cost_totals: known_cost_totals.into_iter().collect(),
-            unknown_cost_request_count,
-            component_count,
-        })
     }
 }
 
@@ -460,6 +388,7 @@ async fn execute_step(
     execute_diagnostic_conversation(
         app_state,
         DiagnosticConversationInput {
+            actor: target.actor.clone(),
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
             case_id,
             provider_id: target.provider_id,
@@ -1031,9 +960,7 @@ fn sse_values(body: &[u8]) -> Result<Vec<Value>, ()> {
 mod tests {
     use super::*;
     use crate::proxy::direct_execution_regression::images::{ImageRouterFixture, MockUpstream};
-    use cyder_database::{
-        model_diagnostics::DiagnosticSettingsRepository, provider::ProviderApiKeyRepository,
-    };
+    use cyder_database::provider::ProviderApiKeyRepository;
     use cyder_domain::{
         channel::{ChannelApiId, ChannelType},
         model::{ModelCapability, ModelCapabilitySet},
@@ -1340,17 +1267,6 @@ mod tests {
     }
 
     async fn target(fixture: &ImageRouterFixture) -> DiagnosticSequenceTarget {
-        let settings = DiagnosticSettingsRepository::get(fixture.database())
-            .await
-            .unwrap();
-        DiagnosticSettingsRepository::update(
-            fixture.database(),
-            settings.revision,
-            Some(fixture.downstream_key_id()),
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await
-        .unwrap();
         let catalog = fixture
             .app_state()
             .catalog()
@@ -1377,6 +1293,9 @@ mod tests {
         .next()
         .unwrap();
         DiagnosticSequenceTarget {
+            actor: crate::service::model_diagnostics::DiagnosticActor::for_test(
+                fixture.downstream_user_id(),
+            ),
             provider_id: provider.id,
             provider_version_id: provider.version_id,
             model_id: model.id,
@@ -1483,12 +1402,12 @@ mod tests {
             assert_eq!(outcome.steps.len(), 2);
             assert_ne!(outcome.steps[0].request_id, outcome.steps[1].request_id);
             assert!(outcome.elapsed > Duration::ZERO);
-            let summary = outcome.summary().unwrap();
+            let summary = super::super::runner::project_sequence(outcome);
             assert_eq!(summary.request_ids.len(), 2);
             assert_eq!(summary.request_statuses, [RequestRecordStatus::Success; 2]);
             assert_eq!(summary.component_count, 2);
-            assert_eq!(summary.unknown_cost_request_count, 2);
-            assert!(summary.known_cost_totals.is_empty());
+            assert_eq!(summary.unknown_cost_request_count, 0);
+            assert!(summary.known_costs.is_empty());
             let requests = upstream.requests().await;
             assert_eq!(requests.len(), 2);
             let second_wire: Value = serde_json::from_slice(&requests[1].body).unwrap();

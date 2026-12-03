@@ -128,7 +128,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input_child()
         "formal HTTP fixture owns its process ID generator"
     );
     let db_url = db_path.to_string_lossy().into_owned();
-    drop(StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)).unwrap());
+    drop(StartupDatabaseConnection::establish_for_test(&db_url, Duration::from_secs(5)).unwrap());
     let mut seed = diesel::SqliteConnection::establish(&db_url).unwrap();
     let channel_config = cyder_domain::channel::ChannelConfig::Openai(
         cyder_domain::channel::KnownApiRootConfig::default(),

@@ -21,8 +21,8 @@ pub use registry::{
 };
 pub use result::{
     CostCompleteness, DiagnosticAssertionStatus, DiagnosticCaseResult, DiagnosticCostComponent,
-    DiagnosticCostSource, DiagnosticCostSummary, DiagnosticExecutionStatus, ExactPicos,
-    ExactPicosError,
+    DiagnosticCostExemption, DiagnosticCostSource, DiagnosticCostSummary,
+    DiagnosticExecutionStatus, DiagnosticMoneyTotal, ExactPicos, ExactPicosError,
 };
 
 #[cfg(test)]

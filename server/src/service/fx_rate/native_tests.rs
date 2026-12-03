@@ -1,6 +1,6 @@
 use super::*;
 use cyder_database::{TestDatabase, fx_rate::FxRateRepository as Facts};
-use cyder_domain::fx::{FxFactCandidate, FxRatio};
+use cyder_domain::fx::{FxFactCandidate, FxRatio, FxSource};
 use std::{
     sync::{
         Arc,
@@ -36,7 +36,10 @@ async fn close(db: TestDatabase, service: Arc<FxRateService>) {
 async fn request_and_current_use_one_published_fact_and_status_recovers_after_a_real_read_failure()
 {
     let (db, service, _) = fixture().await;
-    assert_eq!(service.freeze().await, Err(FxSnapshotError::Missing));
+    assert_eq!(
+        service.freeze().await.unwrap().1.candidate().source(),
+        FxSource::Preset
+    );
     let pair = service.state().await.unwrap().control.pair();
     let saved = service
         .manual(pair, candidate(7))
@@ -150,7 +153,7 @@ async fn cancelled_manual_waiter_keeps_its_sql_commit_and_publication_owned_unti
         Facts::control(&db).await.unwrap().current(),
         Some(&published)
     );
-    assert_eq!(Facts::list(&db, None, 100).await.unwrap().items.len(), 1);
+    assert_eq!(Facts::list(&db, None, 100).await.unwrap().items.len(), 2);
     assert!(draining.await.unwrap());
     assert_eq!(db.runtime().snapshot().active, 0);
     assert!(matches!(
@@ -181,7 +184,7 @@ async fn lost_committed_reply_is_recovered_but_the_error_response_and_one_fact_a
     assert!(!retry.created);
     assert!(!retry.changed);
     assert_eq!(retry.state.current(), Some(&published));
-    assert_eq!(Facts::list(&db, None, 100).await.unwrap().items.len(), 1);
+    assert_eq!(Facts::list(&db, None, 100).await.unwrap().items.len(), 2);
     close(db, service).await;
 }
 
@@ -231,6 +234,6 @@ async fn uncertain_commit_with_failed_recovery_refuses_freeze_until_a_successful
         service.freeze().await.unwrap().1,
         retry.state.current().unwrap().clone()
     );
-    assert_eq!(Facts::list(&db, None, 100).await.unwrap().items.len(), 1);
+    assert_eq!(Facts::list(&db, None, 100).await.unwrap().items.len(), 2);
     close(db, service).await;
 }

@@ -1,8 +1,4 @@
 use super::*;
-use cyder_database::{
-    api_key::ApiKeyIssuance,
-    user::{CreateUserKeyInput, UserKeyRepository},
-};
 use diesel::{RunQueryDsl, sql_types::BigInt};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17,6 +13,24 @@ pub(super) async fn verify(
     user: &str,
     user_id: i64,
 ) {
+    let (status, me, _) = send(router, request(Method::GET, "/api/me", Some(manager), None)).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let manager_id = me["data"]["user_id"].as_i64().unwrap();
+    let (_, keys, _) = send(
+        router,
+        request(Method::GET, "/api/me/keys", Some(manager), None),
+    )
+    .await;
+    assert!(keys["data"]["items"].as_array().unwrap().is_empty());
+    let actor_before = cyder_database::user::UserRepository::get(database, manager_id)
+        .await
+        .unwrap()
+        .wallet;
+    let user_before = cyder_database::user::UserRepository::get(database, user_id)
+        .await
+        .unwrap()
+        .wallet;
+    assert_eq!(actor_before.amounts().available(), 0);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -57,45 +71,6 @@ pub(super) async fn verify(
     })))).await;
     assert_eq!(status, StatusCode::OK, "{model}");
     let model_id = model["data"]["id"].as_i64().unwrap();
-    let key_id = database.id_generator().generate_id();
-    let key = UserKeyRepository::issue(
-        database,
-        CreateUserKeyInput {
-            user_id,
-            name: "admin-selected diagnostic consumer".into(),
-            description: None,
-            is_enabled: true,
-            expires_at: None,
-            created_at: chrono::Utc::now().timestamp_millis(),
-        },
-        &ApiKeyIssuance::new(key_id, "synthetic-diagnostic-downstream", None),
-    )
-    .await
-    .unwrap();
-    let (status, settings, _) = send(
-        router,
-        request(
-            Method::PUT,
-            "/api/admin/model-diagnostics/settings",
-            Some(admin),
-            Some(json!({"expected_revision":0,"default_api_key_id":key.id})),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{settings}");
-    let (status, settings, _) = send(
-        router,
-        request(
-            Method::GET,
-            "/api/admin/model-diagnostics/settings",
-            Some(manager),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{settings}");
-    assert_eq!(settings["data"]["default_api_key_id"], key.id);
-    assert_eq!(settings["data"]["availability"], "AVAILABLE");
     let plan_path = format!("/api/admin/provider/{provider_id}/diagnostics/plan");
     let selection = json!({"intent":"PREVIEW","entry_kind":"MODEL_QUICK","model_id":model_id});
     let (status, preview, _) = send(
@@ -109,7 +84,7 @@ pub(super) async fn verify(
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(preview["data"]["consumer"]["api_key_id"], key.id);
+    assert!(preview["data"].get("consumer").is_none());
     let mut prepare = selection;
     prepare["intent"] = json!("PREPARE");
     prepare["preview_fingerprint"] = preview["data"]["fingerprint"].clone();
@@ -184,6 +159,12 @@ pub(super) async fn verify(
         executed["data"]["result"]["status"], "SUCCEEDED",
         "{executed}"
     );
+    let result = &executed["data"]["result"];
+    assert_eq!(result["billing_confirmed"], true);
+    assert_eq!(result["known_costs"], json!([]));
+    assert_eq!(result["cost_status"], "NOT_BILLABLE");
+    assert_eq!(result["cost_exemptions"], json!(["NO_EFFECTIVE_RATE_CARD"]));
+    assert_eq!(result["unknown_cost_request_count"], 0);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     state.flush_request_records().await;
     let ids = executed["data"]["result"]["request_ids"]
@@ -197,11 +178,11 @@ pub(super) async fn verify(
         value: i64,
     }
     let mut conn = diesel::SqliteConnection::establish(db).unwrap();
-    let persisted = diesel::sql_query("SELECT COUNT(*) AS value FROM request_record r WHERE r.request_id=$1 AND r.user_id=$2 AND r.api_key_id=$3 AND r.request_source='ADMIN_DIAGNOSTIC' ")
-        .bind::<diesel::sql_types::Text,_>(request_id).bind::<BigInt,_>(user_id).bind::<BigInt,_>(key.id).get_result::<Count>(&mut conn).unwrap();
+    let persisted = diesel::sql_query("SELECT COUNT(*) AS value FROM request_record r WHERE r.request_id=$1 AND r.user_id=$2 AND r.api_key_id IS NULL AND r.api_key_credential_id IS NULL AND r.request_source='ADMIN_DIAGNOSTIC' ")
+        .bind::<diesel::sql_types::Text,_>(request_id).bind::<BigInt,_>(manager_id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         persisted.value, 1,
-        "the selected consumer owns native Evidence "
+        "the signed session actor owns keyless native Evidence"
     );
     let records = diesel::sql_query("SELECT COUNT(*) AS value FROM operation_audit WHERE id>$1")
         .bind::<BigInt, _>(last_audit)
@@ -221,11 +202,25 @@ pub(super) async fn verify(
         usage.value, 1,
         "production dispatch commits immutable native usage"
     );
-    let money=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.primary_cost_status='UNRATED' AND d.primary_pricing_status='UNRATED' AND d.primary_amount_picos=0 AND d.primary_usd_amount_picos=0 AND d.primary_wallet_amount_picos=0 AND (d.pricing_flags & 1)<>0")
+    let money=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.primary_cost_status='NOT_BILLABLE' AND d.primary_pricing_status='NOT_BILLABLE' AND d.primary_amount_picos=0 AND d.primary_usd_amount_picos=0 AND d.primary_wallet_amount_picos=0 AND d.pricing_flags=0 AND NOT EXISTS (SELECT 1 FROM credit_transaction t WHERE t.request_record_id=r.record_id)")
         .bind::<diesel::sql_types::Text,_>(request_id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         money.value, 1,
-        "unbound prices preserve unpriced flags and zero saved amounts in the same atomic terminal commit"
+        "unbound formal diagnostics retain native facts without monetary participation"
+    );
+    assert_eq!(
+        cyder_database::user::UserRepository::get(database, manager_id)
+            .await
+            .unwrap()
+            .wallet,
+        actor_before
+    );
+    assert_eq!(
+        cyder_database::user::UserRepository::get(database, user_id)
+            .await
+            .unwrap()
+            .wallet,
+        user_before
     );
     for tail in [
         "",
@@ -242,6 +237,12 @@ pub(super) async fn verify(
             "manager operational artifact read {path}"
         );
         assert!(no_store);
+        if tail.is_empty() {
+            assert_eq!(
+                body["data"]["diagnostic_cost_exemptions"],
+                json!([{"tool_ordinal":null,"reason":"NO_EFFECTIVE_RATE_CARD"}])
+            );
+        }
         if tail == "/diagnostics" {
             let facts = &body["data"];
 
@@ -278,5 +279,43 @@ pub(super) async fn verify(
             StatusCode::FORBIDDEN
         );
     }
+    let personal_path = format!("/api/me/request-records/{request_id}");
+    for caller in [manager, user] {
+        assert_eq!(
+            send(
+                router,
+                request(Method::GET, &personal_path, Some(caller), None)
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let (status, issued, _) = send(
+        router,
+        request(
+            Method::POST,
+            "/api/me/keys",
+            Some(user),
+            Some(json!({"name":"ordinary statistics sample"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ordinary_secret = issued["data"]["api_key"].as_str().unwrap();
+    let (status, ordinary, _) = send(
+        router,
+        request(
+            Method::POST,
+            "/ai/openai/chat/completions",
+            Some(ordinary_secret),
+            Some(json!({"model":"manager-diagnostic/manager-diagnostic","messages":[{"role":"user","content":"ordinary sample"}]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ordinary}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    state.flush_request_records().await;
     upstream_task.abort();
+    let _ = upstream_task.await;
 }

@@ -110,7 +110,7 @@ mod tests {
     {
         let database = TestDatabase::new_sqlite_default("client-performance-http.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish(
+            StartupDatabaseConnection::establish_for_test(
                 database.database_url(),
                 std::time::Duration::from_secs(5),
             )

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     Json,
     extract::{Extension, Path, State, rejection::JsonRejection},
-    routing::{get, post},
+    routing::post,
 };
 use chrono::Utc;
 use cyder_domain::{
@@ -14,11 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     service::{
-        admin::model_diagnostics::{DiagnosticSettingsView, UpdateDiagnosticSettingsInput},
         app_state::{AppState, StateRouter, create_state_router},
         model_diagnostics::{
-            DiagnosticConsumerIdentityError, DiagnosticConsumerIdentityResolver,
-            DiagnosticConsumerIdentityUnavailable, DiagnosticCredentialError,
+            DiagnosticActor, DiagnosticCredentialError,
             planner::{
                 DiagnosticApiCaseSelection, DiagnosticPlan, DiagnosticPlanBuildError,
                 DiagnosticPlanInput, build_plan,
@@ -30,26 +28,10 @@ use crate::{
 
 use super::ManagerApiError;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateDiagnosticSettingsRequest {
-    expected_revision: i64,
-    #[serde(deserialize_with = "required_nullable")]
-    default_api_key_id: Option<i64>,
-}
-
-fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
 fn json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ManagerApiError> {
     payload.map(|Json(value)| value).map_err(|error| {
         ManagerApiError::ParamInvalid(Some(format!(
-            "invalid model diagnostic settings payload: {}",
+            "invalid model diagnostic payload: {}",
             error.body_text()
         )))
     })
@@ -91,7 +73,6 @@ pub(super) fn plan_error(error: DiagnosticPlanBuildError) -> ManagerApiError {
         DiagnosticPlanBuildError::TargetNotFound => {
             ManagerApiError::NotFound(Some(error.to_string()))
         }
-        DiagnosticPlanBuildError::Consumer(error) => consumer_identity_error(error),
         DiagnosticPlanBuildError::CatalogUnavailable
         | DiagnosticPlanBuildError::CredentialUnavailable
         | DiagnosticPlanBuildError::CredentialSigning => {
@@ -102,30 +83,6 @@ pub(super) fn plan_error(error: DiagnosticPlanBuildError) -> ManagerApiError {
         | DiagnosticPlanBuildError::TooManyItems => {
             ManagerApiError::ParamInvalid(Some(error.to_string()))
         }
-    }
-}
-
-fn consumer_identity_error(error: DiagnosticConsumerIdentityError) -> ManagerApiError {
-    match error {
-        DiagnosticConsumerIdentityError::Unavailable(unavailable) => {
-            use crate::service::admin::model_diagnostics::DiagnosticApiKeyAvailability;
-            let availability = match unavailable {
-                DiagnosticConsumerIdentityUnavailable::NotConfigured => {
-                    DiagnosticApiKeyAvailability::Unconfigured
-                }
-                DiagnosticConsumerIdentityUnavailable::Missing => {
-                    DiagnosticApiKeyAvailability::Missing
-                }
-                DiagnosticConsumerIdentityUnavailable::Disabled => {
-                    DiagnosticApiKeyAvailability::Disabled
-                }
-                DiagnosticConsumerIdentityUnavailable::Expired => {
-                    DiagnosticApiKeyAvailability::Expired
-                }
-            };
-            ManagerApiError::DiagnosticApiKeyUnavailable { availability }
-        }
-        DiagnosticConsumerIdentityError::Persistence(error) => error.into(),
     }
 }
 
@@ -168,7 +125,6 @@ async fn execute_diagnostic(
     State(app_state): State<Arc<AppState>>,
     Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
     Path(provider_id): Path<i64>,
-    Extension(manager): Extension<ManagementAuthContext>,
     payload: Result<Json<ExecuteDiagnosticRequest>, JsonRejection>,
 ) -> Result<HttpResult<ExecuteDiagnosticResponse>, ManagerApiError> {
     if actor.permission() != cyder_domain::user::UserOperation::DiagnosticsExecute {
@@ -180,7 +136,7 @@ async fn execute_diagnostic(
         .authority()
         .verify(
             &request.execution_credential,
-            manager.user_id,
+            actor.actor().user_id(),
             Utc::now().timestamp(),
         )
         .map_err(credential_error)?;
@@ -231,24 +187,16 @@ async fn execute_diagnostic(
     if provider_credential.updated_at != credential.credential_updated_at {
         return Err(ManagerApiError::DiagnosticPlanStale);
     }
-    let consumer = app_state
-        .model_diagnostics()
-        .resolve(Utc::now().timestamp_millis())
-        .await
-        .map_err(consumer_identity_error)?;
-    if consumer.api_key.id != credential.consumer_api_key_id
-        || consumer.api_key.revision != credential.consumer_api_key_revision
-    {
-        return Err(ManagerApiError::DiagnosticPlanStale);
-    }
     let _permit = app_state
         .model_diagnostics()
         .authority()
         .try_acquire()
         .ok_or(ManagerApiError::DiagnosticBusy)?;
     let case_id = credential.case_id;
+    let actor = DiagnosticActor::from_verified(&actor).ok_or(ManagerApiError::Forbidden(None))?;
     let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
         Arc::clone(&app_state),
+        actor,
         credential,
         crate::proxy::model_diagnostics::execution::DiagnosticRequestCancellation::new(),
     )
@@ -259,41 +207,8 @@ async fn execute_diagnostic(
     }))
 }
 
-async fn get_settings(
-    State(app_state): State<Arc<AppState>>,
-) -> Result<HttpResult<DiagnosticSettingsView>, ManagerApiError> {
-    Ok(HttpResult::new(
-        app_state.admin().model_diagnostics.get_settings().await?,
-    ))
-}
-
-async fn update_settings(
-    State(app_state): State<Arc<AppState>>,
-    Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
-    payload: Result<Json<UpdateDiagnosticSettingsRequest>, JsonRejection>,
-) -> Result<HttpResult<DiagnosticSettingsView>, ManagerApiError> {
-    let request = json(payload)?;
-    Ok(HttpResult::new(
-        app_state
-            .admin()
-            .model_diagnostics
-            .update_settings_audited(
-                &actor,
-                UpdateDiagnosticSettingsInput {
-                    expected_revision: request.expected_revision,
-                    default_api_key_id: request.default_api_key_id,
-                },
-            )
-            .await?,
-    ))
-}
-
 pub(super) fn create_model_diagnostics_router() -> StateRouter {
     create_state_router()
-        .route(
-            "/model-diagnostics/settings",
-            get(get_settings).put(update_settings),
-        )
         .route(
             "/provider/{provider_id}/diagnostics/plan",
             post(plan_diagnostics),
@@ -327,7 +242,7 @@ mod tests {
 
     fn upgrade_to_user_schema(database: &TestDatabase) {
         drop(
-            cyder_database::startup::StartupDatabaseConnection::establish(
+            cyder_database::startup::StartupDatabaseConnection::establish_for_test(
                 database.database_url(),
                 std::time::Duration::from_secs(5),
             )
@@ -400,34 +315,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_payload_requires_explicit_nullable_key_and_rejects_unknown_fields() {
-        let selected: UpdateDiagnosticSettingsRequest = serde_json::from_value(
-            serde_json::json!({"expected_revision": 0, "default_api_key_id": 7}),
-        )
-        .unwrap();
-        assert_eq!(selected.default_api_key_id, Some(7));
-        let cleared: UpdateDiagnosticSettingsRequest = serde_json::from_value(
-            serde_json::json!({"expected_revision": 1, "default_api_key_id": null}),
-        )
-        .unwrap();
-        assert_eq!(cleared.default_api_key_id, None);
-        assert!(
-            serde_json::from_value::<UpdateDiagnosticSettingsRequest>(
-                serde_json::json!({"expected_revision": 0})
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<UpdateDiagnosticSettingsRequest>(serde_json::json!({
-                "expected_revision": 0,
-                "default_api_key_id": null,
-                "consumer_api_key": "must-not-be-accepted"
-            }))
-            .is_err()
-        );
-    }
-
-    #[test]
     fn plan_and_execute_payloads_are_closed_and_do_not_accept_targets_or_request_bodies() {
         let plan: PlanDiagnosticRequest = serde_json::from_value(serde_json::json!({
             "intent":"PREVIEW",
@@ -448,6 +335,11 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(advanced.api_case_selections.len(), 2);
+        for field in ["manager_id", "user_id", "actor", "api_key_id"] {
+            let mut forged = json!({"execution_credential":"opaque"});
+            forged[field] = json!(7);
+            assert!(serde_json::from_value::<ExecuteDiagnosticRequest>(forged).is_err());
+        }
         assert!(
             serde_json::from_value::<PlanDiagnosticRequest>(serde_json::json!({
                 "intent":"PREVIEW",
@@ -467,44 +359,14 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_consumer_identity_uses_the_typed_manager_error() {
-        use crate::service::admin::model_diagnostics::DiagnosticApiKeyAvailability;
-
-        for (unavailable, expected) in [
-            (
-                DiagnosticConsumerIdentityUnavailable::NotConfigured,
-                DiagnosticApiKeyAvailability::Unconfigured,
-            ),
-            (
-                DiagnosticConsumerIdentityUnavailable::Missing,
-                DiagnosticApiKeyAvailability::Missing,
-            ),
-            (
-                DiagnosticConsumerIdentityUnavailable::Disabled,
-                DiagnosticApiKeyAvailability::Disabled,
-            ),
-            (
-                DiagnosticConsumerIdentityUnavailable::Expired,
-                DiagnosticApiKeyAvailability::Expired,
-            ),
-        ] {
-            assert!(matches!(
-                consumer_identity_error(unavailable.into()),
-                ManagerApiError::DiagnosticApiKeyUnavailable { availability }
-                    if availability == expected
-            ));
-        }
-    }
-
-    #[test]
     fn manager_model_diagnostics_openapi_is_parseable_and_matches_routes() {
         let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
             "../../../docs/openapi/manager-model-diagnostics.openapi.yaml"
         ))
         .expect("manager model diagnostics OpenAPI should parse");
         let paths = document["paths"].as_mapping().unwrap();
+        assert_eq!(paths.len(), 2);
         for path in [
-            "/api/admin/model-diagnostics/settings",
             "/api/admin/provider/{provider_id}/diagnostics/plan",
             "/api/admin/provider/{provider_id}/diagnostics/execute",
         ] {
@@ -575,8 +437,6 @@ mod tests {
             .unwrap();
 
         for (method, path) in [
-            (Method::GET, "/model-diagnostics/settings"),
-            (Method::PUT, "/model-diagnostics/settings"),
             (Method::POST, "/provider/7/diagnostics/plan"),
             (Method::POST, "/provider/7/diagnostics/execute"),
         ] {
@@ -636,20 +496,6 @@ mod tests {
         for revision in 0..2 {
             for (method, path, payload, status, code) in [
                 (
-                    Method::GET,
-                    "/model-diagnostics/settings",
-                    json!({}),
-                    StatusCode::OK,
-                    0,
-                ),
-                (
-                    Method::PUT,
-                    "/model-diagnostics/settings",
-                    json!({"expected_revision": 0, "default_api_key_id": null}),
-                    StatusCode::OK,
-                    0,
-                ),
-                (
                     Method::POST,
                     "/provider/7/diagnostics/plan",
                     json!({"intent": "PREVIEW", "entry_kind": "ALL_MODELS"}),
@@ -688,13 +534,7 @@ mod tests {
                         .headers_mut()
                         .insert("sec-fetch-site", "same-origin".parse().unwrap());
                 }
-                let response = assert_response(send(&app_state, request).await, status, code).await;
-                if method == Method::PUT {
-                    assert_eq!(
-                        response["data"]["revision"], 0,
-                        "clearing the already-empty selection is a no-op"
-                    );
-                }
+                assert_response(send(&app_state, request).await, status, code).await;
             }
         }
     }
@@ -705,7 +545,6 @@ mod tests {
         upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database).await;
         for (method, path) in [
-            ("PUT", "/model-diagnostics/settings"),
             ("POST", "/provider/7/diagnostics/plan"),
             ("POST", "/provider/7/diagnostics/execute"),
         ] {
@@ -735,10 +574,20 @@ pub(crate) fn router_for_current_compat_test(
     state: Arc<AppState>,
     manager: ManagementAuthContext,
 ) -> axum::Router {
+    let actor = crate::service::operation_audit::VerifiedOperationActor::from_test_context(
+        &cyder_database::user_auth::AuthRequestContext {
+            user_id: manager.user_id,
+            username: cyder_domain::user::Username::parse("operator").unwrap(),
+            nickname: String::new(),
+            role: manager.role,
+            session_id: 1,
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+        },
+        cyder_domain::user::UserOperation::DiagnosticsExecute,
+    )
+    .unwrap();
     create_model_diagnostics_router()
         .layer(Extension(manager))
-        .layer(Extension(crate::service::admin::model::audit_tests::actor(
-            cyder_domain::user::UserOperation::DiagnosticsExecute,
-        )))
+        .layer(Extension(actor))
         .with_state(state)
 }

@@ -379,15 +379,12 @@ paths:
       operationId: checkProvider
       summary: Check the Provider default generation contract exactly once
       description: >-
-        Saved Provider/Model/Credential input is a compatibility adapter over formal model
-        diagnostics and therefore creates normal RequestRecord, usage, cost, settlement, and
-        native request-source/transform evidence under the configured consumer API Key. A request carrying
-        unsaved draft_channel input remains a temporary connection probe and does not create
-        formal evidence or wallet charges.
-        Neither path creates a management operation record or audit admission barrier.
-        The saved path retains normal request/financial ownership and cancellation.
-        Temporary probes create no formal request evidence or wallet charge.
-        Missing receipts remain unknown; no automatic replay is performed.
+        A check of saved Provider, model and credential uses formal diagnostics under the
+        authorized browser session. It dispatches through the proxy and records request,
+        usage and applicable model and tool costs. The saved request has no downstream
+        consumption credential and no wallet debit. Draft input uses the independent
+        connection probe without formal request evidence or wallet effects.
+        Neither branch creates an operation audit result. Missing receipts remain unknown.
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
         "422": { $ref: "#/components/responses/ManagerError" }

@@ -29,7 +29,7 @@ Image prices use the actual final image count and only confirmed specifications.
 
 ## Formal diagnostics and verification
 
-Saved xAI/New API Models use the existing formal Model diagnostics under Manager. Quick checks follow the Provider's saved default generation API. Advanced checks show applicable cases per API; an API disabled for normal generation can still be selected deliberately for a diagnostic. PREVIEW is read-only; PREPARE binds the current case, the real consumer API Key, selected Provider credential, and saved object versions. Executions use the normal governance, Evidence, Rate Card, and Credit path, with the fixed three-case concurrency limit and ordinary cancellation/receipt behavior. xAI image probes do not invent size or a tool model. Plans and prepared proofs are process-local and do not create persistent diagnostic contexts.
+Admin and manager can run formal diagnostics on saved xAI/New API Models. Quick checks follow the Provider's saved default generation API. Advanced checks show applicable cases per API, including APIs disabled for ordinary generation. PREVIEW is read-only. PREPARE binds the initiator, case, selected upstream credential and saved versions. Execution has a fixed three-case concurrency limit and saves normal request evidence, applicable cost and zero User-wallet debit. xAI image probes use the saved host tool binding and omit unproven image sizes. Plans and prepared proofs are process-local.
 
 Tests use synthetic fixtures, loopback upstreams, isolated database/Redis instances, and a local Chrome browser. They do not establish reachability, credential validity, pricing accuracy, or behavior of a live xAI account or New API deployment.
 

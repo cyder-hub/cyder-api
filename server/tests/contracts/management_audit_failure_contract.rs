@@ -126,7 +126,7 @@ async fn logging_fault_preserves_production_grants_financial_atomicity_and_secre
         cyder_api::service::id_generator::install_process_id_generator(generator.clone()).is_ok()
     );
     let url = db_path.to_string_lossy().into_owned();
-    drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+    drop(StartupDatabaseConnection::establish_for_test(&url, Duration::from_secs(5)).unwrap());
     let database = Arc::new(
         DatabaseRuntime::connect(&url, 2, DatabaseIoConfig::default(), generator.clone())
             .await

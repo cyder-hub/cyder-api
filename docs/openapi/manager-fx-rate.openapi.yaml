@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager FX Rate Living Contract
   version: 1.0.0-pre.1
-  description: Immutable FX facts and the single ECB/manual source control plane for one administrator.
+  description: Immutable USD/CNY facts and one automatic ECB setting. Startup adopts a system preset when the FX fact table is empty.
 servers:
   - url: /
 security:
@@ -283,7 +283,7 @@ components:
         quote_currency: {"type": "string", "const": "CNY"}
         rate_numerator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
         rate_denominator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
-        source: {"type": "string", "enum": ["ECB", "MANUAL"]}
+        source: {"type": "string", "enum": ["ECB", "MANUAL", "PRESET"]}
         provider_date: {"type": ["string", "null"], "format": "date"}
         manual_reason: {"type": ["string", "null"], "maxLength": 500}
         effective_at: {"$ref": "#/components/schemas/UtcMillis"}

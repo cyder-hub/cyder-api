@@ -90,6 +90,38 @@ fn blocking(fail: bool) -> Arc<BlockingFetcher> {
 }
 
 #[tokio::test]
+async fn offline_refresh_keeps_the_committed_preset_available_for_dispatch() {
+    let db = TestDatabase::new_sqlite_default("native-fx-preset-offline.sqlite").await;
+    let clock = Arc::new(AtomicI64::new(NOW));
+    let fetcher = Arc::new(QueueFetcher {
+        responses: Mutex::new([Err(FxProviderError::Timeout)].into()),
+        calls: AtomicUsize::new(0),
+    });
+    let fx = service(&db, fetcher.clone(), clock.clone());
+    fx.state().await.unwrap();
+    let (_, preset) = fx.freeze().await.unwrap();
+    assert_eq!(preset.candidate(), &FxFactCandidate::preset());
+    let FxRefreshOutcome::Failed { error_code, state } = fx.refresh().await.unwrap() else {
+        panic!("offline refresh");
+    };
+    assert_eq!(error_code, FxRefreshErrorCode::FetchTimeout);
+    assert_eq!(state.control.current(), Some(&preset));
+    assert_eq!(state.control.pair().revision(), 0);
+    assert_eq!(state.refresh.last_attempt_at(), Some(NOW));
+    assert_eq!(state.refresh.last_success_at(), None);
+    assert_eq!(fx.freeze().await.unwrap().1, preset);
+    assert_eq!(
+        Repository::list(&db, None, 10).await.unwrap().items,
+        [preset.clone()]
+    );
+    let restarted = service(&db, fetcher.clone(), clock);
+    assert_eq!(restarted.state().await.unwrap().refresh, Default::default());
+    assert_eq!(restarted.freeze().await.unwrap().1, preset);
+    assert_eq!(fetcher.calls.load(Ordering::SeqCst), 1);
+    db.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
 async fn same_value_date_change_updates_only_process_success_and_restart_has_no_fetch_history() {
     let db = TestDatabase::new_sqlite_default("native-fx-process.sqlite").await;
     let clock = Arc::new(AtomicI64::new(NOW));
@@ -106,7 +138,8 @@ async fn same_value_date_change_updates_only_process_success_and_restart_has_no_
     });
     let fx = service(&db, fetcher.clone(), clock.clone());
     let initial = fx.state().await.unwrap();
-    assert!(initial.control.current().is_none());
+    let preset = initial.control.current().unwrap().clone();
+    assert_eq!(preset.candidate(), &FxFactCandidate::preset());
     assert_eq!(initial.refresh, Default::default());
     let FxRefreshOutcome::Succeeded {
         result: first,
@@ -156,7 +189,7 @@ async fn same_value_date_change_updates_only_process_success_and_restart_has_no_
     );
     assert_eq!(
         Repository::list(&db, None, 200).await.unwrap().items,
-        [fact.clone()]
+        [fact.clone(), preset]
     );
     let restarted = service(&db, fetcher.clone(), clock.clone())
         .state()
@@ -251,7 +284,7 @@ async fn stale_result(fail: bool) {
     assert_eq!(state.refresh.last_error_code(), None);
     assert_eq!(
         Repository::list(&db, None, 200).await.unwrap().items.len(),
-        1
+        2
     );
     assert!(matches!(
         fx.refresh().await.unwrap(),
@@ -281,7 +314,11 @@ async fn cancellation_releases_single_flight_without_claiming_success() {
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(fx.process_status().last_success_at(), None);
-    assert!(fx.state().await.unwrap().control.current().is_none());
+    let state = fx.state().await.unwrap();
+    assert_eq!(
+        state.control.current().unwrap().candidate(),
+        &FxFactCandidate::preset()
+    );
     clock.store(NOW + 1, Ordering::SeqCst);
     let owner = fx.clone();
     let task = tokio::spawn(async move { owner.refresh().await });
@@ -297,7 +334,7 @@ async fn cancellation_releases_single_flight_without_claiming_success() {
     assert_eq!(fetcher.calls.load(Ordering::SeqCst), 2);
     assert_eq!(
         Repository::list(&db, None, 200).await.unwrap().items.len(),
-        1
+        2
     );
     db.runtime().close_and_drain().await;
 }

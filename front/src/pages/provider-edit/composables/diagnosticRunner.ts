@@ -9,7 +9,6 @@ export const MODEL_DIAGNOSTIC_CONCURRENCY = 3;
 export interface DiagnosticRunItem {
   id: string;
   providerId: number;
-  consumerApiKeyId: number;
   executionCredential: string;
 }
 
@@ -29,6 +28,33 @@ export interface DiagnosticRunSummary {
   knownCostTotals: Array<{ currency: string; amountPicos: string }>;
   unknownCostRequestCount: number;
   requestIds: string[];
+}
+
+export function summarizeDiagnosticReceipts(items: readonly DiagnosticRunItemState[]) {
+  const totals = new Map<string, bigint>();
+  let unknownCostRequestCount = 0;
+  const requestIds: string[] = [];
+  for (const item of items) {
+    if (!item.result) {
+      if (item.status === "FAILED" || item.status === "INTERRUPTED") {
+        unknownCostRequestCount += 1;
+      }
+      continue;
+    }
+    unknownCostRequestCount += item.result.unknown_cost_request_count;
+    requestIds.push(...item.result.request_ids);
+    for (const cost of item.result.known_costs) {
+      const amount = BigInt(cost.amount_picos);
+      totals.set(cost.currency, (totals.get(cost.currency) ?? 0n) + amount);
+    }
+  }
+  return {
+    knownCostTotals: [...totals]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([currency, amount]) => ({ currency, amountPicos: amount.toString() })),
+    unknownCostRequestCount,
+    requestIds,
+  };
 }
 
 interface QueuedItem {
@@ -52,34 +78,12 @@ export interface DiagnosticRunnerDependencies {
   onConnectionError?: () => void;
 }
 
-const CONSUMER_FAILURE_CODES = new Set([
-  "authentication_error",
-  "api_key_disabled_error",
-  "api_key_expired_error",
-  "rate_limit_error",
-  "concurrency_limit_error",
-  "quota_exhausted_error",
-  "credit_balance_exhausted",
-]);
-const CONSUMER_FAILURE_SYMBOLS = new Set([
-  "MODEL_DIAGNOSTIC_API_KEY_UNAVAILABLE",
-]);
-
-const errorFacts = (cause: unknown) => {
-  if (typeof cause !== "object" || cause === null || !("response" in cause)) {
-    return { message: cause instanceof Error ? cause.message : "Diagnostic request failed" };
-  }
-  const response = (cause as {
-    response?: { data?: { msg?: unknown; symbol?: unknown; error?: { code?: unknown } } };
-  }).response;
-  return {
-    message: typeof response?.data?.msg === "string"
-      ? response.data.msg
-      : cause instanceof Error ? cause.message : "Diagnostic request failed",
-    symbol: typeof response?.data?.symbol === "string" ? response.data.symbol : undefined,
-    code: typeof response?.data?.error?.code === "string" ? response.data.error.code : undefined,
-  };
-};
+function errorMessage(cause: unknown): string {
+  const fallback = cause instanceof Error ? cause.message : "Diagnostic request failed";
+  if (typeof cause !== "object" || cause === null || !("response" in cause)) return fallback;
+  const message = (cause as { response?: { data?: { msg?: unknown } } }).response?.data?.msg;
+  return typeof message === "string" ? message : fallback;
+}
 
 export class DiagnosticRunner {
   private readonly dependencies: DiagnosticRunnerDependencies;
@@ -168,18 +172,14 @@ export class DiagnosticRunner {
             response.result,
             response.result.error ?? null,
           );
-          if (response.result.failure_code && CONSUMER_FAILURE_CODES.has(response.result.failure_code)) {
-            this.stopQueuedConsumer(queued.item.consumerApiKeyId);
-          }
         })
         .catch((cause: unknown) => {
           if (!this.isCurrent(queued)) return;
-          const facts = errorFacts(cause);
           this.setState(
             queued,
             controller.signal.aborted ? "INTERRUPTED" : "FAILED",
             null,
-            facts.message,
+            errorMessage(cause),
           );
           if (!(cause && typeof cause === "object" && "response" in cause && cause.response)) {
             // The failed call is settled; stop every remaining page-session call.
@@ -187,9 +187,6 @@ export class DiagnosticRunner {
             this.completeOne(queued);
             this.cancelAll();
             this.dependencies.onConnectionError?.();
-          } else if ((facts.symbol && CONSUMER_FAILURE_SYMBOLS.has(facts.symbol))
-            || (facts.code && CONSUMER_FAILURE_CODES.has(facts.code))) {
-            this.stopQueuedConsumer(queued.item.consumerApiKeyId);
           }
         })
         .finally(() => {
@@ -197,17 +194,6 @@ export class DiagnosticRunner {
           if (this.isCurrent(queued)) this.completeOne(queued);
           this.pump();
         });
-    }
-  }
-
-  private stopQueuedConsumer(consumerApiKeyId: number): void {
-    for (let index = this.queue.length - 1; index >= 0; index -= 1) {
-      const queued = this.queue[index];
-      if (queued.item.consumerApiKeyId !== consumerApiKeyId) continue;
-      this.queue.splice(index, 1);
-      if (!this.isCurrent(queued)) continue;
-      this.setState(queued, "NOT_EXECUTED", null, "Consumer identity can no longer start diagnostics");
-      this.completeOne(queued);
     }
   }
 
@@ -223,33 +209,7 @@ export class DiagnosticRunner {
     if (!group || group.generation !== generation) return;
     this.groups.delete(groupId);
     const items = this.snapshot(groupId);
-    const totals = new Map<string, bigint>();
-    let unknownCostRequestCount = 0;
-    const requestIds: string[] = [];
-    for (const item of items) {
-      if (!item.result) {
-        if (item.status === "FAILED" || item.status === "INTERRUPTED") {
-          unknownCostRequestCount += 1;
-        }
-        continue;
-      }
-      unknownCostRequestCount += item.result.unknown_cost_request_count;
-      requestIds.push(...item.result.request_ids);
-      for (const cost of item.result.known_costs) {
-        const amount = BigInt(cost.amount_picos);
-        totals.set(cost.currency, (totals.get(cost.currency) ?? 0n) + amount);
-      }
-    }
-    group.resolve({
-      groupId,
-      generation,
-      items,
-      knownCostTotals: [...totals]
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([currency, amount]) => ({ currency, amountPicos: amount.toString() })),
-      unknownCostRequestCount,
-      requestIds,
-    });
+    group.resolve({ groupId, generation, items, ...summarizeDiagnosticReceipts(items) });
   }
 
   private setState(

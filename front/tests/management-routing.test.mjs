@@ -13,12 +13,12 @@ import { createGroupMembershipState } from "../src/pages/user-group/membershipSt
 const subject = (role, user_id = 42) => ({ role, user_id, username: `account_${user_id}`, nickname: "Fixture", is_enabled: true });
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const self = ["SELF_ACCOUNT", "SELF_KEYS", "SELF_PASSWORD", "SELF_TOTP"];
-const management = ["PROVIDER_MANAGEMENT", "MODEL_MANAGEMENT", "REQUEST_PATCH_MANAGEMENT", "PRICING_MANAGEMENT", "GROUP_MANAGEMENT", "OPERATIONS_READ", "DIAGNOSTICS_EXECUTE", "DIAGNOSTICS_SETTINGS_READ", "SECRET_REVEAL", "OPERATION_AUDIT_READ"];
-const admin = ["USER_MANAGEMENT", "USER_ROLE_CHANGE", "USER_TOTP_CLEAR", "WALLET_MANAGEMENT", "KEY_POLICY_MANAGEMENT", "DIAGNOSTICS_SETTINGS_WRITE", "SYSTEM_GOVERNANCE"];
+const management = ["PROVIDER_MANAGEMENT", "MODEL_MANAGEMENT", "REQUEST_PATCH_MANAGEMENT", "PRICING_MANAGEMENT", "GROUP_MANAGEMENT", "OPERATIONS_READ", "DIAGNOSTICS_EXECUTE", "SECRET_REVEAL", "OPERATION_AUDIT_READ"];
+const admin = ["USER_MANAGEMENT", "USER_ROLE_CHANGE", "USER_TOTP_CLEAR", "WALLET_MANAGEMENT", "KEY_POLICY_MANAGEMENT", "SYSTEM_GOVERNANCE"];
 
-test("all 22 fixed operation permissions preserve administrator and ordinary User boundaries", () => {
+test("all 20 fixed operation permissions preserve administrator and ordinary User boundaries", () => {
   const operations = [...self, ...management, ...admin, "UNCLASSIFIED"];
-  assert.equal(operations.length, 22);
+  assert.equal(operations.length, 20);
   for (const role of ["admin", "manager", "user"]) {
     for (const op of operations) {
       const expected = self.includes(op) || (role !== "user" && management.includes(op)) || (role === "admin" && admin.includes(op));

@@ -138,15 +138,15 @@ pub(super) async fn verify(
             models.push(format!("fx/{name}"));
         }
     }
-    assert!(
-        cyder_database::fx_rate::FxRateRepository::effective_at(
-            database,
-            chrono::Utc::now().timestamp_millis()
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
+    let fx_status = || request(Method::GET, "/api/admin/fx-rates/status", Some(admin), None);
+    let (_, initial, _) = send(router, fx_status()).await;
+    let preset_id = initial["data"]["current_fact_id"].as_i64().unwrap();
+    let mut fault = cyder_database::test_support::SqliteFixtureConnection::connect(db_url).unwrap();
+    fault
+        .batch_execute("ALTER TABLE fx_rate_fact RENAME TO synthetic_unreadable_fx")
+        .unwrap();
+    let (status, _, _) = send(router, fx_status()).await;
+    assert!(status.is_server_error());
     for model in &models {
         let (status, body, _) = send(
             router,
@@ -166,7 +166,7 @@ pub(super) async fn verify(
         assert_eq!(
             calls.load(Ordering::SeqCst),
             0,
-            "uninitialized FX must prevent every upstream call, including USD wallets and non-wallet modes"
+            "untrusted FX must prevent every upstream call, including USD wallets and non-wallet modes"
         );
     }
     assert_eq!(
@@ -189,11 +189,13 @@ pub(super) async fn verify(
         .0,
         StatusCode::OK
     );
-    let control = cyder_database::fx_rate::FxRateRepository::control(database)
-        .await
+    fault
+        .batch_execute("ALTER TABLE synthetic_unreadable_fx RENAME TO fx_rate_fact")
         .unwrap();
-    command(router, admin, Method::POST, "/api/admin/fx-rates/manual",
-        json!({"expected_revision":control.pair().revision(),"expected_fact_id":control.pair().current_fact_id(),"rate_picos":"7000000000000","reason":"native HTTP FX fixture"})).await;
+    drop(fault);
+    let (status, recovered, _) = send(router, fx_status()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(recovered["data"]["current_fact_id"], preset_id);
     for (index, model) in models.iter().enumerate() {
         let (status, body, _) = send(
             router,
@@ -216,11 +218,11 @@ pub(super) async fn verify(
         .wallet;
     assert_eq!(
         wallet_after.amounts().available(),
-        wallet_before.amounts().available() - 22
+        wallet_before.amounts().available() - 24
     );
     assert_eq!(
         wallet_after.amounts().consumed(),
-        wallet_before.amounts().consumed() + 22
+        wallet_before.amounts().consumed() + 24
     );
     artifact::verify(router, admin, db_url, provider_id).await;
     task.abort();
@@ -261,7 +263,7 @@ fn verify_committed_requests(db_url: &str, provider_id: i64) {
             c.debit_rows,
             c.debit_total
         ),
-        (16, 8, 8, 8, 4, 4, 22),
+        (16, 8, 8, 8, 4, 4, 24),
         "formal HTTP must commit each terminal and exactly one native debit per participating request"
     );
 }

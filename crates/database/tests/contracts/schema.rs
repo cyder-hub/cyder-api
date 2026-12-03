@@ -5,12 +5,12 @@ macro_rules! both_databases {
     ($sqlite:ident, $postgres:ident, $body:ident) => {
         #[test]
         fn $sqlite() {
-            $body(&mut Database::sqlite());
+            $body(&mut Database::sqlite_base_ddl());
         }
         #[test]
         #[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
         fn $postgres() {
-            $body(&mut Database::postgres());
+            $body(&mut Database::postgres_base_ddl());
         }
     };
 }
@@ -61,8 +61,23 @@ const TABLE_WIDTHS: &[(&str, usize)] = &[
     ("operation_audit", 8),
 ];
 
-both_databases!(sqlite_catalog, postgres_catalog, catalog);
-fn catalog(db: &mut Database) {
+#[test]
+fn sqlite_catalog() {
+    catalog(false);
+}
+
+#[test]
+#[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
+fn postgres_catalog() {
+    catalog(true);
+}
+
+fn catalog(postgres: bool) {
+    use cyder_database::test_support::BootstrapFailure;
+
+    let mut fixture = super::bootstrap::Fixture::new(postgres);
+    assert!(fixture.initialize(BootstrapFailure::None).unwrap());
+    let db = &mut fixture.db;
     let (query, expected) = if db.is_postgres() {
         (
             include_str!("schema/postgres-catalog.sql"),
@@ -74,12 +89,25 @@ fn catalog(db: &mut Database) {
             include_str!("schema/sqlite-catalog.json"),
         )
     };
-    // These reviewed physical catalogs are independent of the production bootstrap.
-    let actual: Value = serde_json::from_str(&db.text(query)).unwrap();
+    // Compare the migrated business schema with the independently reviewed physical catalog.
+    let mut actual: Value = serde_json::from_str(&db.text(query)).unwrap();
+    if postgres {
+        for kind in ["columns", "constraints", "indexes"] {
+            actual[kind]
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["table"] != "__diesel_schema_migrations");
+        }
+    } else {
+        actual
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["table"] != "__diesel_schema_migrations");
+    }
     let expected: Value = serde_json::from_str(expected).unwrap();
     assert_eq!(
         actual, expected,
-        "complete base catalog differs (including checks, defaults, keys, indexes, triggers and function bodies)"
+        "complete migrated catalog differs (including checks, defaults, keys, indexes, triggers and function bodies)"
     );
     assert_eq!(TABLE_WIDTHS.len(), 43);
     assert_eq!(
@@ -99,8 +127,12 @@ fn catalog(db: &mut Database) {
             db.text(&format!(
                 "SELECT CAST(count(*) AS TEXT) AS value FROM {table}"
             )),
-            "0",
-            "DDL must not seed {table}"
+            match *table {
+                "system_setting" => "3",
+                "fx_rate_fact" => "1",
+                _ => "0",
+            },
+            "unexpected startup rows in {table}"
         );
     }
     if db.is_postgres() {
@@ -118,7 +150,7 @@ fn catalog(db: &mut Database) {
         assert_eq!(db.text("SELECT count(*)::text AS value FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname IN ('json_text_valid','json_text_type','system_setting_value_valid','date_text_valid') AND proisstrict AND provolatile='i'"), "4");
     } else {
         assert_eq!(
-            db.text("SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_schema WHERE type='table'"),
+            db.text("SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_schema WHERE type='table' AND name<>'__diesel_schema_migrations'"),
             "43"
         );
         assert_eq!(db.text("SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL"), "53");
@@ -150,7 +182,9 @@ fn catalog(db: &mut Database) {
             "ok"
         );
     }
+    db.execute("BEGIN");
     db.check_foreign_keys();
+    db.execute("ROLLBACK");
 }
 
 #[tokio::test]

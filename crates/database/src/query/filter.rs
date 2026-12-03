@@ -19,6 +19,7 @@ pub struct RequestFilters {
     pub response_transform_status: Option<String>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
+    pub personal_owner: Option<i64>,
     pub user_id: Option<i64>,
     pub api_key_id: Option<i64>,
     pub provider_id: Option<i64>,
@@ -56,6 +57,16 @@ pub(crate) struct Predicate {
     pub values: Vec<Bind>,
 }
 impl Predicate {
+    pub fn restrict_personal(&mut self, user_id: i64) -> Result<(), PersistenceError> {
+        if user_id <= 0 {
+            return Err(parameter("invalid User owner"));
+        }
+        let owner = self.number(user_id);
+        self.clauses
+            .push(format!("r.user_id={owner} AND r.request_source='STANDARD'"));
+        Ok(())
+    }
+
     pub fn number(&mut self, value: i64) -> String {
         self.values.push(Bind::Number(value));
         format!("${}", self.values.len())
@@ -147,6 +158,16 @@ impl RequestFilters {
         let at = p.number(snapshot_at);
         p.clauses
             .push(format!("r.received_at<={at} AND r.persisted_at<={at}"));
+        if let Some(user_id) = self.personal_owner {
+            p.restrict_personal(user_id)?;
+        }
+        if self.user_id.is_some()
+            || self
+                .operations
+                .is_some_and(|selection| selection.filters.user_id.is_some())
+        {
+            p.clauses.push("r.api_key_id IS NOT NULL".into());
+        }
         for (column, value) in [
             ("r.user_id", self.user_id),
             ("r.api_key_id", self.api_key_id),

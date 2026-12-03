@@ -104,7 +104,7 @@ test("group cancellation stops queued dispatch and stale completions cannot over
   assert.equal(changes.filter((state) => state.generation === 2 && state.id === "new").at(-1).status, "SUCCEEDED");
 });
 
-test("consumer governance failure stops only queued cases sharing that identity and never retries", async () => {
+test("an upstream quota failure leaves other cases eligible to execute once", async () => {
   const calls = [];
   const runner = new DiagnosticRunner({
     execute: (entry) => {
@@ -121,13 +121,14 @@ test("consumer governance failure stops only queued cases sharing that identity 
     error: "quota exhausted",
   }));
   await flush();
-  assert.equal(calls.length, 3, "queued cases must not be dispatched or retried");
+  assert.equal(calls.length, 4);
   calls[1].control.resolve(response("2"));
-  calls[2].control.resolve(response("3"));
+  await flush();
+  assert.deepEqual(calls.map(({entry}) => entry.id), ["1", "2", "3", "4", "5"]);
+  for (const call of calls.slice(2)) call.control.resolve(response(call.entry.id));
   const summary = await completion;
-  assert.equal(summary.items.filter((entry) => entry.status === "NOT_EXECUTED").length, 2);
   assert.equal(summary.items.filter((entry) => entry.status === "FAILED").length, 1);
-  assert.equal(summary.items.filter((entry) => entry.status === "SUCCEEDED").length, 2);
+  assert.equal(summary.items.filter((entry) => entry.status === "SUCCEEDED").length, 4);
 });
 
 test("dispatched failures without receipts retain billing uncertainty while queued items do not", async () => {

@@ -158,7 +158,11 @@ pub(crate) fn build_terminal_input(
         let dispatch = dispatch.ok_or("native dispatched request is missing pricing")?;
         if dispatch.rating.request_id() != facts.request_id.as_str()
             || dispatch.credit.as_ref().is_some_and(|credit| {
-                credit.user_id != identity.user_id() || credit.api_key_id != facts.api_key.id
+                credit.user_id != identity.user_id()
+                    || facts
+                        .api_key
+                        .as_ref()
+                        .is_none_or(|key| credit.api_key_id != key.id)
             })
             || facts.target.as_ref().is_none_or(|target| {
                 dispatch.rating.components().first().is_none_or(|owner| {
@@ -184,8 +188,12 @@ pub(crate) fn build_terminal_input(
         request_id: facts.request_id.clone(),
         client_request_id: facts.client_request_id,
         user_id: id(identity.user_id())?,
-        api_key_id: id(facts.api_key.id)?,
-        api_key_credential_id: id(facts.api_key.credential_id)?,
+        api_key_id: facts.api_key.as_ref().map(|key| id(key.id)).transpose()?,
+        api_key_credential_id: facts
+            .api_key
+            .as_ref()
+            .map(|key| id(key.credential_id))
+            .transpose()?,
         logical_model_id: facts.logical_model.as_ref().map(|m| id(m.id)).transpose()?,
         logical_model_version_id: facts
             .logical_model

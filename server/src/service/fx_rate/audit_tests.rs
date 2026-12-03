@@ -115,7 +115,7 @@ async fn contract(cancel: bool) {
             &principal,
             RecordManualFxRateCommand {
                 expected_revision: 0,
-                expected_fact_id: None,
+                expected_fact_id: service.status().await.unwrap().current_fact_id,
                 rate_picos: 7_000_000_000_000,
                 reason: Some("private operator reason".into()),
             },
@@ -173,7 +173,7 @@ async fn contract(cancel: bool) {
     assert_eq!(state.control.current().unwrap().id(), fact_id);
     assert_eq!(
         Repository::list(&db, None, 200).await.unwrap().items.len(),
-        1
+        2
     );
     assert_eq!(
         state.refresh.last_error_code().unwrap().as_str(),
@@ -225,7 +225,7 @@ async fn unavailable_operation_log_does_not_block_fx_fetch_or_change_success() {
             &actor(UserOperation::PricingManagement),
             ConfigureAutomaticFxSourceCommand {
                 expected_revision: off.state.pair().revision(),
-                expected_fact_id: None,
+                expected_fact_id: off.state.pair().current_fact_id(),
                 enabled: true,
             },
         )

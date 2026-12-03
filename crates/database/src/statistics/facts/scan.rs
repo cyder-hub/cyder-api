@@ -168,6 +168,9 @@ impl FactReadPlan {
     ) -> Result<StatementPage, PersistenceError> {
         let mut scope = SourceSelection::with_group(self.selection, self.group)?.scope;
         let mut clauses = vec![scope.predicate];
+        if self.owner.is_some() {
+            clauses.push("r.request_source='STANDARD'".into());
+        }
         if let Some(groups) = &self.groups {
             if groups.len() > 100 || self.group.is_some() {
                 return Err(invalid("selected groups"));

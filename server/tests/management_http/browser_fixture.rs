@@ -44,13 +44,13 @@ async fn serve() {
         cyder_api::service::id_generator::install_process_id_generator(Arc::clone(&generator))
             .is_ok()
     );
-    StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap();
+    StartupDatabaseConnection::establish(&url, Duration::from_secs(5), &generator).unwrap();
     let database = Arc::new(
         DatabaseRuntime::connect(&url, 4, DatabaseIoConfig::default(), Arc::clone(&generator))
             .await
             .unwrap(),
     );
-    // External FX is excluded; the browser publishes a manual fact through the real API.
+    // Disable network refresh while preserving the committed startup preset.
     let control = FxRateRepository::control(&database).await.unwrap();
     FxRateRepository::toggle(
         &database,

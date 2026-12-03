@@ -258,3 +258,9 @@ test("plan grants require both exact cycle and transaction IDs while adjustment 
   }
   assert.equal(financialRows([{kind:"WALLET_ADJUSTMENT",adjustment_receipt_id:"00000000-0000-4000-8000-000000000111",transaction_id:null}],t).length,1);
 });
+
+test("historical diagnostic settings keep their audit label and have no settings link", () => {
+  const historical = association("DIAGNOSTIC_SETTINGS", null, { href: "/app/admin/settings#model-diagnostics" });
+  assert.equal(operationTargetLocation(historical, subject()), null);
+  assert.match(associationLabel(historical, key => key), /DIAGNOSTIC_SETTINGS/);
+});

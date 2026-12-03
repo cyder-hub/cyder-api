@@ -65,7 +65,7 @@ async fn native_artifact_service_retains_identity_and_verified_restore_with_logg
     .await
     .unwrap();
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             source.database_url(),
             Duration::from_secs(5),
         )

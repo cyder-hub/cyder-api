@@ -578,8 +578,11 @@ mod tests {
     async fn shared_commands_enforce_limit_and_publish_credential_changes() {
         let database = TestDatabase::new_sqlite_default("shared-user-key-commands.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
-                .unwrap(),
+            StartupDatabaseConnection::establish_for_test(
+                database.database_url(),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
         );
         let runtime = database.runtime();
         let now = chrono::Utc::now().timestamp_millis();

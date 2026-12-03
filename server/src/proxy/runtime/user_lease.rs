@@ -16,11 +16,11 @@ pub(crate) struct UserRequestLeaseFinalizer {
 
 impl UserRequestLeaseFinalizer {
     pub(crate) fn new(
-        guard: UserRequestLeaseGuard,
+        guard: Option<UserRequestLeaseGuard>,
         observation: Arc<RequestObservationContext>,
     ) -> Self {
         Self {
-            guard: Some(guard),
+            guard,
             observation,
             coordinator: None,
         }

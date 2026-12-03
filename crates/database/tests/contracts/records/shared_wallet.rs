@@ -6,8 +6,8 @@ async fn verify(db: TestDatabase) {
     let first = fixture::input(9903, AccountingMode::WalletAndCost, None);
     let original = fixture::input(9904, AccountingMode::WalletAndCost, None);
     let mut graph = original.terminal().input().clone();
-    graph.record.api_key_id = FactId::try_new(60).unwrap();
-    graph.record.api_key_credential_id = FactId::try_new(62).unwrap();
+    graph.record.api_key_id = Some(FactId::try_new(60).unwrap());
+    graph.record.api_key_credential_id = Some(FactId::try_new(62).unwrap());
     let second = TerminalRequestInput::new(
         TerminalRecord::try_new(graph).unwrap(),
         original.rated().clone(),

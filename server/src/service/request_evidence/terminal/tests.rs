@@ -25,13 +25,15 @@ pub(super) fn start(request_id: &str, streaming: bool) -> RequestEvidenceStart {
         request_id: request_id.into(),
         observation: crate::logging::RequestObservationContext::for_test(request_id),
         client_request_id: Some("synthetic-client".into()),
-        api_key: cyder_domain::request_evidence::ApiKeySnapshot {
-            id: 50,
-            credential_id: 52,
-            name: "synthetic".into(),
-            key_mask: "cyder****test".into(),
+        identity: crate::service::request_evidence::RequestEvidenceIdentity::Consumer {
+            user: UserIdentity::try_new(7, "native_capture").unwrap(),
+            api_key: cyder_domain::request_evidence::ApiKeySnapshot {
+                id: 50,
+                credential_id: 52,
+                name: "synthetic".into(),
+                key_mask: "cyder****test".into(),
+            },
         },
-        user_identity: UserIdentity::try_new(7, "native_capture").unwrap(),
         client_ip: Some("127.0.0.1".into()),
         operation: RequestOperation::Conversation,
         downstream_protocol: DownstreamProtocol::Openai,
@@ -125,6 +127,7 @@ pub(super) fn pricing_parameters(
         vec![ComponentPricing {
             identity: target.identity,
             profile: target.profile,
+            diagnostic: false,
             pricing: ComponentPrice::Ready(price),
         }],
         None,
@@ -373,7 +376,7 @@ async fn native_success_failure_cancel_and_stream_truncation_use_the_same_termin
             }
         );
         assert_eq!(input.record.user_id.get(), 7);
-        assert_eq!(input.record.api_key_id.get(), 50);
+        assert_eq!(input.record.api_key_id.unwrap().get(), 50);
         assert_eq!(input.record.provider_credential_id.unwrap().get(), 3);
         assert_eq!(input.record.upstream_reported_model, None);
         assert_eq!(

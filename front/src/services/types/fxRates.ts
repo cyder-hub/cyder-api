@@ -27,7 +27,7 @@ export interface FxRateFact {
   quote_currency: "CNY";
   rate_numerator: string;
   rate_denominator: string;
-  source: "ECB" | "MANUAL";
+  source: "ECB" | "MANUAL" | "PRESET";
   provider_date: string | null;
   manual_reason: string | null;
   effective_at: number;

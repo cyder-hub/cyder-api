@@ -16,6 +16,7 @@ fn state(
     let setting =
         SystemSetting::initialize(SystemSettingValue::FxAutomaticEnabled(enabled), 0).unwrap();
     let candidate = source.map(|s| match s {
+        FxSource::Preset => FxFactCandidate::preset(),
         FxSource::Manual => FxFactCandidate::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap(),
         FxSource::Ecb => {
             let d = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
@@ -95,7 +96,8 @@ fn health_projector_covers_all_closed_states_and_exact_stale_boundary() {
             state.control.pair().current_fact_id()
         );
     }
-    let persisted = project_status(&state(true, Some(FxSource::Ecb), None, false), 1234);
+    let persisted = project_status(&state(true, Some(FxSource::Preset), None, false), 1234);
+    assert_eq!(persisted.health, FxSourceHealth::NotRefreshed);
     assert!(
         persisted.last_attempt_at.is_none()
             && persisted.last_success_at.is_none()
@@ -119,7 +121,7 @@ async fn manual_change_and_noop_emit_only_actual_change_events_without_private_i
     let (service, runner) = service(&db).await;
     let command = RecordManualFxRateCommand {
         expected_revision: 0,
-        expected_fact_id: None,
+        expected_fact_id: service.status().await.unwrap().current_fact_id,
         rate_picos: 7_250_000_000_000,
         reason: Some("private operator evidence".into()),
     };
@@ -297,7 +299,7 @@ async fn configuration_noop_preserves_verified_actor_permission_checks() {
     let state = service.status().await.unwrap();
     assert!(state.automatic_enabled);
     assert_eq!(state.revision, 0);
-    assert!(state.current_fact_id.is_none());
+    assert!(state.current_fact_id.is_some());
     assert!(runner.drain_mutation_events().is_empty());
     db.runtime().close_and_drain().await;
 }
@@ -309,6 +311,7 @@ async fn complete_toggle_target_returns_actual_pair_without_overflowing_stale_ex
     let db = TestDatabase::new_sqlite_default("native-fx-noop-max-revision.sqlite").await;
     let (service, runner) = service(&db).await;
     let principal = actor(UserOperation::PricingManagement);
+    let preset = service.status().await.unwrap().current_fact_id;
     let outcome = service
         .configure_automatic_source_audited(
             &principal,
@@ -322,7 +325,7 @@ async fn complete_toggle_target_returns_actual_pair_without_overflowing_stale_ex
         .unwrap();
     assert_eq!(outcome.outcome, FxRefreshResultKind::Unchanged);
     assert_eq!(outcome.status.revision, 0);
-    assert!(outcome.status.current_fact_id.is_none());
+    assert_eq!(outcome.status.current_fact_id, preset);
     assert!(
         outcome.status.last_attempt_at.is_none(),
         "complete targets do not fetch"
@@ -381,7 +384,7 @@ async fn selected_fx_records_actual_manual_fact_and_config_without_automatic_ref
     let actor = actor(UserOperation::PricingManagement);
     let command = RecordManualFxRateCommand {
         expected_revision: 0,
-        expected_fact_id: None,
+        expected_fact_id: service.status().await.unwrap().current_fact_id,
         rate_picos: 7_250_000_000_000,
         reason: Some("private FX financial reason".into()),
     };

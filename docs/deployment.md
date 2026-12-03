@@ -1,6 +1,6 @@
 # Single-instance Docker deployment
 
-Install into a fresh SQLite database or empty PostgreSQL public schema and independent empty Artifact, Redis and performance-log locations. The current base has 43 business tables/386 columns and one technical registration, `20261106000000`. Startup seeds four settings; the first admin is initialized through the browser. Keep this database when upgrading the software. Startup applies pending migrations in version order and commits their history and changes together. A migration history with a gap or a version unknown to the binary stops startup.
+Install into a fresh SQLite database or empty PostgreSQL public schema and independent empty Artifact, Redis and performance-log locations. SQLite and PostgreSQL share 43 business tables and 386 columns. The base `20261106000000` is followed by diagnostic accounting migration `20261203000000`. Startup seeds `fx.automatic_enabled`, `user.default_group_id` and `user.max_keys_per_user`. Initialize the first admin through the browser. Keep the database when upgrading. Startup applies pending migrations in order and commits their history and changes together. A gap or an unknown version stops startup.
 
 The first release starts a new migration history. Provision an empty database for the first install and let Cyder create the migration table. Later releases reuse that history.
 
@@ -396,21 +396,21 @@ Use an unused data directory owned by the service identity. Relative database, L
 
 | Resource | New-install requirement |
 | --- | --- |
-| SQLite/PostgreSQL | Empty selected database/public schema; startup owns DDL, registration and four settings atomically |
+| SQLite/PostgreSQL | Empty selected database/public schema. Startup atomically owns DDL, migration registration, three current settings and the initial FX fact when required. |
 | Local Artifact | Independent empty private root; no adoption or cleanup of other objects |
 | S3 Artifact | Dedicated private bucket with an independent empty nonoverlapping prefix, satisfying the authoritative preflight |
 | Redis | Unused prefixes for both configured Catalog/cache and Runtime State consumers; do not scan/delete another namespace or run FLUSHDB |
 | Performance files | Dedicated private directory, default `./data/logs/performance` beside the selected YAML |
 | YAML/Secrets | Explicit current configuration and fresh intended keys; no package/migration import or generated Secret fallback |
 
-Schema initialization does not create Providers, credentials, models, prices, FX, Groups or downstream Keys. After admin bootstrap:
+After admin bootstrap:
 
 1. Set manager browser origin and trusted proxies for the real deployment; verify same-origin login and role boundaries.
 2. Create Providers with current Source/API configuration and encrypted credentials, then saved physical/Logical Models with explicit capabilities.
-3. Initialize the committed effective USD/CNY fact. It is required by every model dispatch, including modes without a wallet debit.
+3. Verify the committed effective USD/CNY fact. Startup supplies the global `PRESET` ratio of 72691/10907 CNY per USD when the FX table is empty. Every dispatch requires an effective fact. A later effective ECB or manual rate can take over.
 4. Bind price cards/calendars and choose wallet/cost participation deliberately. New scenes start `COST_ONLY` with no card; missing prices are Unknown.
-5. Configure Groups/default membership and model access, create Users, set User admission/wallet/plan policy and issue subordinate Keys.
-6. Admin selects the consumer Key for formal diagnostics. Run bounded checks under that real User's Group/governance/wallet rules and verify request/Artifact/ledger facts.
+5. As admin or manager, run a bounded formal diagnostic against a saved target. Verify the management initiator, upstream credential, usage and applicable cost in Records. A fresh installation can run this check before issuing a Key, crediting a wallet or refreshing FX over the network.
+6. For consumer traffic, configure Groups and model access, create Users, set User admission, wallet and plan policy, then issue subordinate Keys.
 
 Upstream model discovery is a normal bounded administrator read with explicit import selection. Business record/Artifact/performance downloads remain available; none is an installation migration/export package. See [identity](user-foundation.md), [models](model-management.md), [pricing](periodic-pricing.md), [FX/money](request-cost-usd.md) and [diagnostics](model-diagnostics.md).
 

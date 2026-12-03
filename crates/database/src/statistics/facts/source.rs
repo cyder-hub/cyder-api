@@ -51,6 +51,7 @@ fn saved_money(
     usd: i64,
     flags: PricingFlags,
     uncertain: bool,
+    diagnostic_pricing: Option<PricingStatus>,
 ) -> Result<OperationsMoneyTotals, PersistenceError> {
     if !included {
         return Ok(OperationsMoneyTotals {
@@ -64,18 +65,23 @@ fn saved_money(
         uncertain_settlement: uncertain,
         ..Default::default()
     };
-    // These are already saved facts. Status and usage never gate an amount.
+    let incomplete = matches!(
+        diagnostic_pricing,
+        Some(PricingStatus::PartiallyRated | PricingStatus::Unrated | PricingStatus::RatingFailed)
+    );
+    let affected = u64::from(gaps.any() || incomplete);
     let mut total = OperationsMoneyTotals {
         known_usd_picos: i128::from(usd),
         known_usd_components: u64::from(currency.is_some()),
         known_source_components: u64::from(currency.is_some()),
-        affected_components: u64::from(gaps.any()),
-        affected_requests: u64::from(gaps.any()),
+        unknown_amount_components: u64::from(incomplete && currency.is_none()),
+        affected_components: affected,
+        affected_requests: affected,
         component_gaps: OperationsGapCounts::observe(gaps),
         request_gaps: OperationsGapCounts::observe(gaps),
         ..Default::default()
     };
-    if (original != 0 || usd != 0)
+    if (original != 0 || usd != 0 || has_priced_amount(diagnostic_pricing))
         && let Some(currency) = currency
     {
         total.source_picos.insert(
@@ -88,6 +94,12 @@ fn saved_money(
         );
     }
     Ok(total)
+}
+fn has_priced_amount(status: Option<PricingStatus>) -> bool {
+    matches!(
+        status,
+        Some(PricingStatus::Rated | PricingStatus::PartiallyRated)
+    )
 }
 fn finish_gaps(total: &mut OperationsMoneyTotals) {
     let c = &mut total.request_gaps;
@@ -112,23 +124,35 @@ impl Accumulator {
         pricing_flags: i32,
         wallet_status: WalletSettlementStatus,
         primary: bool,
+        diagnostic_pricing: Option<PricingStatus>,
     ) -> Result<(), PersistenceError> {
         self.request_usage.observe(usage).map_err(integrity)?;
         self.owner_usage
             .merge(UsageTotals::observe_owner(usage).map_err(integrity)?)
             .map_err(integrity)?;
-        self.money.paired.observe(money).map_err(integrity)?;
+        let known_zero = has_priced_amount(diagnostic_pricing);
+        self.money
+            .paired
+            .observe_with_currency(money, known_zero)
+            .map_err(integrity)?;
         let flags = PricingFlags::try_new(u32::try_from(pricing_flags).map_err(integrity)?)
             .map_err(integrity)?;
+        let currency = money.pricing_currency.filter(|_| {
+            diagnostic_pricing.is_none()
+                || known_zero
+                || money.amount_picos.get() != 0
+                || money.usd_amount_picos.get() != 0
+        });
         self.money
             .valuation
             .merge(&saved_money(
-                true,
-                money.pricing_currency,
+                diagnostic_pricing != Some(PricingStatus::NotBillable),
+                currency,
                 money.amount_picos.get(),
                 money.usd_amount_picos.get(),
                 flags,
                 false,
+                diagnostic_pricing,
             )?)
             .map_err(integrity)?;
         self.money
@@ -137,11 +161,12 @@ impl Accumulator {
                 money
                     .accounting_flags
                     .contains(AccountingFlags::COST_INCLUDED),
-                money.pricing_currency,
+                currency,
                 money.amount_picos.get(),
                 money.usd_amount_picos.get(),
                 flags,
                 false,
+                diagnostic_pricing,
             )?)
             .map_err(integrity)?;
         self.money
@@ -156,6 +181,7 @@ impl Accumulator {
                     wallet_status,
                     WalletSettlementStatus::PartiallySettled | WalletSettlementStatus::Unsettled
                 ),
+                None,
             )?)
             .map_err(integrity)?;
         checked_count(&mut self.owners, 1)?;
@@ -242,6 +268,65 @@ fn totals(cell: &FactCell) -> StatisticsTotals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_cost_coverage_keeps_zero_partial_unknown_and_excluded_separate() {
+        let mut acc = Accumulator::default();
+        for (index, (status, currency, amount, included)) in [
+            (PricingStatus::Rated, Some(MoneyCurrency::Usd), 0, true),
+            (
+                PricingStatus::PartiallyRated,
+                Some(MoneyCurrency::Cny),
+                7,
+                true,
+            ),
+            (
+                PricingStatus::RatingFailed,
+                Some(MoneyCurrency::Usd),
+                0,
+                true,
+            ),
+            (PricingStatus::NotBillable, None, 0, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            acc.observe(
+                OwnerUsageSummary::default(),
+                OwnerMoney {
+                    pricing_currency: currency,
+                    wallet_currency: None,
+                    amount_picos: Nonnegative::try_new(amount).unwrap(),
+                    wallet_amount_picos: Nonnegative::try_new(0).unwrap(),
+                    usd_amount_picos: Nonnegative::try_new(i64::from(amount != 0)).unwrap(),
+                    accounting_flags: AccountingFlags::try_new(u32::from(included)).unwrap(),
+                },
+                0,
+                WalletSettlementStatus::NotRequired,
+                index == 0,
+                Some(status),
+            )
+            .unwrap();
+        }
+        let cell = acc.finish(
+            OperationsView::Request,
+            RequestRecordStatus::Success,
+            &Default::default(),
+            None,
+            None,
+        );
+        assert_eq!(cell.money.cost, cell.money.valuation);
+        let cost = cell.money.cost;
+        assert_eq!(cost.source_picos[&CurrencyCode::parse("USD").unwrap()], 0);
+        assert_eq!(cost.source_picos[&CurrencyCode::parse("CNY").unwrap()], 7);
+        assert_eq!(cost.known_source_components, 2);
+        assert_eq!(cost.known_usd_picos, 1);
+        assert_eq!(cost.unknown_amount_components, 1);
+        assert_eq!(cost.excluded_components, 1);
+        assert_eq!(cost.affected_components, 2);
+        assert_eq!(cost.affected_requests, 1);
+    }
+
     #[test]
     fn saved_amounts_ignore_usage_and_terminal_status_and_keep_wallet_owner_sets_paired() {
         let n = |v| Nonnegative::try_new(v).unwrap();
@@ -275,6 +360,7 @@ mod tests {
                         WalletSettlementStatus::NotRequired
                     },
                     index == 0,
+                    None,
                 )
                 .unwrap();
             }
@@ -361,6 +447,7 @@ impl RequestAccumulator {
             value.parent.data.money()?,
             value.parent.data.pricing_flags,
             closed(&value.parent.data.primary_wallet_settlement_status)?,
+            closed(&value.parent.data.primary_pricing_status)?,
             true,
             owner.as_ref(),
         )?;
@@ -441,11 +528,32 @@ impl RequestAccumulator {
         money: OwnerMoney,
         pricing_flags: i32,
         status: WalletSettlementStatus,
+        pricing_status: PricingStatus,
         primary: bool,
         owner: Option<&FactOwnerIdentity>,
     ) -> Result<(), PersistenceError> {
-        self.whole
-            .observe(usage, money, pricing_flags, status, primary)?;
+        let diagnostic_pricing = self
+            .parent
+            .record
+            .api_key_id
+            .is_none()
+            .then_some(pricing_status);
+        if diagnostic_pricing.is_some()
+            && (money.wallet_amount_picos.get() != 0
+                || money
+                    .accounting_flags
+                    .contains(AccountingFlags::WALLET_USD_INCLUDED))
+        {
+            return Err(integrity("system diagnostic has saved wallet amount"));
+        }
+        self.whole.observe(
+            usage,
+            money,
+            pricing_flags,
+            status,
+            primary,
+            diagnostic_pricing,
+        )?;
         self.wallet_amount = self
             .wallet_amount
             .checked_add(money.wallet_amount_picos.get())
@@ -465,8 +573,14 @@ impl RequestAccumulator {
         if !self.matches(plan, owner) {
             return Ok(());
         }
-        self.selected
-            .observe(usage, money, pricing_flags, status, primary)?;
+        self.selected.observe(
+            usage,
+            money,
+            pricing_flags,
+            status,
+            primary,
+            diagnostic_pricing,
+        )?;
         let (group, label) = self.group(plan, owner);
         let projected = plan.projection_groups.as_ref().or(plan.groups.as_ref());
         if plan.group.is_some_and(|g| g != group)
@@ -476,7 +590,14 @@ impl RequestAccumulator {
         }
         let target = self.groups.entry(group).or_default();
         target.label = label;
-        target.observe(usage, money, pricing_flags, status, primary)
+        target.observe(
+            usage,
+            money,
+            pricing_flags,
+            status,
+            primary,
+            diagnostic_pricing,
+        )
     }
     pub fn tool(
         &mut self,
@@ -484,7 +605,6 @@ impl RequestAccumulator {
         tool: crate::query::RequestToolSummary,
     ) -> Result<(), PersistenceError> {
         let kind: ToolKind = closed(&tool.tool_kind)?;
-        closed::<PricingStatus>(&tool.pricing_status)?;
         closed::<PricingStatus>(&tool.cost_status)?;
         if kind != ToolKind::Search && tool.model_id.is_none()
             || tool.model_id.is_some() && tool.provider_id != self.parent.record.provider_id
@@ -509,6 +629,7 @@ impl RequestAccumulator {
             tool.money(self.parent.data.money()?.wallet_currency)?,
             tool.pricing_flags,
             closed(&tool.wallet_settlement_status)?,
+            closed(&tool.pricing_status)?,
             false,
             owner.as_ref(),
         )
@@ -548,19 +669,19 @@ impl RequestAccumulator {
                 .map(u16::try_from)
                 .transpose()
                 .map_err(integrity)?,
-            user_known: true,
+            user_known: r.api_key_id.is_some(),
             primary_model_known: primary.is_some(),
         });
         let dimensions = OperationsDimensions {
             request_record_id: r.record_id,
             received_at: r.received_at,
-            user: Some(OperationsFrozenIdentity {
+            user: r.api_key_id.map(|_| OperationsFrozenIdentity {
                 id: r.user_id,
                 name: Some(self.parent.display.user_name.clone()),
             }),
-            api_key: Some(OperationsFrozenIdentity {
-                id: r.api_key_id,
-                name: Some(self.parent.display.api_key_name.clone()),
+            api_key: r.api_key_id.map(|id| OperationsFrozenIdentity {
+                id,
+                name: self.parent.display.api_key_name.clone(),
             }),
             logical_model: r.logical_model_id.map(|id| OperationsFrozenIdentity {
                 id,

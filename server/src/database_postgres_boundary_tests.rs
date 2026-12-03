@@ -4,7 +4,7 @@ use cyder_database::{TestDatabase, query::RequestQueryRepository};
 async fn current_schema_exposes_empty_management_facts() {
     let database = TestDatabase::new_sqlite_default("boundary.sqlite").await;
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             database.database_url(),
             std::time::Duration::from_secs(5),
         )

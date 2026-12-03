@@ -188,6 +188,9 @@ pub(in crate::statistics) fn query_native(
     );
     let owner = |primary| {
         let alias = if primary { "d" } else { "t" };
+        let known_price = format!(
+            "{alias}.pricing_currency_code IS NOT NULL AND (r.api_key_id IS NOT NULL OR {alias}.pricing_status IN ('RATED','PARTIALLY_RATED') OR {alias}.amount_picos<>0 OR {alias}.usd_amount_picos<>0)"
+        );
         let value = match metric {
             FactRankMetric::Requests => "CAST(0 AS BIGINT)".into(),
             FactRankMetric::OutputTokens => {
@@ -198,10 +201,10 @@ pub(in crate::statistics) fn query_native(
             }
             FactRankMetric::Money(money_metric) => match money_metric {
                 OperationsMoneyMetric::Valuation => format!(
-                    "CASE WHEN {alias}.pricing_currency_code IS NOT NULL THEN {alias}.usd_amount_picos END"
+                    "CASE WHEN r.api_key_id IS NULL AND {alias}.pricing_status='NOT_BILLABLE' THEN CAST(0 AS BIGINT) WHEN {known_price} THEN {alias}.usd_amount_picos END"
                 ),
                 OperationsMoneyMetric::Cost => format!(
-                    "CASE WHEN ({alias}.accounting_flags&1)=0 THEN CAST(0 AS BIGINT) WHEN {alias}.pricing_currency_code IS NOT NULL THEN {alias}.usd_amount_picos END"
+                    "CASE WHEN ({alias}.accounting_flags&1)=0 THEN CAST(0 AS BIGINT) WHEN {known_price} THEN {alias}.usd_amount_picos END"
                 ),
                 OperationsMoneyMetric::WalletDebit => format!(
                     "CASE WHEN {alias}.wallet_amount_picos>0 THEN {alias}.usd_amount_picos ELSE CAST(0 AS BIGINT) END"
@@ -214,6 +217,8 @@ pub(in crate::statistics) fn query_native(
                 .replace("d.output_tokens", "d.primary_output_tokens")
                 .replace("d.token_lower_bound", "d.primary_token_lower_bound")
                 .replace("d.pricing_currency_code", "d.primary_pricing_currency_code")
+                .replace("d.pricing_status", "d.primary_pricing_status")
+                .replace("d.amount_picos", "d.primary_amount_picos")
                 .replace("d.usd_amount_picos", "d.primary_usd_amount_picos")
                 .replace("d.wallet_amount_picos", "d.primary_wallet_amount_picos")
         } else {

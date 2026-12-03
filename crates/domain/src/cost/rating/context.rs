@@ -174,7 +174,20 @@ pub struct OwnerPricingDraft {
     pub dispatch_issues: Vec<PricingIssue>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FrozenOwnerPricing(pub(super) OwnerPricingDraft);
+pub struct FrozenOwnerPricing(
+    pub(super) OwnerPricingDraft,
+    Option<DiagnosticCostParticipation>,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticCostParticipation {
+    CostDisabled,
+    MissingBinding,
+    NoEffectiveRateCard,
+    Calculate,
+    PriceUnavailable(PricingUnavailableReason),
+}
+
 impl FrozenOwnerPricing {
     /// Read-only values for first-write historical reference validation.
     pub fn draft(&self) -> &OwnerPricingDraft {
@@ -202,7 +215,62 @@ impl FrozenOwnerPricing {
         {
             return Err(PricingError::InvalidContext("owner pricing contract"));
         }
-        Ok(Self(draft))
+        Ok(Self(draft, None))
+    }
+
+    pub fn try_for_diagnostic(
+        mut draft: OwnerPricingDraft,
+        unavailable: Option<PricingUnavailableReason>,
+    ) -> Result<Self, PricingError> {
+        use DiagnosticCostParticipation::*;
+        let participation = if !draft.mode.includes_cost() {
+            CostDisabled
+        } else {
+            match (draft.card.is_some(), unavailable) {
+                (true, None) => Calculate,
+                (false, Some(PricingUnavailableReason::MissingBinding)) => MissingBinding,
+                (false, Some(PricingUnavailableReason::MissingEffectiveRateCardVersion)) => {
+                    NoEffectiveRateCard
+                }
+                (false, Some(reason)) => PriceUnavailable(reason),
+                _ => {
+                    return Err(PricingError::InvalidContext(
+                        "diagnostic price availability",
+                    ));
+                }
+            }
+        };
+        if participation != Calculate {
+            draft.card = None;
+            draft.adjustment = None;
+            draft.dispatch_issues.clear();
+        }
+        let mut owner = Self::try_new(draft)?;
+        owner.1 = Some(participation);
+        Ok(owner)
+    }
+
+    pub fn diagnostic_participation(&self) -> Option<DiagnosticCostParticipation> {
+        self.1
+    }
+
+    pub fn includes_cost(&self) -> bool {
+        match self.1 {
+            None => self.0.mode.includes_cost(),
+            Some(
+                DiagnosticCostParticipation::Calculate
+                | DiagnosticCostParticipation::PriceUnavailable(_),
+            ) => true,
+            Some(
+                DiagnosticCostParticipation::CostDisabled
+                | DiagnosticCostParticipation::MissingBinding
+                | DiagnosticCostParticipation::NoEffectiveRateCard,
+            ) => false,
+        }
+    }
+
+    pub fn requires_wallet(&self) -> bool {
+        self.1.is_none() && self.0.mode.requires_wallet()
     }
 }
 

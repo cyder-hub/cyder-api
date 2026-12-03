@@ -49,7 +49,7 @@ impl TargetKind {
                 Self::UserWallet | Self::UserPlan => P::WalletManagement,
                 Self::UserGroup | Self::GroupPolicy => P::GroupManagement,
                 Self::KeyPolicy => P::KeyPolicyManagement,
-                Self::DiagnosticSettings => P::DiagnosticsSettingsRead,
+                Self::DiagnosticSettings => return false,
                 Self::ModelBatch => P::ModelManagement,
             })
     }

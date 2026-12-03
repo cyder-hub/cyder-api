@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,11 +16,16 @@ test('offline snapshot detects content and permission changes', t => {
   const content = snapshot(path); chmodSync(file, 0o644); assert.notDeepEqual(snapshot(path), content);
 });
 
-test('image database verification reads the actual 43/386 base and rejects altered schemas', t => {
+test('image database verification reads the actual migrated 43/386 schema and rejects altered schemas', t => {
   const path = join(temporary(t), 'fresh.sqlite');
   const db = new DatabaseSync(path);
-  db.exec(readFileSync(join(root, 'crates/database/migrations/sqlite/2026-11-06-000000_base/up.sql'), 'utf8'));
-  db.exec("CREATE TABLE __diesel_schema_migrations (version TEXT NOT NULL); INSERT INTO __diesel_schema_migrations VALUES ('20261106000000')");
+  const migrations = join(root, 'crates/database/migrations/sqlite');
+  db.exec("CREATE TABLE __diesel_schema_migrations (version TEXT NOT NULL)");
+  const register = db.prepare("INSERT INTO __diesel_schema_migrations VALUES (?)");
+  for (const directory of readdirSync(migrations).sort()) {
+    db.exec(readFileSync(join(migrations, directory, 'up.sql'), 'utf8'));
+    register.run(directory.split('_', 1)[0].replaceAll('-', ''));
+  }
   db.close(); verifyDatabase(path);
   const altered = new DatabaseSync(path); altered.exec('CREATE TABLE unexpected (id INTEGER)'); altered.close();
   assert.throws(() => verifyDatabase(path), /business table count/);

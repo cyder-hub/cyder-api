@@ -20,7 +20,10 @@ struct AuditId {
 async fn cancelled_provider_response_preserves_commit_and_cache_with_logging_unavailable() {
     let database = TestDatabase::new_sqlite_default("provider-audit-cancellation.sqlite").await;
     let url = database.database_url().to_owned();
-    drop(StartupDatabaseConnection::establish(&url, std::time::Duration::from_secs(5)).unwrap());
+    drop(
+        StartupDatabaseConnection::establish_for_test(&url, std::time::Duration::from_secs(5))
+            .unwrap(),
+    );
     let state = create_test_app_state(database).await;
     cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap().batch_execute("CREATE TRIGGER provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").unwrap();
     let actor = VerifiedOperationActor::from_authorized_context(
@@ -99,7 +102,10 @@ async fn cancelled_provider_response_preserves_commit_and_cache_with_logging_una
 async fn credential_sync_failure_retains_the_saved_key_and_closed_committed_receipt() {
     let database = TestDatabase::new_sqlite_default("provider-credential-audit-sync.sqlite").await;
     let url = database.database_url().to_owned();
-    drop(StartupDatabaseConnection::establish(&url, std::time::Duration::from_secs(5)).unwrap());
+    drop(
+        StartupDatabaseConnection::establish_for_test(&url, std::time::Duration::from_secs(5))
+            .unwrap(),
+    );
     let state = create_test_app_state(database).await;
     cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap().batch_execute("CREATE TRIGGER provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").unwrap();
     let actor = VerifiedOperationActor::from_authorized_context(

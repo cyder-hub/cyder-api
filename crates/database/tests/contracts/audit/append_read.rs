@@ -452,6 +452,7 @@ async fn association_contract(db: TestDatabase) {
         .unwrap()
         .unwrap();
     assert!(d.record.header.target.available);
+    assert!(d.record.header.target.href.is_none());
     assert!(d.associations[0].available);
     assert_eq!(d.associations[0].name.as_deref(), Some("native-terminal"));
     assert_eq!(d.associations[0].href.as_deref(), Some("/app/admin/user/7"));

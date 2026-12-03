@@ -22,3 +22,16 @@ test("owner amounts read saved P W U and flags directly without total-minus-tool
 test("status flags do not replace preserved amounts with guessed prices or erase saved zeros",()=>{
   const r=record();r.totals.pricing_status="UNRATED";assert.equal(requestMoney(r,"VALUATION").amount,"CNY 9007.199254740993");assert.equal(requestMoney(r,"VALUATION").complete,false);
 });
+
+test("keyless diagnostics omit wallet amounts and distinguish priced zero from waived or unknown cost", () => {
+  const r = { ...record("NOT_REQUIRED"), request_source: "ADMIN_DIAGNOSTIC", api_key_id: null };
+  r.totals.money.wallet = [];
+  r.totals.money.cost = [];
+  assert.equal(requestMoney(r, "WALLET_DEBIT").amount, null);
+  assert.equal(requestMoney(r, "COST").amount, null);
+  r.totals.money.cost = [amount("CNY", "0", "0")];
+  assert.equal(requestMoney(r, "COST").amount, "CNY 0");
+  const historical = { ...r, api_key_id: "50" };
+  historical.totals.money.wallet = [amount("USD", "11", "11")];
+  assert.equal(requestMoney(historical, "WALLET_DEBIT").amount, "USD 0.000000000011");
+});

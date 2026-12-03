@@ -485,7 +485,7 @@ async fn run_round(
         let v = terminal.input();
         if terminals.is_empty(){save(job.output.join(format!("round-{round}-first-terminal.json")),&serde_json::to_value(terminal.input()).unwrap());}
         assert_eq!(v.record.user_id.get(), user.id);
-        assert_eq!(v.record.api_key_id.get(), user.keys[0].id);
+        assert_eq!(v.record.api_key_id.unwrap().get(), user.keys[0].id);
         assert!(v.tools.is_empty());
         assert_eq!(
             serde_json::to_value(v.record.status).unwrap(),

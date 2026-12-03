@@ -124,15 +124,14 @@ export async function productionConsole({ controlledClock = false } = {}) {
   } catch (error) { await close(); throw error; }
 }
 
-// The source disables automatic FX before product startup; tests use only this manual fact.
+// The fixture disables network refresh and keeps the rate adopted at startup.
 export async function initializeFx(app, access) {
   const state = app.ok(await app.api("GET", "/api/admin/fx-rates/status", undefined, access), "FX status");
   assert.equal(state.automatic_enabled, false);
-  if (state.current_fact_id !== null) return state;
-  return app.ok(await app.api("POST", "/api/admin/fx-rates/manual", {
-    expected_revision: state.revision, expected_fact_id: state.current_fact_id,
-    rate_picos: "7000000000000", reason: "Synthetic loopback browser FX",
-  }, access), "manual browser FX").status;
+  const { current } = app.ok(await app.api("GET", "/api/admin/fx-rates/current", undefined, access), "current FX");
+  assert.equal(current.id, state.current_fact_id);
+  assert.deepEqual([current.source, current.rate_numerator, current.rate_denominator], ["PRESET", "72691", "10907"]);
+  return state;
 }
 
 export async function createCurrentRateCard(app, access, input) {

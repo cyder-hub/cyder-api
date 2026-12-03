@@ -71,7 +71,6 @@ fn fixed_operation_matrix_separates_management_from_account_governance() {
         (OperationsRead, [true, true, false]),
         (OperationAuditRead, [true, true, false]),
         (DiagnosticsExecute, [true, true, false]),
-        (DiagnosticsSettingsRead, [true, true, false]),
         (SecretReveal, [true, true, false]),
         (UserManagement, [true, false, false]),
         (UserRoleChange, [true, false, false]),

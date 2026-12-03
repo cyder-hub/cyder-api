@@ -190,8 +190,8 @@ pub(super) async fn verify(
         graph.artifacts.clear();
         graph.record.request_id = RequestRecordId::parse(&request_id).unwrap();
         graph.record.user_id = FactId::try_new(user).unwrap();
-        graph.record.api_key_id = FactId::try_new(key).unwrap();
-        graph.record.api_key_credential_id = FactId::try_new(credential).unwrap();
+        graph.record.api_key_id = Some(FactId::try_new(key).unwrap());
+        graph.record.api_key_credential_id = Some(FactId::try_new(credential).unwrap());
         graph.record.requested_model_name = Some("frozen-priced-chat".into());
         graph.record.received_at = now;
         graph.record.persisted_at = now + 10;

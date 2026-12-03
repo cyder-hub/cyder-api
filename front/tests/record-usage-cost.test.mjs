@@ -11,9 +11,10 @@ test("Record list and overview display User attribution while retaining Key diag
     readFile(new URL("components/RecordOverviewPanel.vue", root), "utf8"),
     readFile(new URL("components/RecordDiagnosticsPanel.vue", root), "utf8"),
   ]);
-  assert.match(table, /record\.user_name/);
+  assert.match(table, /recordOwner\(record\)\.name/);
   assert.doesNotMatch(table, /record\.api_key_name|record\.api_key_mask|record\.provider_name/);
-  assert.match(overview, /record\.user_name/);
+  assert.match(overview, /recordOwner\(record\)\.name/);
+  assert.match(overview, /hasRecordConsumerKey\(record\)/);
   assert.match(overview, /record\.api_key_name/);
   assert.match(overview, /record\.api_key_mask/);
   assert.match(overview, /record\.provider_name/);

@@ -41,14 +41,32 @@ prices remain Unknown, including with adjustment factor zero.
 
 Pricing fixes units of one million Tokens and one Image/Request Count.
 Dispatch freezes model, Rate Card, calendar, adjustment and a committed effective
-rational USD/CNY fact. Absence of that fact blocks dispatch in every mode.
-Manual FX initializes it; refresh failure does not erase an existing valid fact.
+rational USD/CNY fact. Startup supplies a single global `PRESET` fact of
+72691/10907 CNY per USD when the entire FX table is empty. Existing facts,
+including future-effective entries, are retained. A later effective `MANUAL`
+or `ECB` fact can take over. An absent effective fact or unrecovered uncertain
+publication blocks dispatch in every mode, including formal diagnostics.
 
 Each owner adjusts and rounds once, and converts directly into the wallet
 currency with the frozen fact. Compatible tool observations merge already
 rounded P/W/U; incompatible participation or context stays separate. Request
 totals sum those facts without another conversion. Simulation creates no request,
 posting or historical rerating. See [pricing calendars](periodic-pricing.md).
+
+## Formal diagnostics
+
+New formal diagnostics use the verified management User and saved upstream
+target. The primary model and each actual tool retain their original accounting
+mode and freeze cost participation independently. `COST_ONLY` or
+`WALLET_AND_COST` with an effective card participates. Cost-disabled owners or
+owners known to have no effective card are exempt. A card lookup failure in
+a cost-enabled mode can leave cost unknown, as can missing usage or unpriced
+usage. Known cost subtotals can coexist with incomplete coverage.
+
+All new diagnostic owners have W=0 and wallet settlement `NOT_REQUIRED`.
+There is no diagnostic wallet admission or posting. The management record
+keeps the actual upstream credential, usage and applicable P/U amounts.
+See [formal diagnostics](model-diagnostics.md).
 
 ## Read ownership and coverage
 
@@ -58,9 +76,11 @@ completes historical coverage. Record details alone expand saved usage/price/
 image/reference JSON. They display stored amounts even when line sums differ,
 and leave an unstored adjusted-before subtotal unavailable.
 
-Management reads permitted pricing/cost/wallet views. Personal reads expose only
-the current User's actual wallet and allowed historical pricing explanation,
-without internal cost, upstream credentials or another User's records.
+Management reads permitted pricing, cost and wallet views, including original
+debits on historical diagnostic records. Personal request records and statistics
+require the current User and `STANDARD`. Historical diagnostic debits remain
+in that User's actual ledger without a link to the diagnostic request. These
+debits can account for a difference between ledger and request totals.
 Ownership, missing required ledger links or other integrity failures fail
 closed; reads never repair a ledger, backfill U or charge again.
 See [usage accounting](home-usage-accounting.md),

@@ -9,7 +9,8 @@ use cyder_database::catalog::CatalogRepository;
 pub(crate) use price::*;
 
 use cyder_domain::{
-    cost::pricing_adjustment::PricingAdjustment, usage::observation::UsageComponentIdentity,
+    cost::{pricing_adjustment::PricingAdjustment, rate_card::PublishedVersionResolutionError},
+    usage::observation::UsageComponentIdentity,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,8 +175,15 @@ async fn resolve_valuation_price_inner(
     }
     let selected = timeline
         .resolve(pricing_at)
-        .map_err(|_| ValuationPriceFailure {
-            kind: RatingContextFailureKind::MissingEffectiveRateCardVersion,
+        .map_err(|error| ValuationPriceFailure {
+            kind: match error {
+                PublishedVersionResolutionError::NoEffectiveVersion { .. } => {
+                    RatingContextFailureKind::MissingEffectiveRateCardVersion
+                }
+                PublishedVersionResolutionError::NegativePricingAt => {
+                    RatingContextFailureKind::InvalidRateCardSnapshot
+                }
+            },
             valid_until,
         })?;
     let version = catalog
@@ -387,6 +395,7 @@ mod tests {
             target.clone(),
             100,
             Instant::now() + Duration::from_secs(1),
+            false,
         )
         .await
         .unwrap();
@@ -420,6 +429,7 @@ mod tests {
             target.clone(),
             100,
             Instant::now() + Duration::from_secs(1),
+            false,
         )
         .await
         .unwrap();
@@ -439,6 +449,7 @@ mod tests {
             target,
             100,
             Instant::now() + Duration::from_secs(1),
+            false,
         )
         .await
         .unwrap();

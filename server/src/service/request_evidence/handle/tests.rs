@@ -26,13 +26,15 @@ fn start(request_id: &str) -> RequestEvidenceStart {
         request_id: request_id.to_owned(),
         observation: crate::logging::RequestObservationContext::for_test(request_id),
         client_request_id: Some("client-1".into()),
-        api_key: cyder_domain::request_evidence::ApiKeySnapshot {
-            id: 50,
-            credential_id: 52,
-            name: "native-terminal".into(),
-            key_mask: "synthetic-key".into(),
+        identity: crate::service::request_evidence::RequestEvidenceIdentity::Consumer {
+            user: cyder_domain::user::UserIdentity::try_new(7, "native-terminal").unwrap(),
+            api_key: cyder_domain::request_evidence::ApiKeySnapshot {
+                id: 50,
+                credential_id: 52,
+                name: "native-terminal".into(),
+                key_mask: "synthetic-key".into(),
+            },
         },
-        user_identity: cyder_domain::user::UserIdentity::try_new(7, "native-terminal").unwrap(),
         client_ip: Some("127.0.0.1".into()),
         operation: RequestOperation::Conversation,
         downstream_protocol: DownstreamProtocol::Openai,
@@ -76,7 +78,7 @@ async fn finalizer_persists_authenticated_user_and_credential_on_a_rejected_requ
     .await
     .unwrap();
     assert!(safe.is_none());
-    let evaluation = handle.sensitive_evaluation().snapshot().unwrap();
+    let evaluation = handle.sensitive_evaluation().unwrap().snapshot().unwrap();
     assert_eq!(evaluation.user_id, 7);
     assert_eq!(
         evaluation.status,
@@ -85,6 +87,7 @@ async fn finalizer_persists_authenticated_user_and_credential_on_a_rejected_requ
     assert!(
         handle
             .sensitive_evaluation()
+            .unwrap()
             .update(|facts| facts.restorations = 1)
             .is_err()
     );
@@ -92,10 +95,62 @@ async fn finalizer_persists_authenticated_user_and_credential_on_a_rejected_requ
         .await
         .unwrap();
     assert_eq!(stored.input().record.user_id.get(), 7);
-    assert_eq!(stored.input().record.api_key_id.get(), 50);
-    assert_eq!(stored.input().record.api_key_credential_id.get(), 52);
+    assert_eq!(stored.input().record.api_key_id.unwrap().get(), 50);
+    assert_eq!(
+        stored.input().record.api_key_credential_id.unwrap().get(),
+        52
+    );
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn finalizer_freezes_diagnostic_actor_without_consumer_key_or_sensitive_evaluation() {
+    let database =
+        TestDatabase::new_sqlite_default("native-finalizer-diagnostic-actor.sqlite").await;
+    seed_diagnostic_identities(&database).await;
+    database.execute_batch(
+        "INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision)
+            SELECT 8,'diagnostic-manager','Diagnostic manager',TRUE,0,2,2,'manager',password_verifier,
+                   '00000000-0000-4000-8000-000000000008',1 FROM users WHERE id=7",
+    ).await.unwrap();
+    let request_id = "13000000-0000-4000-8000-000000000021";
+    let mut input = start(request_id);
+    input.identity = RequestEvidenceIdentity::DiagnosticActor(
+        UserIdentity::try_new(8, "diagnostic-manager").unwrap(),
+    );
+    let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+    let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), input).unwrap();
+    assert!(handle.sensitive_evaluation().is_none());
+    let error = ErrorFacts::try_new(
+        ProxyErrorCode::InvalidRequestError,
+        400,
+        None,
+        None,
+        "invalid request",
+    )
+    .unwrap();
+    assert_eq!(
+        handle
+            .finish_error_async(ExecutionStage::Parse, ResponseVisibility::NotVisible, error)
+            .await,
+        RequestEvidenceFinish::Submitted,
+    );
+    assert_eq!(writer.flush().await.unwrap().inserted, 1);
+    let stored = cyder_database::test_support::terminal_read::load_terminal(&database, request_id)
+        .await
+        .unwrap();
+    let record = &stored.input().record;
+    assert_eq!(record.user_id.get(), 8);
+    assert_eq!(record.api_key_id, None);
+    assert_eq!(record.api_key_credential_id, None);
+    assert_eq!(
+        record.request_source,
+        cyder_domain::request_evidence::facts::RequestSource::AdminDiagnostic
+    );
+    assert!(stored.cost_debit_picos().is_none());
+    assert!(writer.close_and_drain().await.completed);
+    assert!(database.runtime().close_and_drain().await.completed);
 }
 
 fn diagnostic_selection() -> DiagnosticApiSelectionProof {
@@ -325,7 +380,7 @@ async fn diagnostic_completion_receipt_reports_the_committed_predispatch_termina
         receipt.cost.applicability,
         RequestCompletionCostApplicability::NotApplicable
     );
-    assert_eq!(receipt.cost.amount_picos, None);
+    assert!(receipt.cost.known_totals.is_empty());
 
     let stored = cyder_database::test_support::terminal_read::load_terminal(&database, request_id)
         .await
@@ -500,7 +555,7 @@ async fn writer_admission_rejection_completes_the_diagnostic_receipt_as_uncommit
             error_category: None,
         }
     );
-    assert_eq!(receipt.cost.amount_picos, None);
+    assert!(receipt.cost.known_totals.is_empty());
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
 }
@@ -711,6 +766,7 @@ async fn current_dispatch_receipt(fail_usd: bool) {
                 accounting_mode: AccountingMode::CostOnly,
                 rate_card_id: Some(100),
             },
+            diagnostic: false,
             pricing: ComponentPrice::Ready(FrozenValuationPrice {
                 rate_card: ResolvedRateCard::try_new(
                     100,
@@ -814,7 +870,7 @@ async fn current_dispatch_receipt(fail_usd: bool) {
         .wait_until(tokio::time::Instant::now() + std::time::Duration::from_secs(5))
         .await
         .unwrap();
-    assert_eq!(receipt.cost.amount_picos.unwrap().get(), 175);
+    assert_eq!(receipt.cost.known_totals[0].amount_picos.get(), 175);
     if fail_usd {
         assert!(matches!(
             receipt.persistence,
@@ -847,7 +903,10 @@ async fn current_dispatch_receipt(fail_usd: bool) {
                 .count(),
             2
         );
-        assert_eq!(stored.input().record.api_key_credential_id.get(), 52);
+        assert_eq!(
+            stored.input().record.api_key_credential_id.unwrap().get(),
+            52
+        );
     }
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;

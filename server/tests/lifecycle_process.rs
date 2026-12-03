@@ -245,7 +245,7 @@ fn native_serve_probes_eight_tasks_and_shutdown_need_no_retired_sql() {
     )
     .get_result::<Row>(&mut c)
     .unwrap();
-    assert_eq!(marker.value, "[1,\"20261106000000\"]");
+    assert_eq!(marker.value, "[2,\"20261203000000\"]");
     let tables=diesel::sql_query("SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations'").get_result::<Row>(&mut c).unwrap();
     assert_eq!(tables.value, "43");
 }
@@ -419,7 +419,10 @@ fn prepare_process_paths(root: &Path, suffix: &str) -> ProcessPaths {
     };
     // Exercise the production worker catalog without contacting the FX service.
     let database_url = paths.database.to_string_lossy();
-    drop(StartupDatabaseConnection::establish(&database_url, Duration::from_secs(5)).unwrap());
+    drop(
+        StartupDatabaseConnection::establish_for_test(&database_url, Duration::from_secs(5))
+            .unwrap(),
+    );
     use diesel::{Connection, connection::SimpleConnection};
     let mut connection = diesel::SqliteConnection::establish(&database_url).unwrap();
     connection.batch_execute("UPDATE system_setting SET value_json='false' WHERE setting_key='fx.automatic_enabled';").unwrap();
@@ -444,7 +447,7 @@ fn seed_api_key(database_path: &Path) -> String {
         .build()
         .expect("seed runtime should build");
     runtime.block_on(async move {
-        let startup = StartupDatabaseConnection::establish(
+        let startup = StartupDatabaseConnection::establish_for_test(
             &database_url,
             DatabaseIoConfig::default().sqlite_busy_timeout(),
         )

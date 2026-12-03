@@ -47,7 +47,7 @@ fn options_cte(kind: StatisticsSelfOptionKind) -> String {
  candidates AS (SELECT {identity} AS id,{label} AS name,r.received_at,r.record_id
  FROM params p CROSS JOIN request_record r
  JOIN api_key a ON a.id=r.api_key_id AND a.user_id=r.user_id
- {extra} WHERE r.user_id=p.user_id AND r.received_at>=p.from_ms AND r.received_at<p.to_ms {logical}),
+ {extra} WHERE r.user_id=p.user_id AND r.request_source='STANDARD' AND r.received_at>=p.from_ms AND r.received_at<p.to_ms {logical}),
  ordered AS (SELECT id,name,ROW_NUMBER() OVER(PARTITION BY {partition} ORDER BY received_at DESC,record_id DESC) AS label_order FROM candidates),
  named AS (SELECT id,name FROM ordered CROSS JOIN params p WHERE label_order=1 AND LOWER(name) LIKE p.search ESCAPE '!')"#
     )

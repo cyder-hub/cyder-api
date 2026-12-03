@@ -58,7 +58,8 @@ async fn history_personal_http_preserves_owner_mask_and_closed_details() {
         .await
         .unwrap()
         .display
-        .api_key_mask;
+        .api_key_mask
+        .unwrap();
     let at = chrono::Utc::now().timestamp_millis();
     db.execute_transactional_fixture_batch(format!("UPDATE api_key SET name='Current Personal Key',is_enabled=FALSE,revoked_at={at},revision=revision+1,updated_at={at} WHERE id=50; UPDATE api_key_credential SET revoked_at={at},api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_key_fingerprint=NULL WHERE id=52; UPDATE provider_credential SET is_enabled=FALSE,deleted_at={at},revision=revision+1,updated_at={at},secret_ciphertext=NULL,secret_nonce=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id={provider_credential_id};")).await.unwrap();
     let state = create_test_app_state(db.clone()).await;

@@ -1,7 +1,11 @@
 //! Install the base on an empty database and apply subsequent migrations in order.
 use std::time::Duration;
 
-use cyder_domain::system_setting::{SystemSetting, SystemSettingKey};
+use cyder_domain::{
+    fx::{FxError, FxFactCandidate, FxRateFact},
+    id::IdGenerator,
+    system_setting::{SystemSetting, SystemSettingKey},
+};
 use diesel::{
     Connection as _, PgConnection, SqliteConnection,
     connection::{AnsiTransactionManager, TransactionManager},
@@ -18,13 +22,14 @@ mod tests;
 use connection::Connection;
 
 const BASE_VERSION: &str = "20261106000000";
+const DIAGNOSTIC_ACCOUNTING_VERSION: &str = "20261203000000";
+const RETIRED_DIAGNOSTIC_SETTING: &str = "diagnostic.consumer_key_id";
 const SQLITE_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations/sqlite");
 const POSTGRES_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations/postgres");
-const SETTINGS: [(SystemSettingKey, &str); 4] = [
+const SETTINGS: [(SystemSettingKey, &str); 3] = [
     (SystemSettingKey::UserMaxKeysPerUser, "5"),
     (SystemSettingKey::UserDefaultGroupId, "null"),
     (SystemSettingKey::FxAutomaticEnabled, "true"),
-    (SystemSettingKey::DiagnosticConsumerKeyId, "null"),
 ];
 
 type Result<T = ()> = std::result::Result<T, BootstrapError>;
@@ -47,8 +52,10 @@ pub(crate) enum BootstrapError {
     ConnectionSettings,
     #[error("initialization requires its own outer transaction")]
     CallerTransaction,
-    #[error("the four required business settings are missing or invalid")]
+    #[error("required business settings are missing or invalid")]
     Settings,
+    #[error("could not create the initial FX fact: {0}")]
+    PresetFx(#[from] FxError),
     #[error("initialization failure injected for a test")]
     InjectedFailure,
     #[error("initialization rollback failed after {cause}: {source}")]
@@ -65,6 +72,8 @@ pub enum BootstrapFailure {
     None,
     AfterMigration,
     AfterSettings,
+    AfterDiagnosticAccountingSchema,
+    AfterPresetFx,
     BeforeCommit,
     #[cfg(any(test, feature = "test-support"))]
     DeferredCommit,
@@ -80,9 +89,15 @@ impl BootstrapFailure {
     }
 }
 
+pub(crate) struct PresetFxSeed<'a> {
+    pub ids: &'a IdGenerator,
+    pub now: &'a dyn Fn() -> i64,
+}
+
 pub(crate) fn initialize_sqlite(
     conn: &mut SqliteConnection,
     busy_timeout: Duration,
+    preset: &PresetFxSeed<'_>,
     fault: BootstrapFailure,
 ) -> Result<bool> {
     if AnsiTransactionManager::transaction_manager_status_mut(conn)
@@ -101,7 +116,13 @@ pub(crate) fn initialize_sqlite(
         return Err(BootstrapError::ConnectionSettings);
     }
     let result = conn.immediate_transaction(|conn| {
-        apply_migrations(conn, SQLITE_MIGRATIONS, |c| Connection::Sqlite(c), fault)
+        apply_migrations(
+            conn,
+            SQLITE_MIGRATIONS,
+            |c| Connection::Sqlite(c),
+            preset,
+            fault,
+        )
     });
     if let Err(cause) = result {
         // SQLite leaves a transaction open after a deferred-FK COMMIT error.
@@ -123,6 +144,7 @@ pub(crate) fn initialize_sqlite(
 
 pub(crate) fn initialize_postgres(
     conn: &mut PgConnection,
+    preset: &PresetFxSeed<'_>,
     fault: BootstrapFailure,
 ) -> Result<bool> {
     if AnsiTransactionManager::transaction_manager_status_mut(conn)
@@ -138,6 +160,7 @@ pub(crate) fn initialize_postgres(
             conn,
             POSTGRES_MIGRATIONS,
             |c| Connection::Postgres(c),
+            preset,
             fault,
         )
     })
@@ -147,6 +170,7 @@ fn apply_migrations<C, DB>(
     conn: &mut C,
     source: impl MigrationSource<DB>,
     wrap: fn(&mut C) -> Connection<'_>,
+    preset: &PresetFxSeed<'_>,
     fault: BootstrapFailure,
 ) -> Result<bool>
 where
@@ -171,6 +195,12 @@ where
     }
     if applied.is_empty() {
         conn.setup()?;
+    } else if applied.len() < versions.len() {
+        let prior_to_retirement = applied == [BASE_VERSION]
+            && versions
+                .iter()
+                .any(|version| version == DIAGNOSTIC_ACCOUNTING_VERSION);
+        validate_settings(&mut wrap(conn), prior_to_retirement)?;
     }
     for migration in &migrations[applied.len()..] {
         conn.run_migration(migration.as_ref())?;
@@ -178,9 +208,21 @@ where
             fault.check(BootstrapFailure::AfterMigration)?;
             seed_settings(&mut wrap(conn))?;
             fault.check(BootstrapFailure::AfterSettings)?;
+        } else if migration.name().version() == DIAGNOSTIC_ACCOUNTING_VERSION.into() {
+            fault.check(BootstrapFailure::AfterDiagnosticAccountingSchema)?;
+            let mut connection = wrap(conn);
+            if connection.number("SELECT CAST(CASE WHEN EXISTS(SELECT 1 FROM fx_rate_fact) THEN 1 ELSE 0 END AS BIGINT) AS value")? == 0 {
+                let effective_at = (preset.now)();
+                connection.seed_preset_fx(&FxRateFact::try_new(
+                    preset.ids.generate_id(),
+                    FxFactCandidate::preset(),
+                    effective_at,
+                )?)?;
+            }
+            fault.check(BootstrapFailure::AfterPresetFx)?;
         }
     }
-    validate_settings(&mut wrap(conn))?;
+    validate_settings(&mut wrap(conn), false)?;
     fault.check(BootstrapFailure::BeforeCommit)?;
     #[cfg(any(test, feature = "test-support"))]
     if fault == BootstrapFailure::DeferredCommit {
@@ -200,9 +242,9 @@ fn seed_settings(conn: &mut Connection<'_>) -> Result<()> {
     Ok(())
 }
 
-fn validate_settings(conn: &mut Connection<'_>) -> Result<()> {
+fn validate_settings(conn: &mut Connection<'_>, prior_to_retirement: bool) -> Result<()> {
     let rows = conn.settings()?;
-    if rows.len() != SETTINGS.len() {
+    if rows.len() != SETTINGS.len() + usize::from(prior_to_retirement) {
         return Err(BootstrapError::Settings);
     }
     for (key, _) in SETTINGS {
@@ -212,6 +254,17 @@ fn validate_settings(conn: &mut Connection<'_>) -> Result<()> {
             .ok_or(BootstrapError::Settings)?;
         SystemSetting::decode(key, &row.value_json, row.revision, row.updated_at)
             .map_err(|_| BootstrapError::Settings)?;
+    }
+    if prior_to_retirement {
+        let retired = rows
+            .iter()
+            .find(|row| row.setting_key == RETIRED_DIAGNOSTIC_SETTING)
+            .ok_or(BootstrapError::Settings)?;
+        let value = serde_json::from_str::<Option<i64>>(&retired.value_json)
+            .map_err(|_| BootstrapError::Settings)?;
+        if retired.revision < 0 || retired.updated_at < 0 || value.is_some_and(|id| id <= 0) {
+            return Err(BootstrapError::Settings);
+        }
     }
     Ok(())
 }

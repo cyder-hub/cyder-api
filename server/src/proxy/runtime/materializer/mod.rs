@@ -308,7 +308,7 @@ fn resolve_target(
     Ok(channel_target)
 }
 
-fn serialize_body(body: &Value) -> Result<Bytes, ProxyError> {
+pub(super) fn serialize_body(body: &Value) -> Result<Bytes, ProxyError> {
     serde_json::to_vec(body).map(Bytes::from).map_err(|error| {
         protocol_transform_error(
             ExecutionStage::Materialize,

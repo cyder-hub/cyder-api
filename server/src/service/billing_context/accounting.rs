@@ -51,9 +51,15 @@ pub(crate) fn project_model_accounting_readiness(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AccountingDispatchTarget {
     pub(crate) request_id: String,
-    pub(crate) api_key_id: i64,
+    pub(crate) subject: AccountingSubject,
     pub(crate) components: Vec<AccountingRatingDispatchTarget>,
     pub(crate) known_price_facts: Vec<KnownDispatchPriceFact>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccountingSubject {
+    ConsumerKey(i64),
+    Diagnostic,
 }
 
 pub(crate) struct AccountingContextResolution {
@@ -106,12 +112,14 @@ impl AccountingContextResolution {
             .iter()
             .cloned()
             .map(|mut component| {
-                component.pricing =
-                    ComponentPrice::Unavailable(if component.profile.rate_card_id.is_none() {
-                        PricingUnavailableReason::MissingBinding
-                    } else {
-                        PricingUnavailableReason::LookupTimeout
-                    });
+                if !matches!(component.pricing, ComponentPrice::CostDisabled) {
+                    component.pricing =
+                        ComponentPrice::Unavailable(if component.profile.rate_card_id.is_none() {
+                            PricingUnavailableReason::MissingBinding
+                        } else {
+                            PricingUnavailableReason::LookupTimeout
+                        });
+                }
                 component
             })
             .collect();
@@ -202,7 +210,7 @@ impl AccountingContextResolution {
                         ));
                     }
                 },
-                ComponentPrice::Unavailable(_) => None,
+                ComponentPrice::Unavailable(_) | ComponentPrice::CostDisabled => None,
             };
             let Some((schedule_id, selection)) = selection else {
                 continue;
@@ -220,7 +228,7 @@ impl AccountingContextResolution {
                     } else {
                         PricingUnavailableReason::ScheduleUnavailable
                     };
-                    if component.accounting_mode().requires_wallet() {
+                    if component.requires_wallet() {
                         return Err(failure(
                             crate::service::rating_context::accounting::admission_failure(reason),
                         ));
@@ -230,6 +238,12 @@ impl AccountingContextResolution {
                 }
             };
             let Ok(version) = timeline.effective_version(pricing_at) else {
+                if component.diagnostic {
+                    component.pricing = ComponentPrice::Unavailable(
+                        PricingUnavailableReason::MissingEffectiveScheduleVersion,
+                    );
+                    continue;
+                }
                 return Ok(self.expired(clock()));
             };
             if version.id != selection.schedule_version_id.get() {
@@ -238,7 +252,7 @@ impl AccountingContextResolution {
             let preview = match version.preview_at(pricing_at) {
                 Ok(preview) => preview,
                 Err(_) => {
-                    if component.accounting_mode().requires_wallet() {
+                    if component.requires_wallet() {
                         return Err(failure(BillingPreflightFailureKind::ScheduleUnavailable));
                     }
                     component.pricing =
@@ -256,6 +270,9 @@ impl AccountingContextResolution {
             return Err(failure(BillingPreflightFailureKind::FxIntegrity));
         }
         if self.pricing.requires_refresh(pricing_at) {
+            if self.pricing.request.is_diagnostic() && Instant::now() >= self.lookup_deadline {
+                return self.unavailable_after_budget(pricing_at, accounting_guard);
+            }
             return Ok(self.expired(pricing_at));
         }
         for component in &mut components {
@@ -351,7 +368,10 @@ async fn resolve_dispatch_accounting_context_with_fx(
 ) -> Result<AccountingContextResolution, BillingPreflightFailure> {
     let generation = app_state.catalog().pricing_generation();
     let accounting_generation = app_state.catalog().accounting_generation();
-    if target.api_key_id <= 0 || target.components.is_empty() {
+    let diagnostic = target.subject == AccountingSubject::Diagnostic;
+    if matches!(target.subject, AccountingSubject::ConsumerKey(id) if id <= 0)
+        || target.components.is_empty()
+    {
         return Err(failure(BillingPreflightFailureKind::InvalidRatingContext));
     }
     for component in &target.components {
@@ -359,23 +379,25 @@ async fn resolve_dispatch_accounting_context_with_fx(
             .profile
             .validate_for(&component.identity)
             .map_err(|_| failure(BillingPreflightFailureKind::InvalidRateCardBinding))?;
-        if project_model_accounting_readiness(Some(&component.profile))
-            == ModelAccountingReadiness::MissingRateCardBinding
+        if !diagnostic
+            && project_model_accounting_readiness(Some(&component.profile))
+                == ModelAccountingReadiness::MissingRateCardBinding
         {
             return Err(failure(BillingPreflightFailureKind::MissingRateCardBinding));
         }
     }
-    let needs_wallet = target
-        .components
-        .iter()
-        .any(|v| v.profile.accounting_mode.requires_wallet());
-    if needs_wallet && Instant::now() >= lookup_deadline {
-        return Err(failure(BillingPreflightFailureKind::LookupTimeout));
-    }
-    let credit = if needs_wallet {
+    let credit = if let AccountingSubject::ConsumerKey(api_key_id) = target.subject
+        && target
+            .components
+            .iter()
+            .any(|v| v.profile.accounting_mode.requires_wallet())
+    {
+        if Instant::now() >= lookup_deadline {
+            return Err(failure(BillingPreflightFailureKind::LookupTimeout));
+        }
         let frozen = tokio::time::timeout_at(
             lookup_deadline,
-            resolve_wallet_admission(app_state, target.api_key_id),
+            resolve_wallet_admission(app_state, api_key_id),
         )
         .await
         .map_err(|_| failure(BillingPreflightFailureKind::LookupTimeout))??;
@@ -413,7 +435,7 @@ async fn resolve_dispatch_accounting_context_with_fx(
         let mut targets = target.components;
         targets.sort_by_key(|component| {
             (
-                !component.profile.accounting_mode.requires_wallet(),
+                diagnostic || !component.profile.accounting_mode.requires_wallet(),
                 component.identity.component_id,
             )
         });
@@ -424,6 +446,7 @@ async fn resolve_dispatch_accounting_context_with_fx(
                 component,
                 pricing_at,
                 lookup_deadline,
+                diagnostic,
             )
             .await?;
             valid_until = valid_until.into_iter().chain(resolved.valid_until).min();

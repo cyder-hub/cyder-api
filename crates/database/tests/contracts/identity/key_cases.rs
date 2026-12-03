@@ -334,7 +334,7 @@ async fn reencrypt_compare_and_swap_preserves_key_identity(db: TestDatabase) {
         .await
         .unwrap()
         .unwrap();
-    let mut startup = cyder_database::startup::StartupDatabaseConnection::establish(
+    let mut startup = cyder_database::startup::StartupDatabaseConnection::establish_for_test(
         db.database_url(),
         std::time::Duration::from_secs(5),
     )

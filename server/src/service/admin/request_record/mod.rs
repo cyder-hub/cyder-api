@@ -138,6 +138,7 @@ impl RequestRecordListFiltersInput {
         });
         let direct = operations.is_none();
         RequestFilters {
+            personal_owner: None,
             operations,
             group: self.group,
             request_source: self.request_source.map(|v| match v {
@@ -208,9 +209,64 @@ pub(crate) struct RequestRecordListView {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
+struct RequestDiagnosticCostExemption {
+    tool_ordinal: Option<u32>,
+    reason: cyder_domain::model_diagnostics::DiagnosticCostExemption,
+}
+
+fn diagnostic_cost_exemptions(request: &RequestDetailView) -> Vec<RequestDiagnosticCostExemption> {
+    use cyder_domain::model_diagnostics::DiagnosticCostExemption as Exemption;
+    if request.summary.diagnostic_actor.is_none()
+        || request.summary.record.api_key_id.is_some()
+        || request
+            .summary
+            .record
+            .upstream_request_sent_after_ms
+            .is_none()
+    {
+        return Vec::new();
+    }
+    let primary = request.history.primary.as_ref().map(|owner| {
+        (
+            None,
+            owner,
+            request.summary.data.primary_cost_status.as_str(),
+        )
+    });
+    let tools = request
+        .tools
+        .iter()
+        .zip(&request.history.tools)
+        .filter_map(|(tool, history)| {
+            history.owner.as_ref().map(|owner| {
+                (
+                    Some(history.tool_ordinal),
+                    owner,
+                    tool.summary.cost_status.as_str(),
+                )
+            })
+        });
+    primary
+        .into_iter()
+        .chain(tools)
+        .filter_map(|(tool_ordinal, owner, status)| {
+            (status == "NOT_BILLABLE").then(|| RequestDiagnosticCostExemption {
+                tool_ordinal,
+                reason: if owner.accounting_mode.includes_cost() {
+                    Exemption::NoEffectiveRateCard
+                } else {
+                    Exemption::CostDisabled
+                },
+            })
+        })
+        .collect()
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestRecordDetailView {
     #[serde(flatten)]
     request: RequestDetailView,
+    diagnostic_cost_exemptions: Vec<RequestDiagnosticCostExemption>,
     sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummary>,
 }
 
@@ -370,6 +426,7 @@ impl RequestRecordReadService {
         )
         .await?;
         Ok(RequestRecordDetailView {
+            diagnostic_cost_exemptions: diagnostic_cost_exemptions(&request),
             request,
             sensitive_content,
         })

@@ -19,7 +19,7 @@ pub(super) async fn verify(router: &Router, admin: &str, manager: &str, user: &s
         assert!(data.get("definition").is_none());
         assert_eq!(totals["requests"]["total"], "16");
         assert_eq!(totals["requests"]["success"], "8");
-        for (metric, expected) in [("pricing", 44u128), ("cost", 22), ("wallet", 22)] {
+        for (metric, expected) in [("pricing", 48u128), ("cost", 24), ("wallet", 24)] {
             let amount = totals["money"][metric]
                 .as_array()
                 .unwrap()
@@ -56,7 +56,7 @@ pub(super) async fn verify(router: &Router, admin: &str, manager: &str, user: &s
             .0,
         StatusCode::FORBIDDEN
     );
-    for (actor, count, debit) in [(admin, "0", "0"), (manager, "0", "0"), (user, "16", "22")] {
+    for (actor, count, debit) in [(admin, "0", "0"), (manager, "0", "0"), (user, "16", "24")] {
         let (status, response, _) = send(
             router,
             request(

@@ -52,8 +52,11 @@ async fn seed(db: &TestDatabase) -> (i64, i64) {
 }
 
 fn startup(db: &TestDatabase) -> StartupDatabaseConnection {
-    StartupDatabaseConnection::establish(db.database_url(), std::time::Duration::from_secs(5))
-        .unwrap()
+    StartupDatabaseConnection::establish_for_test(
+        db.database_url(),
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap()
 }
 
 fn scanned(db: &TestDatabase, id: i64) -> (i64, StoredProviderSecretEnvelope) {

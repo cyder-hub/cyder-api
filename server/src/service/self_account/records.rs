@@ -124,7 +124,7 @@ impl SelfAccountService {
         let page = RequestQueryRepository::list_cursor(
             &self.database,
             RequestFilters {
-                user_id: Some(subject.user_id()),
+                personal_owner: Some(subject.user_id()),
                 api_key_id: filters.api_key_id,
                 request_id: None,
                 model_id: filters.model_id,
@@ -145,7 +145,11 @@ impl SelfAccountService {
         .await
         .map_err(read_error)?;
         Ok(SelfRecordPage {
-            items: page.items.into_iter().map(project_summary).collect(),
+            items: page
+                .items
+                .into_iter()
+                .map(project_summary)
+                .collect::<Result<_, _>>()?,
             total: page.total,
             next_cursor: page
                 .next
@@ -215,7 +219,7 @@ impl SelfAccountService {
         .await
         .map_err(read_error)?;
         Ok(SelfRecordDetail {
-            summary: project_summary(request.summary),
+            summary: project_summary(request.summary)?,
             billing,
             sensitive_content,
         })
@@ -255,7 +259,7 @@ fn parse_cursor(value: &str) -> Result<(i64, Option<RequestCursor>), SelfAccount
     ))
 }
 
-fn project_summary(raw: RequestSummary) -> SelfRecordSummary {
+fn project_summary(raw: RequestSummary) -> Result<SelfRecordSummary, SelfAccountError> {
     let error = public_error(&raw.record.status, raw.record.error_code.as_deref());
     let consumption = public_consumption(
         match raw.totals.wallet_settlement_status {
@@ -271,11 +275,17 @@ fn project_summary(raw: RequestSummary) -> SelfRecordSummary {
         raw.totals.wallet_amount_picos.get(),
         raw.data.wallet_currency_code.clone(),
     );
-    SelfRecordSummary {
+    Ok(SelfRecordSummary {
         request_id: raw.record.request_id,
         received_at: raw.record.received_at,
-        key_name: raw.display.api_key_name,
-        key_mask: raw.display.api_key_mask,
+        key_name: raw
+            .display
+            .api_key_name
+            .ok_or(SelfAccountError::Unavailable)?,
+        key_mask: raw
+            .display
+            .api_key_mask
+            .ok_or(SelfAccountError::Unavailable)?,
         requested_model_name: raw.record.requested_model_name,
         provider_name: raw.display.provider_name,
         model_id: raw.record.model_id.map(|id| id.to_string()),
@@ -317,7 +327,7 @@ fn project_summary(raw: RequestSummary) -> SelfRecordSummary {
             known_output_images: raw.totals.usage.known_output_images,
         },
         consumption,
-    }
+    })
 }
 
 fn public_consumption(

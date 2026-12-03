@@ -87,12 +87,14 @@ async fn strict_settings(db: TestDatabase) {
             "SELECT setting_key AS value FROM system_setting ORDER BY setting_key"
         ),
         [
-            "diagnostic.consumer_key_id",
             "fx.automatic_enabled",
             "user.default_group_id",
             "user.max_keys_per_user"
         ]
     );
+    assert!(db.execute_batch(
+        "INSERT INTO system_setting(setting_key,value_json,revision,updated_at) VALUES('diagnostic.consumer_key_id','null',0,1)"
+    ).await.is_err());
     let initial = Settings::get(&runtime, SystemSettingKey::UserMaxKeysPerUser)
         .await
         .unwrap();

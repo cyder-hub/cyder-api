@@ -533,8 +533,11 @@ pub(super) async fn check_provider_route(
         .authority()
         .try_acquire()
         .ok_or(ManagerApiError::DiagnosticBusy)?;
+    let actor = crate::service::model_diagnostics::DiagnosticActor::from_verified(&actor)
+        .ok_or(ManagerApiError::Forbidden(None))?;
     let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
         Arc::clone(&app_state),
+        actor,
         credential,
         crate::proxy::model_diagnostics::execution::DiagnosticRequestCancellation::new(),
     )

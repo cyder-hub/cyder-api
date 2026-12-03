@@ -11,7 +11,6 @@ use self::cost_fact::CostFactAdminService;
 use self::fx_rate::FxRateAdminService;
 use self::logical_model::LogicalModelAdminService;
 use self::model::ModelAdminService;
-use self::model_diagnostics::ModelDiagnosticsAdminService;
 use self::mutation::AdminMutationRunner;
 use self::pricing_schedule::PricingScheduleAdminService;
 use self::provider::ProviderAdminService;
@@ -25,7 +24,6 @@ pub mod event;
 pub mod fx_rate;
 pub mod logical_model;
 pub mod model;
-pub mod model_diagnostics;
 pub mod mutation;
 pub mod pricing_schedule;
 
@@ -61,7 +59,6 @@ pub struct AdminServices {
     pub(crate) user: Arc<UserAdminService>,
     pub(crate) logical_model: Arc<LogicalModelAdminService>,
     pub model: Arc<ModelAdminService>,
-    pub model_diagnostics: Arc<ModelDiagnosticsAdminService>,
     pub rate_card: Arc<RateCardAdminService>,
     pub pricing_schedule: Arc<PricingScheduleAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
@@ -141,10 +138,6 @@ impl AdminServices {
             ),
             logical_model: Arc::new(LogicalModelAdminService::new(Arc::clone(&mutation_runner))),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
-            model_diagnostics: Arc::new(ModelDiagnosticsAdminService::new(
-                Arc::clone(&mutation_runner),
-                operation_audit,
-            )),
             rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
             pricing_schedule: Arc::new(PricingScheduleAdminService::new(Arc::clone(
                 &mutation_runner,
@@ -202,10 +195,6 @@ mod tests {
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
             services.model.mutation_runner(),
-        ));
-        assert!(Arc::ptr_eq(
-            services.provider.mutation_runner(),
-            services.model_diagnostics.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),

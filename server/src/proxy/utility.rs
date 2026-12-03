@@ -9,12 +9,13 @@ use super::{
     request::ParsedProxyRequest,
     request_context::ProxyRequestContext,
     runtime::{
+        executor::RequestExecutionSubject,
         facade::{UtilityOrchestrationInput, execute_utility},
         route_resolver::ExecutionPlan,
     },
 };
 use {
-    crate::service::{app_state::AppState, cache::types::CacheApiKey},
+    crate::service::app_state::AppState,
     cyder_domain::{
         channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
         enums::{DownstreamProtocol, RequestOperation},
@@ -51,7 +52,7 @@ impl UtilityOperation {
 
 pub(super) struct UtilityExecutionInput {
     pub cancellation: ProxyCancellationContext,
-    pub api_key: Arc<CacheApiKey>,
+    pub subject: RequestExecutionSubject,
     pub operation: UtilityOperation,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
@@ -1043,7 +1044,7 @@ pub(super) async fn execute_utility_proxy(
 ) -> Result<Response<Body>, ProxyError> {
     let UtilityExecutionInput {
         cancellation,
-        api_key,
+        subject,
         operation,
         execution_plan,
         original_headers,
@@ -1056,7 +1057,7 @@ pub(super) async fn execute_utility_proxy(
         app_state,
         UtilityOrchestrationInput {
             cancellation,
-            api_key,
+            subject,
             operation,
             execution_plan,
             original_headers,

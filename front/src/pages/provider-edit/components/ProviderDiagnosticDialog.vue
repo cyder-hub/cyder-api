@@ -47,7 +47,6 @@
           <p v-else-if="previewError" class="text-red-600">{{ previewError }}</p>
           <template v-else-if="preview">
             <div class="flex flex-wrap gap-x-5 gap-y-1"><span>{{ $t("providerEditPage.diagnostics.maxRequests") }}: <strong>{{ preview.max_requests }}</strong></span><span>{{ $t("providerEditPage.diagnostics.images") }}: <strong>{{ preview.involved_images }}</strong></span></div>
-            <p class="mt-2 text-xs text-gray-600">{{ $t("providerEditPage.diagnostics.consumer") }}: {{ preview.consumer.name }} · {{ preview.consumer.key_mask }}</p>
             <div v-for="group in previewGroups" :key="group.api" class="mt-3 border-t border-gray-200 pt-2">
               <p class="font-mono text-xs font-medium text-gray-900">{{ group.api }}</p>
               <div class="mt-1.5 flex flex-wrap gap-1.5">
@@ -116,6 +115,7 @@ import { confirm } from "@/services/uiFeedback";
 import type { ChannelApiDefinition, ChannelApiId, ChannelCredentialForm, ModelDiagnosticPlan } from "@/services/types";
 import type { ProviderDiagnosticModel, ProviderDiagnosticCredential } from "../composables/providerDiagnosticTargets";
 import DiagnosticResultFacts from "./DiagnosticResultFacts.vue";
+import { summarizeDiagnosticReceipts } from "../composables/diagnosticRunner";
 import { availableDiagnosticCases, formatDiagnosticPicos } from "../composables/diagnosticViewModel";
 import { diagnosticPlanItemId, type ModelDiagnosticsController } from "../composables/useModelDiagnostics";
 
@@ -272,8 +272,17 @@ const exclusionLabel = (reason: string | undefined) => {
 };
 const completedCount = computed(() => resultRows.value.filter((row) => !["PENDING", "RUNNING"].includes(row.status)).length);
 const costSummary = computed(() => {
-  const known = knownCostTotals.value.map((item) => formatDiagnosticPicos(item.amountPicos, item.currency)).join(" · ") || $t("providerEditPage.diagnostics.unknownFact");
-  return unknownCostCount.value ? `${known} · ${$t("providerEditPage.diagnostics.unknownCost", { count: unknownCostCount.value })}` : known;
+  const key = "providerEditPage.diagnostics";
+  const hasExemptCase = resultRows.value.some(row => row.state?.result?.cost_status === "NOT_BILLABLE");
+  const status = running.value || unknownCostCount.value
+    ? "UNKNOWN"
+    : hasExemptCase ? "NOT_BILLABLE" : "NOT_APPLICABLE";
+  const known = knownCostTotals.value.length
+    ? knownCostTotals.value.map(item => formatDiagnosticPicos(item.amountPicos, item.currency)).join(" · ")
+    : $t(key + ".costStatus." + status);
+  return unknownCostCount.value
+    ? [known, $t(key + ".unknownCost", { count: unknownCostCount.value })].join(" · ")
+    : known;
 });
 
 const startRun = async (useDisplayedPreview: boolean) => {
@@ -297,7 +306,15 @@ const startRun = async (useDisplayedPreview: boolean) => {
     knownCostTotals.value = result.summary.knownCostTotals;
     unknownCostCount.value = result.summary.unknownCostRequestCount;
   } catch (error) {
-    if (isCurrent() && !(error instanceof DOMException && error.name === "AbortError")) previewError.value = error instanceof Error ? error.message : $t("common.unknownError");
+    if (!isCurrent()) return;
+    if (error instanceof DOMException && error.name === "AbortError") {
+      const states = resultRows.value.flatMap(({ item, state }) => item.executable && state ? [state] : []);
+      const summary = summarizeDiagnosticReceipts(states);
+      knownCostTotals.value = summary.knownCostTotals;
+      unknownCostCount.value = summary.unknownCostRequestCount;
+    } else {
+      previewError.value = error instanceof Error ? error.message : $t("common.unknownError");
+    }
   } finally {
     if (isCurrent()) {
       running.value = false;

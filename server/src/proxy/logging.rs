@@ -7,7 +7,7 @@ use {
         request_context::{ProxyRequestContext, RequestId},
         runtime::transport::timing::TransportTimingState,
     },
-    crate::service::{cache::types::CacheApiKey, request_evidence::RequestEvidenceHandle},
+    crate::service::request_evidence::RequestEvidenceHandle,
     cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
     cyder_transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
 };
@@ -50,7 +50,6 @@ pub(crate) struct RequestEvidenceContext {
 impl RequestEvidenceContext {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        _api_key: &CacheApiKey,
         provider_api_key_id: Option<i64>,
         requested_model_name: &str,
         request_context: &ProxyRequestContext,

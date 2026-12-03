@@ -13,7 +13,6 @@ use axum::{
 use hyper::body::{Frame, SizeHint};
 
 use crate::service::app_state::AppState;
-use crate::service::cache::types::CacheApiKey;
 use cyder_domain::{enums::RequestOperation, request_evidence::ArtifactKind};
 use cyder_transform::images::{
     ImagesOperation, ImagesRequest, ImagesRequestError, MultipartAttachment, MultipartImagesRequest,
@@ -22,11 +21,14 @@ use cyder_transform::images::{
 use super::{
     ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
     cancellation::ProxyCancellationContext,
-    pipeline::{OperationAdapter, ProxyPipelineContext},
+    pipeline::OperationAdapter,
     request::parse_raw_request,
     request_context::ProxyRequestContext,
     request_query::ProxyQuery,
-    runtime::{facade::ImagesOrchestrationInput, route_resolver::ExecutionPlan},
+    runtime::{
+        executor::RequestExecutionSubject, facade::ImagesOrchestrationInput,
+        route_resolver::ExecutionPlan,
+    },
 };
 use crate::service::image_admission::ImageGenerationLease;
 
@@ -55,7 +57,7 @@ impl ParsedImagesProxyRequest {
 
 pub(super) struct ImagesExecutionInput {
     pub cancellation: ProxyCancellationContext,
-    pub api_key: Arc<CacheApiKey>,
+    pub subject: RequestExecutionSubject,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
     pub request_context: Arc<ProxyRequestContext>,
@@ -73,7 +75,8 @@ fn parse_error(error: ImagesRequestError) -> ProxyError {
 }
 
 pub(super) async fn parse_images_downstream_request(
-    context: &ProxyPipelineContext,
+    app_state: &AppState,
+    request_context: &ProxyRequestContext,
     request: Request<Body>,
     operation: RequestOperation,
 ) -> Result<ParsedImagesProxyRequest, ProxyError> {
@@ -83,15 +86,14 @@ pub(super) async fn parse_images_downstream_request(
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| parse_error(ImagesRequestError::UnsupportedContentType))?
         .to_owned();
-    let evidence = context
-        .request_context
+    let evidence = request_context
         .evidence()
         .expect("authenticated request evidence should be attached");
     let outcome = parse_raw_request(
         request,
-        context.app_state.max_body_size(),
+        app_state.max_body_size(),
         evidence.request_record_id(),
-        context.app_state.artifact_writer().as_ref(),
+        app_state.artifact_writer().as_ref(),
     )
     .await?;
     let (raw_body, artifact_capture) = outcome.into_parts();
@@ -137,7 +139,7 @@ pub(super) async fn execute_images_proxy(
 ) -> Result<Response<Body>, ProxyError> {
     let ImagesExecutionInput {
         cancellation,
-        api_key,
+        subject,
         execution_plan,
         original_headers,
         request_context,
@@ -147,7 +149,7 @@ pub(super) async fn execute_images_proxy(
         app_state,
         ImagesOrchestrationInput {
             cancellation,
-            api_key,
+            subject,
             execution_plan,
             original_headers,
             request_context,

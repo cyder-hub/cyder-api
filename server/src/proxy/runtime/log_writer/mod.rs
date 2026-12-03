@@ -14,7 +14,6 @@ use {
     },
     crate::service::{
         app_state::AppState,
-        cache::types::CacheApiKey,
         request_evidence::{
             RequestEvidenceFinish, RequestEvidenceHandle, RequestEvidenceTimingFacts,
         },
@@ -23,7 +22,6 @@ use {
 };
 
 pub(in crate::proxy) struct RequestEvidenceContextInput<'a> {
-    pub api_key: &'a CacheApiKey,
     pub target: &'a ExecutionTarget,
     pub requested_model_name: &'a str,
     pub base_requested_model_name: &'a str,
@@ -36,7 +34,6 @@ pub(in crate::proxy) fn new_request_evidence_context(
     input: RequestEvidenceContextInput<'_>,
 ) -> RequestEvidenceContext {
     let mut context = RequestEvidenceContext::new(
-        input.api_key,
         None,
         input.requested_model_name,
         input.request_context,

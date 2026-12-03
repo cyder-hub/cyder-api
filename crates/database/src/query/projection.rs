@@ -181,6 +181,13 @@ pub struct RequestTotals {
     pub wallet_amount_picos: Nonnegative,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestDiagnosticActor {
+    #[serde(serialize_with = "super::rows::exact")]
+    pub user_id: i64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RequestSummary {
     #[serde(flatten)]
     pub record: RequestRoot,
@@ -188,6 +195,7 @@ pub struct RequestSummary {
     pub data: RequestDataSummary,
     #[serde(flatten)]
     pub display: RequestDisplay,
+    pub diagnostic_actor: Option<RequestDiagnosticActor>,
     pub tool_count: u64,
     pub totals: RequestTotals,
 }
@@ -235,13 +243,23 @@ pub(crate) struct RequestAccumulator {
     wallet_required: bool,
     wallet_amount: i64,
     tool_count: u64,
+    system_diagnostic: bool,
 }
 impl RequestAccumulator {
     pub fn new(row: &RequestRow) -> Result<Self, PersistenceError> {
-        serde_json::from_value::<RequestRecordFact>(
+        let fact = serde_json::from_value::<RequestRecordFact>(
             serde_json::to_value(&row.record).map_err(|_| invalid("root encoding"))?,
         )
         .map_err(|_| invalid("invalid closed root columns"))?;
+        let system_diagnostic = matches!(
+            fact.owner().map_err(|_| invalid("invalid request owner"))?,
+            RequestFactOwner::DiagnosticActor { .. }
+        );
+        if row.display.api_key_mask.is_some() != !system_diagnostic
+            || row.display.api_key_name.is_some() != !system_diagnostic
+        {
+            return Err(invalid("missing historical consumer association"));
+        }
         for status in [
             &row.data.request_transform_status,
             &row.data.response_transform_status,
@@ -262,7 +280,10 @@ impl RequestAccumulator {
         {
             return Err(invalid("missing historical identity association"));
         }
-        let mut result = Self::default();
+        let mut result = Self {
+            system_diagnostic,
+            ..Self::default()
+        };
         result.observe(
             row.data.usage()?,
             row.data.money()?,
@@ -283,8 +304,9 @@ impl RequestAccumulator {
         flags: i32,
     ) -> Result<(), PersistenceError> {
         PricingFlags::try_new(bits(flags)?).map_err(|_| invalid("invalid pricing flags"))?;
+        let known_zero = self.system_diagnostic && matches!(pricing, "RATED" | "PARTIALLY_RATED");
         self.money
-            .observe(money)
+            .observe_with_currency(money, known_zero)
             .map_err(|_| invalid("owner money total overflow"))?;
         self.usage
             .observe(usage)
@@ -366,6 +388,16 @@ impl RequestAccumulator {
                 .filter(|(i, _)| self.wallet[*i])
                 .map(|(_, s)| s),
         );
+        if self.system_diagnostic
+            && (self.wallet_required
+                || wallet_status != WalletSettlementStatus::NotRequired
+                || row.data.wallet_currency_code.is_some()
+                || row.integrity.account_currency.is_some())
+        {
+            return Err(invalid(
+                "diagnostic actor cannot carry consumer wallet facts",
+            ));
+        }
         if (debit > 0 || self.wallet_required)
             && row.data.wallet_currency_code.is_some()
             && row.data.wallet_currency_code != row.integrity.account_currency
@@ -395,10 +427,17 @@ impl RequestAccumulator {
                 .then(|| number(row.data.primary_output_tokens))
                 .transpose()?,
         };
+        let diagnostic_actor = (row.record.request_source
+            == RequestSource::AdminDiagnostic.as_str())
+        .then(|| RequestDiagnosticActor {
+            user_id: row.record.user_id,
+            name: row.display.user_name.clone(),
+        });
         Ok(RequestSummary {
             record: row.record,
             data: row.data,
             display: row.display,
+            diagnostic_actor,
             tool_count: self.tool_count,
             totals: RequestTotals {
                 usage,

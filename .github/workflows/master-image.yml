@@ -133,6 +133,7 @@ jobs:
         shell: bash
         env:
           IMAGE: ${{ steps.source.outputs.image }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           BASE_SHA: ${{ github.event.before || '' }}
           REBUILD_REQUESTED: ${{ needs.prepare.outputs.run_build }}
         run: |
@@ -141,7 +142,10 @@ jobs:
           build_image=false
           base_digest=""
 
-          if [[ "$REBUILD_REQUESTED" == "true" ]]; then
+          if [[ "$GITHUB_RUN_ATTEMPT" != "1" ]] &&
+            base_digest="$(crane digest "${IMAGE}:${SOURCE_SHA}" 2>/dev/null)"; then
+            plan_reason="Reuse the commit image published by an earlier attempt."
+          elif [[ "$REBUILD_REQUESTED" == "true" ]]; then
             build_image=true
             plan_reason="Runtime image inputs changed or a manual rebuild was requested."
           elif [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
@@ -191,6 +195,7 @@ jobs:
           provenance: false
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           outputs: type=image,name=${{ steps.source.outputs.image }}-symbols,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=master-image,version=2
 
       - name: Verify symbols and publish the commit tag
         id: commit_image

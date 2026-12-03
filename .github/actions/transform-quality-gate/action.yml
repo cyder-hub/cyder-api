@@ -27,6 +27,11 @@ runs:
       run: |
         set -euo pipefail
 
+        if ! sccache "$(rustup which rustc)" -vV >/dev/null; then
+          echo '::warning::sccache startup failed. Running transform checks without the compiler cache.'
+          unset RUSTC_WRAPPER
+        fi
+
         cargo test --locked -p cyder-transform
         cargo run --locked -p cyder-transform --bin transform_quality_gate -- \
             --quick \

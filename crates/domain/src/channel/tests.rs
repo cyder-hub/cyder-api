@@ -948,6 +948,11 @@ fn deepseek_patch_controls_share_final_parameter_constraints_and_leave_schema_pr
             json!("caller_123"),
         ),
         (
+            ApiRequestContractId::ChatCompletions,
+            "/store",
+            json!(false),
+        ),
+        (
             ApiRequestContractId::Responses,
             "/user",
             json!("caller_123"),
@@ -994,19 +999,24 @@ fn deepseek_patch_controls_share_final_parameter_constraints_and_leave_schema_pr
         ApiRequestContractId::Responses,
         ApiRequestContractId::AnthropicMessages,
     ] {
-        assert!(
-            validate_channel_patch_parameter(
-                ChannelType::Deepseek,
-                contract,
-                crate::enums::RequestPatchPlacement::Body,
-                "/undeclared_control",
-                crate::enums::RequestPatchOperation::Set,
-                Some("true")
-            )
-            .is_err()
-        );
+        validate_channel_patch_parameter(
+            ChannelType::Deepseek,
+            contract,
+            crate::enums::RequestPatchPlacement::Body,
+            "/vendor_extension",
+            crate::enums::RequestPatchOperation::Set,
+            Some(r#"{"opaque":true}"#),
+        )
+        .unwrap();
     }
     for (contract, target, value) in [
+        (ApiRequestContractId::ChatCompletions, "/store", json!(true)),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/store",
+            json!("false"),
+        ),
+        (ApiRequestContractId::ChatCompletions, "/seed", json!(42)),
         (
             ApiRequestContractId::ChatCompletions,
             "/response_format",

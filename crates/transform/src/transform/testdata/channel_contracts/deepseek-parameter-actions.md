@@ -23,11 +23,11 @@ request contract, not an administrator-configurable parameter language. Implemen
 | Strict functions / Beta prefix | Reject | Reject strict functions | Reject strict functions |
 | Disallow parallel tools | Reject | Reject | Reject disable_parallel_tool_use=true |
 | Structured output | Text / JSON object; reject JSON Schema | Preserve supported text.format Schema | Reject output_config.format |
-| Remote state / builtin orchestration | Reject incompatible known requests | Stateless store=false; reject state references / builtin tools | Preserve the registered `web_search_20250305` server tool; reject container/MCP/unknown builtin tools |
-| Missing Chat thinking-tool history | Reject every assistant turn lacking supplied reasoning_content | Separate native item contract | Separate native block contract |
+| Remote state / builtin orchestration | Preserve explicit `store: false`; reject `store: true` | Stateless store=false; reject state references / builtin tools | Preserve the registered `web_search_20250305` server tool; reject container/MCP/unknown builtin tools |
+| Missing Chat thinking-tool history | In the current thinking turn, require `reasoning_content` when the message has tool calls or the request declares tools. Allow missing content in earlier turns and when any call ID carries DeepSeek’s `ET_` marker. | Separate native item contract | Separate native block contract |
 | Tool references | Unique calls and later results | Function/custom calls uniquely match later outputs of the same type | Shared call/result validation |
 | Native custom tools | No custom function equivalence | apply_patch only; string input; reject arbitrary grammar | No custom function equivalence |
-| Unknown root controls | Reject under shared Domain declaration authority | Same | Same |
+| Unknown root controls | Pass through on the native wire; reject unmapped source controls before cross-protocol decoding | Same | Same |
 | Unknown native input/content types | Reject declared control positions | Reject unknown input types and message content | Reject unknown block types |
 | Completion-limit alias | Map max_completion_tokens to max_tokens; reject conflicting aliases | Shared codec | Shared codec |
 | Business arguments and Schema | Opaque, never recursively clean | Same | Same |

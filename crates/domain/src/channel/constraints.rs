@@ -521,92 +521,6 @@ pub fn validate_channel_patch_parameter(
     validate_channel_parameter_value(channel, contract, target, &value)
 }
 
-/// The same individual-control authority serves Patch admission and the
-/// materialized DeepSeek request. Cross-field and history checks stay in the
-/// request kernel, which has the complete target payload.
-pub fn deepseek_request_control_declared(contract: ApiRequestContractId, field: &str) -> bool {
-    use ApiRequestContractId as C;
-    let fields: &[&str] = match contract {
-        C::ChatCompletions => &[
-            "model",
-            "messages",
-            "stream",
-            "stream_options",
-            "thinking",
-            "reasoning_effort",
-            "max_tokens",
-            "response_format",
-            "stop",
-            "temperature",
-            "top_p",
-            "tools",
-            "tool_choice",
-            "logprobs",
-            "top_logprobs",
-            "user_id",
-            "n",
-            "parallel_tool_calls",
-            "presence_penalty",
-            "frequency_penalty",
-            "user",
-        ],
-        C::Responses => &[
-            "model",
-            "input",
-            "instructions",
-            "stream",
-            "max_output_tokens",
-            "temperature",
-            "top_p",
-            "top_logprobs",
-            "tools",
-            "tool_choice",
-            "reasoning",
-            "text",
-            "user",
-            "parallel_tool_calls",
-            "store",
-            "background",
-            "previous_response_id",
-            "conversation",
-            "metadata",
-            "include",
-            "prompt",
-            "truncation",
-            "service_tier",
-            "safety_identifier",
-            "prompt_cache_key",
-            "prompt_cache_retention",
-            "context_management",
-            "stream_options",
-            "max_tool_calls",
-            "presence_penalty",
-            "frequency_penalty",
-        ],
-        C::AnthropicMessages => &[
-            "model",
-            "messages",
-            "max_tokens",
-            "system",
-            "tools",
-            "tool_choice",
-            "temperature",
-            "top_p",
-            "top_k",
-            "stop_sequences",
-            "stream",
-            "metadata",
-            "thinking",
-            "output_config",
-            "container",
-            "mcp_servers",
-            "service_tier",
-        ],
-        _ => return true, // Source numeric validation also uses the Gemini contract.
-    };
-    fields.contains(&field)
-}
-
 fn validate_deepseek_parameter_value(
     contract: ApiRequestContractId,
     target: &str,
@@ -622,13 +536,6 @@ fn validate_deepseek_parameter_value(
         rule_id: R::DeepseekControlShape,
         target,
     };
-    if target
-        .strip_prefix('/')
-        .and_then(|v| v.split('/').next())
-        .is_some_and(|root| !deepseek_request_control_declared(contract, root))
-    {
-        return Err(unsupported("REQUEST_CONTROL"));
-    }
     let effort = |value: &Value| {
         matches!(
             value.as_str(),
@@ -661,6 +568,40 @@ fn validate_deepseek_parameter_value(
         }
     }
     match (contract, target) {
+        // Validate known controls while leaving native extensions opaque.
+        (
+            C::ChatCompletions,
+            "/audio" | "/logit_bias" | "/max_completion_tokens" | "/modalities" | "/seed",
+        ) if !value.is_null() => {
+            return Err(unsupported("CHAT_CONTROL"));
+        }
+        (C::ChatCompletions, "/store") => match value {
+            Value::Bool(false) | Value::Null => {}
+            Value::Bool(true) => return Err(unsupported("/store")),
+            _ => return Err(shape("/store")),
+        },
+        (C::ChatCompletions, "/logprobs") if !value.is_null() && !value.is_boolean() => {
+            return Err(shape("/logprobs"));
+        }
+        (C::ChatCompletions | C::Responses, "/top_logprobs")
+            if !value.is_null() && value.as_u64().is_none() =>
+        {
+            return Err(shape("/top_logprobs"));
+        }
+        (C::ChatCompletions, "/stop")
+            if !value.is_null()
+                && !value.is_string()
+                && !value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string)) =>
+        {
+            return Err(shape("/stop"));
+        }
+        (C::ChatCompletions | C::Responses | C::AnthropicMessages, "/tools")
+            if !value.is_null() && !value.is_array() =>
+        {
+            return Err(shape("/tools"));
+        }
         (C::ChatCompletions, "/user_id")
         | (C::Responses, "/user")
         | (C::AnthropicMessages, "/metadata/user_id") => {

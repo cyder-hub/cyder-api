@@ -69,6 +69,44 @@ and builder base both use the patch tag `alpine:3.24.4`. To upgrade Alpine,
 update that tag in `Dockerfile` and `base.Dockerfile`. Packages installed by
 `apk` receive the versions available in the Alpine 3.24 repositories at build time.
 
+### Release symbols
+
+The linux/amd64 runtime image ships a stripped executable. Master Image exports
+the symbols from the same Rust link to a separate GHCR package named
+`<repository>-symbols`. Before tagging a commit, the workflow reads the
+executable's ELF Build ID, checks the archive's Build ID, and resolves a known
+function address offline. Reused commit images use the existing
+`buildid-<ELF Build ID>` tag. A release records the platform, Build ID and
+digest-pinned symbols image in `release-manifest.json` under `symbols`.
+Keep that package accessible to operators for the lifetime of the corresponding
+deployments and rollbacks. Its read permissions can be managed independently.
+
+For a local deployment, use the same checkout and local Cargo source settings
+for both targets. These commands build and verify local images.
+
+```sh
+node scripts/docker-build.mjs local
+node scripts/docker-build.mjs local --symbols
+node scripts/image-symbols.mjs --local cyder-api:local cyder-api-symbols:local
+```
+
+For offline diagnosis, take the symbols digest reference from the deployed
+release manifest. Use the ELF-relative instruction address from the core or
+the process's load map for PIE executables.
+
+```sh
+ref=$(jq -r .symbols.digestRef release-manifest.json)
+container=$(docker create --platform linux/amd64 "$ref" /unused)
+docker cp "$container:/cyder-api.symbols.gz" ./cyder-api.symbols.gz
+docker rm "$container"
+gzip -dc cyder-api.symbols.gz > cyder-api.symbols
+readelf -n cyder-api.symbols
+addr2line -f -C -e cyder-api.symbols "$ELF_ADDRESS"
+```
+
+The current release profile preserves function names for this lookup. Source
+line numbers require line information at compile time.
+
 Configuration has exactly three layers: strongly typed defaults, one selected YAML, and five field overrides: `CYDER_HOST`, `CYDER_PORT`, `CYDER_LOG_LEVEL`, `CYDER_TIMEZONE`, `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`.
 
 A standalone binary reads `config.yaml` beside the executable. `CYDER_CONFIG_PATH` selects a different file. Docker sets it to `/data/cyder/config.yaml`. A missing selected file stops startup. Local paths in YAML resolve against the selected file's directory, including when Cargo, a service manager or Docker starts the program from another working directory. PostgreSQL and Redis URLs and S3 locators retain their protocol semantics.

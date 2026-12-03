@@ -116,6 +116,11 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Set up crane
+        uses: imjasonh/setup-crane@v0.7
+        with:
+          version: v0.21.7
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -134,7 +139,6 @@ jobs:
           set -euo pipefail
 
           build_image=false
-          reuse_image=false
           base_digest=""
 
           if [[ "$REBUILD_REQUESTED" == "true" ]]; then
@@ -146,7 +150,6 @@ jobs:
                 "${IMAGE}:${BASE_SHA}" \
                 --format '{{.Manifest.Digest}}' 2>/dev/null
             )"; then
-              reuse_image=true
               plan_reason="No runtime inputs changed; reuse the base commit image."
             else
               build_image=true
@@ -159,12 +162,11 @@ jobs:
 
           {
             echo "build_image=$build_image"
-            echo "reuse_image=$reuse_image"
             echo "base_digest=$base_digest"
             echo "plan_reason=$plan_reason"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and push commit image
+      - name: Build runtime image by digest
         id: build
         if: steps.image_plan.outputs.build_image == 'true'
         uses: docker/build-push-action@v7
@@ -172,47 +174,42 @@ jobs:
           context: .
           file: ./Dockerfile
           pull: true
-          push: true
-          tags: ${{ steps.source.outputs.image }}:${{ steps.source.outputs.source_sha }}
+          platforms: linux/amd64
+          outputs: type=image,name=${{ steps.source.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=master-image,version=2
           cache-to: type=gha,scope=master-image,mode=max,version=2
 
-      - name: Reuse base commit image
-        if: steps.image_plan.outputs.reuse_image == 'true'
-        shell: bash
-        env:
-          IMAGE: ${{ steps.source.outputs.image }}
-          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          BASE_DIGEST: ${{ steps.image_plan.outputs.base_digest }}
-        run: |
-          set -euo pipefail
+      - name: Export symbols from the same builder by digest
+        id: symbols
+        if: steps.image_plan.outputs.build_image == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          target: symbols
+          platforms: linux/amd64
+          provenance: false
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          outputs: type=image,name=${{ steps.source.outputs.image }}-symbols,push-by-digest=true,name-canonical=true,push=true
 
-          docker buildx imagetools create \
-            --tag "${IMAGE}:${SOURCE_SHA}" \
-            "${IMAGE}@${BASE_DIGEST}"
-
-      - name: Resolve published commit image
+      - name: Verify symbols and publish the commit tag
         id: commit_image
         shell: bash
         env:
           IMAGE: ${{ steps.source.outputs.image }}
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          REUSED_DIGEST: ${{ steps.image_plan.outputs.base_digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.image_plan.outputs.base_digest }}
+          SYMBOLS_DIGEST: ${{ steps.symbols.outputs.digest }}
         run: |
           set -euo pipefail
 
-          digest="$(
-            docker buildx imagetools inspect \
-              "${IMAGE}:${SOURCE_SHA}" \
-              --format '{{.Manifest.Digest}}'
-          )"
-
-          if [[ -n "$REUSED_DIGEST" && "$digest" != "$REUSED_DIGEST" ]]; then
-            echo "Reused image digest ${digest} does not match base digest ${REUSED_DIGEST}." >&2
-            exit 1
-          fi
-
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          args=("${IMAGE}@${DIGEST}" "${IMAGE}-symbols")
+          if [[ -n "$SYMBOLS_DIGEST" ]]; then args+=("$SYMBOLS_DIGEST"); fi
+          symbols="$(node scripts/image-symbols.mjs "${args[@]}")"
+          crane tag "${IMAGE}@${DIGEST}" "$SOURCE_SHA"
+          test "$(crane digest "${IMAGE}:${SOURCE_SHA}")" = "$DIGEST"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "- Symbols: ${IMAGE}-symbols@$(jq -r .digest <<< "$symbols") (Build ID $(jq -r .buildId <<< "$symbols"))" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Resolve edge eligibility
         id: edge_eligibility

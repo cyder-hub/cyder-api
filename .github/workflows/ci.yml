@@ -114,7 +114,7 @@ jobs:
 
               case "$file" in
                 crates/database/tests/*|crates/object-store/tests/*|crates/domain/benches/*|crates/transform/benches/*) ;;
-                Dockerfile|.dockerignore|docker-entrypoint|scripts/image-smoke.mjs|Cargo.toml|Cargo.lock|crates/*|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|config.example.full.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
+                Dockerfile|.dockerignore|docker-entrypoint|scripts/image-smoke.mjs|scripts/image-symbols.mjs|Cargo.toml|Cargo.lock|crates/*|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|config.example.full.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
                   run_docker_smoke=true
                   ;;
               esac
@@ -771,3 +771,8 @@ jobs:
 
       - name: Verify offline CLI and fresh installation lifecycle
         run: node scripts/image-smoke.mjs --image cyder-api:ci-smoke --output-dir .tmp/image-smoke
+
+      - name: Verify matching symbols and offline symbolization
+        run: |
+          docker buildx build --target symbols --load -t cyder-api-symbols:ci-smoke .
+          node scripts/image-symbols.mjs --local cyder-api:ci-smoke cyder-api-symbols:ci-smoke

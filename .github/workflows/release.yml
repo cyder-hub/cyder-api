@@ -162,8 +162,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
+      contents: read
       packages: write
     outputs:
+      symbols: ${{ steps.prepare.outputs.symbols }}
       image_digest: ${{ steps.prepare.outputs.image_digest }}
     env:
       VERSION: ${{ needs.validate-release.outputs.version }}
@@ -171,6 +173,11 @@ jobs:
       IMAGE_GHCR: ${{ needs.validate-release.outputs.image_ghcr }}
       IMAGE_DOCKERHUB: ${{ vars.DOCKERHUB_NAMESPACE }}/cyder-api
     steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-release.outputs.source_sha }}
+
       - name: Set up crane
         uses: imjasonh/setup-crane@v0.7
         with:
@@ -207,6 +214,8 @@ jobs:
           done
 
           source_digest_ref="${IMAGE_GHCR}@${source_digest}"
+          symbols="$(node scripts/image-symbols.mjs "$source_digest_ref" "${IMAGE_GHCR}-symbols")"
+          echo "symbols=$symbols" >> "$GITHUB_OUTPUT"
 
           ensure_version_image() {
             local result_name="$1"
@@ -279,6 +288,9 @@ jobs:
       SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
       CI_RUN_ID: ${{ needs.validate-release.outputs.ci_run_id }}
       IMAGE_DIGEST: ${{ needs.prepare-version-images.outputs.image_digest }}
+      SYMBOLS_DIGEST: ${{ fromJSON(needs.prepare-version-images.outputs.symbols).digest }}
+      ELF_BUILD_ID: ${{ fromJSON(needs.prepare-version-images.outputs.symbols).buildId }}
+      SYMBOLS_PLATFORM: ${{ fromJSON(needs.prepare-version-images.outputs.symbols).platform }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -301,6 +313,11 @@ jobs:
             "commit": "${SOURCE_SHA}",
             "ciRun": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${CI_RUN_ID}",
             "workflowRun": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}",
+            "symbols": {
+              "platform": "${SYMBOLS_PLATFORM}",
+              "buildId": "${ELF_BUILD_ID}",
+              "digestRef": "${IMAGE_GHCR}-symbols@${SYMBOLS_DIGEST}"
+            },
             "images": [
               {
                 "registry": "ghcr",

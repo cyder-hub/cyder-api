@@ -33,7 +33,11 @@ function localConfig() {
   return config;
 }
 
-function build(tag) {
+function build(tag, symbols) {
+  if (symbols) {
+    const separator = tag.lastIndexOf(':');
+    tag = tag.slice(0, separator) + '-symbols' + tag.slice(separator);
+  }
   const config = localConfig();
   const proxy = Object.fromEntries(proxyKeys.filter(key => key in config).map(key => [key, config[key]]));
   const index = config.CARGO_SPARSE_INDEX;
@@ -42,7 +46,7 @@ function build(tag) {
 
   if (!index && !vendor) {
     const args = Object.keys(proxy).flatMap(key => ['--build-arg', key]);
-    return spawnSync('docker', ['build', ...args, '-t', tag, '.'], {
+    return spawnSync('docker', ['build', ...args, ...(symbols ? ['--target', 'symbols'] : []), '-t', tag, '.'], {
       env: { ...process.env, ...proxy }, stdio: 'inherit',
     });
   }
@@ -68,7 +72,7 @@ function build(tag) {
   const plan = { target: {
     'production-tools': { context: '.', dockerfile: 'Dockerfile', target: 'rust-tools', args: proxy },
     'local-tools': localTools,
-    image: { context: '.', dockerfile: 'Dockerfile', args: proxy, tags: [tag], contexts: { 'rust-tools': 'target:local-tools' } },
+    image: { context: '.', dockerfile: 'Dockerfile', args: proxy, tags: [tag], contexts: { 'rust-tools': 'target:local-tools' }, ...(symbols && { target: 'symbols' }) },
   } };
   return spawnSync('docker', ['buildx', 'bake', '-f', '-', '--load', 'image'], {
     input: JSON.stringify(plan), stdio: ['pipe', 'inherit', 'inherit'],
@@ -76,8 +80,9 @@ function build(tag) {
 }
 
 try {
-  if (process.argv.length !== 3) throw new Error('Usage: just docker <tag>');
-  const result = build(imageName(process.argv[2]));
+  const symbols = process.argv.length === 4 && process.argv[3] === '--symbols';
+  if (process.argv.length !== 3 && !symbols) throw new Error('Usage: node scripts/docker-build.mjs <tag> [--symbols]');
+  const result = build(imageName(process.argv[2]), symbols);
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
 } catch (error) {

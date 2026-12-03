@@ -39,6 +39,16 @@ RUN --mount=type=bind,from=rust-deps,source=/opt/cargo-registry,target=/usr/loca
     cargo build --frozen --release -p cyder-api --bin cyder-api && \
     install -Dm755 target/release/cyder-api /opt/cyder/bin/cyder-api
 
+FROM rust-builder AS stripped
+RUN strip --strip-all /opt/cyder/bin/cyder-api
+
+FROM rust-builder AS symbol-builder
+RUN objcopy --only-keep-debug /opt/cyder/bin/cyder-api /tmp/cyder-api.symbols && \
+    gzip -n -6 /tmp/cyder-api.symbols
+
+FROM scratch AS symbols
+COPY --from=symbol-builder /tmp/cyder-api.symbols.gz /cyder-api.symbols.gz
+
 # Build the frontend independently so frontend-only changes do not invalidate
 # the Rust binary layer, and backend-only changes keep the frontend layer hot.
 FROM base AS frontend-builder
@@ -55,7 +65,7 @@ RUN apk add --no-cache --upgrade \
     mkdir -p /data && \
     chmod 1777 /data
 
-COPY --from=rust-builder --chmod=0755 /opt/cyder/bin/cyder-api /opt/cyder/bin/cyder-api
+COPY --from=stripped --chmod=0755 /opt/cyder/bin/cyder-api /opt/cyder/bin/cyder-api
 COPY --from=frontend-builder /work/front/dist /opt/cyder/public/
 COPY --chmod=0444 config.example.yaml config.example.full.yaml /opt/cyder/
 COPY --chmod=0755 docker-entrypoint /usr/local/bin/cyder-entrypoint

@@ -17,14 +17,15 @@ const fs = require('node:fs');
 console.log(JSON.stringify({args: process.argv.slice(2), proxy: process.env.HTTPS_PROXY, input: fs.readFileSync(0, 'utf8')}));
 `, { mode: 0o755 });
 
-  function run(tag) {
-    return spawnSync(process.execPath, [script, tag], {
+  function run(tag, ...options) {
+    return spawnSync(process.execPath, [script, tag, ...options], {
       cwd, env: { ...process.env, PATH: cwd + delimiter + process.env.PATH },
       input: '', encoding: 'utf8',
     });
   }
   const config = join(cwd, 'docker-build.local.conf');
   assert.deepEqual(JSON.parse(run('beta.1').stdout).args, ['build', '-t', 'cyder-api:beta.1', '.']);
+  assert.deepEqual(JSON.parse(run('beta.1', '--symbols').stdout).args, ['build', '--target', 'symbols', '-t', 'cyder-api-symbols:beta.1', '.']);
   assert.notEqual(run('registry:5000/team/image').status, 0);
 
   writeFileSync(config, 'HTTPS_PROXY="http://proxy.example:1081"\n');
@@ -51,6 +52,10 @@ console.log(JSON.stringify({args: process.argv.slice(2), proxy: process.env.HTTP
     assert.equal(plan.image.args.HTTPS_PROXY, normal.proxy);
     assert.equal(plan.image.contexts['rust-tools'], 'target:local-tools');
     assert.deepEqual(plan.image.tags, [image]);
+    const symbols = JSON.parse(JSON.parse(run(image, '--symbols').stdout).input).target.image;
+    assert.equal(symbols.target, 'symbols');
+    assert.deepEqual(symbols.tags, ['registry:5000/team/image-symbols:beta.1']);
+    assert.deepEqual(symbols.contexts, plan.image.contexts);
   }
 
   writeFileSync(config, 'CARGO_SPARSE_INDEX=https://mirror.example/index/\nCARGO_VENDOR_DIR=vendor\n');

@@ -2196,7 +2196,7 @@ fn deepseek_responses_verbosity_drop_survives_later_refusal_and_cannot_be_patche
 }
 
 #[test]
-fn deepseek_thinking_tools_require_every_supplied_assistant_turn_and_preserve_multi_call_ids() {
+fn deepseek_chat_checks_missing_reasoning_in_the_current_turn_and_preserves_history() {
     let request = json!({"model":"public-model","tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],
     "messages":[
         {"role":"assistant","content":"previous answer","reasoning_content":"previous thought"},
@@ -2205,7 +2205,9 @@ fn deepseek_thinking_tools_require_every_supplied_assistant_turn_and_preserve_mu
             {"id":"call-one","type":"function","function":{"name":"lookup","arguments":"{\"type\":\"document\",\"thinking\":{\"budget_tokens\":-1}}"}},
             {"id":"call-two","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
         {"role":"tool","tool_call_id":"call-one","content":"one"},
-        {"role":"tool","tool_call_id":"call-two","content":"two"}
+        {"role":"tool","tool_call_id":"call-two","content":"two"},
+        {"role":"assistant","content":"final answer"},
+        {"role":"user","content":"follow-up"}
     ]});
     let target = ChannelApiIdentity {
         channel_type: ChannelType::Deepseek,
@@ -2216,28 +2218,106 @@ fn deepseek_thinking_tools_require_every_supplied_assistant_turn_and_preserve_mu
         request["stream"] = json!(stream);
         let result = assess(request.clone(), DownstreamProtocol::Openai, target, stream).unwrap();
         assert_eq!(result.value.payload()["messages"], request["messages"]);
-        for index in [0, 2] {
-            let mut missing = request.clone();
-            missing["messages"][index]
-                .as_object_mut()
-                .unwrap()
-                .remove("reasoning_content");
-            let before = missing.clone();
-            let failure =
-                assess(missing.clone(), DownstreamProtocol::Openai, target, stream).unwrap_err();
+        let mut with_null = request.clone();
+        with_null["messages"][5]["reasoning_content"] = Value::Null;
+        let with_null = assess(with_null, DownstreamProtocol::Openai, target, stream).unwrap();
+        assert_eq!(
+            with_null
+                .value
+                .payload()
+                .pointer("/messages/5/reasoning_content"),
+            Some(&Value::Null)
+        );
+        let mut malformed = request.clone();
+        malformed["messages"][5]["reasoning_content"] = json!(123);
+        let error = assess(malformed, DownstreamProtocol::Openai, target, stream).unwrap_err();
+        assert_eq!(
+            error.request_validation.unwrap().path,
+            "/messages/*/reasoning_content"
+        );
+
+        let mut historical = request.clone();
+        historical["messages"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("reasoning_content");
+        let replay = assess(
+            historical.clone(),
+            DownstreamProtocol::Openai,
+            target,
+            stream,
+        )
+        .unwrap();
+        assert_eq!(replay.value.payload()["messages"], historical["messages"]);
+
+        let mut current = historical;
+        current["messages"].as_array_mut().unwrap().truncate(5);
+        let failure =
+            assess(current.clone(), DownstreamProtocol::Openai, target, stream).unwrap_err();
+        assert_eq!(
+            failure.reason_code,
+            TransformReasonCode::UnsupportedReasoning
+        );
+        let mut no_tools = current.clone();
+        no_tools.as_object_mut().unwrap().remove("tools");
+        assert_eq!(
+            assess(no_tools, DownstreamProtocol::Openai, target, stream)
+                .unwrap_err()
+                .reason_code,
+            TransformReasonCode::UnsupportedReasoning
+        );
+        let mut current_plain_reply = request.clone();
+        current_plain_reply["messages"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert_eq!(
+            assess(
+                current_plain_reply,
+                DownstreamProtocol::Openai,
+                target,
+                stream
+            )
+            .unwrap_err()
+            .reason_code,
+            TransformReasonCode::UnsupportedReasoning
+        );
+        for marked_id in [
+            "call_00_ET_abcdefghijklmnopqrst0369",
+            "call00ETabcdefghijklmnopqrst0369",
+        ] {
+            let mut empty_thinking = current.clone();
+            empty_thinking["messages"][2]["tool_calls"][0]["id"] = json!(marked_id);
+            empty_thinking["messages"][3]["tool_call_id"] = json!(marked_id);
+            let replay = assess(
+                empty_thinking.clone(),
+                DownstreamProtocol::Openai,
+                target,
+                stream,
+            )
+            .unwrap();
             assert_eq!(
-                failure.reason_code,
-                TransformReasonCode::UnsupportedReasoning
+                replay.value.payload()["messages"],
+                empty_thinking["messages"]
             );
-            assert_eq!(missing, before);
-            let mut patched = result.value.payload().clone();
-            patched["messages"][index]
-                .as_object_mut()
-                .unwrap()
-                .remove("reasoning_content");
-            let error = result.value.validate_after_patch(&patched).unwrap_err();
-            assert_eq!(error.path, "/messages/*/reasoning_content");
         }
+
+        let mut patched = result.value.payload().clone();
+        patched["messages"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("reasoning_content");
+        result.value.validate_after_patch(&patched).unwrap();
+        patched["messages"].as_array_mut().unwrap().truncate(5);
+        assert_eq!(
+            result
+                .value
+                .validate_after_patch(&patched)
+                .unwrap_err()
+                .path,
+            "/messages/*/reasoning_content"
+        );
+
         for (path, value) in [
             ("/messages/4/tool_call_id", json!("not-a-call")),
             ("/messages/4/tool_call_id", json!("call-one")),
@@ -2408,34 +2488,90 @@ fn deepseek_native_apply_patch_preserves_text_images_and_matches_historical_call
 }
 
 #[test]
-fn deepseek_declared_root_controls_reject_extensions_without_cleaning_business_schema() {
-    for (source, api_id) in [
-        (DownstreamProtocol::Openai, ChannelApiId::ChatCompletions),
-        (DownstreamProtocol::Responses, ChannelApiId::Responses),
-        (DownstreamProtocol::Anthropic, ChannelApiId::Messages),
+fn deepseek_preserves_native_root_extensions_and_rejects_unmapped_cross_protocol_controls() {
+    for (source, native_api, cross_api) in [
+        (
+            DownstreamProtocol::Openai,
+            ChannelApiId::ChatCompletions,
+            ChannelApiId::Responses,
+        ),
+        (
+            DownstreamProtocol::Responses,
+            ChannelApiId::Responses,
+            ChannelApiId::Messages,
+        ),
+        (
+            DownstreamProtocol::Anthropic,
+            ChannelApiId::Messages,
+            ChannelApiId::ChatCompletions,
+        ),
     ] {
+        let mut request = text_request(source);
+        request["vendor_extension"] = json!({"private":"opaque"});
         let target = ChannelApiIdentity {
             channel_type: ChannelType::Deepseek,
-            api_id,
+            api_id: native_api,
         };
-        let request = text_request(source);
         let result = assess(request.clone(), source, target, false).unwrap();
+        assert_eq!(
+            result.value.payload()["vendor_extension"],
+            request["vendor_extension"]
+        );
         let mut patched = result.value.payload().clone();
-        patched["undeclared_control"] = json!({"private":"opaque"});
+        patched["new_extension"] = json!({"private":"opaque"});
+        result.value.validate_after_patch(&patched).unwrap();
+
+        let cross_target = ChannelApiIdentity {
+            api_id: cross_api,
+            ..target
+        };
+        let failure = assess(request, source, cross_target, false).unwrap_err();
+        assert_eq!(failure.origin, TransformFailureOrigin::DownstreamInput);
+        assert_eq!(
+            failure.reason_code,
+            TransformReasonCode::UnknownSemanticUnit
+        );
+        assert!(!format!("{failure:?}").contains("opaque"));
+    }
+}
+
+#[test]
+fn deepseek_chat_preserves_store_false_and_validates_known_controls() {
+    let source = DownstreamProtocol::Openai;
+    let target = ChannelApiIdentity {
+        channel_type: ChannelType::Deepseek,
+        api_id: ChannelApiId::ChatCompletions,
+    };
+    let mut request = text_request(source);
+    request["store"] = json!(false);
+    let result = assess(request.clone(), source, target, false).unwrap();
+    assert_eq!(result.value.payload()["store"], false);
+    for (field, path, value) in [
+        ("store", "/store", json!(true)),
+        ("store", "/store", json!("false")),
+        ("logprobs", "/logprobs", json!("true")),
+        ("seed", "/seed", json!(42)),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = value.clone();
+        let failure = assess(invalid, source, target, false).unwrap_err();
+        assert_eq!(failure.request_validation.unwrap().path, path);
+
+        let mut patched = result.value.payload().clone();
+        patched[field] = value;
         assert_eq!(
             result
                 .value
                 .validate_after_patch(&patched)
                 .unwrap_err()
                 .path,
-            "/request/control"
+            path
         );
-        let mut original = request;
-        original["undeclared_control"] = json!({"private":"opaque"});
-        let failure = assess(original, source, target, false).unwrap_err();
-        assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
-        assert!(!format!("{failure:?}").contains("opaque"));
     }
+}
+
+#[test]
+fn deepseek_chat_maps_completion_limit_alias_and_rejects_conflicting_limits() {
     let mut alias = text_request(DownstreamProtocol::Openai);
     alias.as_object_mut().unwrap().remove("max_tokens");
     alias["max_completion_tokens"] = json!(128);

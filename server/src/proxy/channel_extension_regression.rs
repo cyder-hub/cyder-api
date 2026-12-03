@@ -19,6 +19,96 @@ mod go_command;
 mod ollama_cloud;
 
 #[tokio::test]
+async fn deepseek_chat_dispatches_pi_ai_store_false_and_native_extensions() {
+    let upstream = MockUpstream::spawn_raw("text/event-stream", Bytes::from_static(CHAT_SSE)).await;
+    let fixture = ImageRouterFixture::new_for_default_conversation(
+        "deepseek-chat-native-extensions.sqlite",
+        ChannelType::Deepseek,
+        &upstream.base_url,
+    )
+    .await;
+    let mut request = json!({
+        "model": fixture.requested_model(),
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": true,
+        "store": false,
+        "vendor_extension": {"opaque": true},
+    });
+    let path = "/openai/v1/chat/completions";
+    let (response, request_id) = fixture.post_json(path, request.clone()).await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stream = body["raw"].as_str().unwrap();
+    assert!(stream.contains("data: [DONE]"), "{stream}");
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/chat/completions");
+    let sent: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(sent["store"], false);
+    assert_eq!(sent["vendor_extension"], request["vendor_extension"]);
+    fixture
+        .assert_native_terminal(&request_id, "CONVERSATION", "SUCCESS", true)
+        .await;
+
+    request["store"] = json!("false");
+    let (response, request_id) = fixture.post_json(path, request).await;
+    assert_eq!(consume(response).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(upstream.requests().await.len(), 1);
+    fixture
+        .assert_native_terminal(&request_id, "CONVERSATION", "ERROR", false)
+        .await;
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn deepseek_chat_replays_tool_calls_marked_as_empty_thinking() {
+    let upstream = MockUpstream::spawn_raw("application/json", Bytes::from_static(CHAT_JSON)).await;
+    let fixture = ImageRouterFixture::new_for_default_conversation(
+        "deepseek-chat-segmented-thinking.sqlite",
+        ChannelType::Deepseek,
+        &upstream.base_url,
+    )
+    .await;
+    let request = json!({
+        "model": fixture.requested_model(),
+        "thinking": {"type": "enabled"},
+        "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}],
+        "messages": [
+            {"role": "user", "content": "Compare two results"},
+            {"role": "assistant", "content": null, "reasoning_content": "Get the first result",
+                "tool_calls": [{"type": "function", "id": "call-one", "function": {"name": "lookup", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call-one", "content": "First result"},
+            {"role": "assistant", "content": null, "reasoning_content": "Get the second result",
+                "tool_calls": [{"type": "function", "id": "call-two", "function": {"name": "lookup", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call-two", "content": "Second result"},
+            {"role": "assistant", "content": "The results agree."},
+            {"role": "user", "content": "What does that imply?"},
+            {"role": "assistant", "content": null, "tool_calls": [
+                {"type": "function", "id": "call_00_ET_abcdefghijklmnopqrst0369", "function": {"name": "lookup", "arguments": "{}"}},
+                {"type": "function", "id": "call_01_ET_uvwxyzABCDEFGHIJKLMN1750", "function": {"name": "lookup", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "call_00_ET_abcdefghijklmnopqrst0369", "content": "First result detail"},
+            {"role": "tool", "tool_call_id": "call_01_ET_uvwxyzABCDEFGHIJKLMN1750", "content": "Second result detail"}
+        ]
+    });
+    let (response, request_id) = fixture
+        .post_json("/openai/v1/chat/completions", request.clone())
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    let sent: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(sent["messages"], request["messages"]);
+    fixture
+        .assert_native_terminal(&request_id, "CONVERSATION", "SUCCESS", true)
+        .await;
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn chat_reasoning_delivery_sets_persisted_ttft_before_the_answer() {
     use axum::body::Body;
     use futures::StreamExt;

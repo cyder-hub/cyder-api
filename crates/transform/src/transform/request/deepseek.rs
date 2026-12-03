@@ -650,19 +650,22 @@ fn validate_content_parts(
 }
 
 fn validate_chat_history(data: &Value) -> Result<(), FinalRequestValidationError> {
-    let thinking_tools = thinking_enabled(data, C::ChatCompletions)
-        && data
-            .get("tools")
-            .and_then(Value::as_array)
-            .is_some_and(|tools| !tools.is_empty());
-    let mut calls = BTreeSet::new();
-    let mut results = BTreeSet::new();
-    for message in data
+    let thinking = thinking_enabled(data, C::ChatCompletions);
+    let has_tools = data
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty());
+    let messages = data
         .get("messages")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let last_user = messages
+        .iter()
+        .rposition(|message| message["role"] == "user");
+    let mut calls = BTreeSet::new();
+    let mut results = BTreeSet::new();
+    for (index, message) in messages.iter().enumerate() {
         let role = message.get("role").and_then(Value::as_str);
         if !matches!(role, Some("system" | "user" | "assistant" | "tool")) {
             return Err(invalid(
@@ -670,11 +673,12 @@ fn validate_chat_history(data: &Value) -> Result<(), FinalRequestValidationError
                 "DeepSeek Chat has no equivalent developer role",
             ));
         }
-        if role != Some("assistant")
-            && message
-                .get("tool_calls")
-                .is_some_and(|value| value.as_array().is_some_and(|calls| !calls.is_empty()))
-        {
+        let tool_calls = message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if role != Some("assistant") && !tool_calls.is_empty() {
             return Err(invalid(
                 "/messages/*/tool_calls",
                 "function calls require an assistant message",
@@ -688,23 +692,34 @@ fn validate_chat_history(data: &Value) -> Result<(), FinalRequestValidationError
                 "audio and refusal carriers have no declared DeepSeek Chat history contract",
             ));
         }
-        if thinking_tools
-            && role == Some("assistant")
-            && !message
-                .get("reasoning_content")
-                .is_some_and(Value::is_string)
-        {
-            return Err(invalid(
-                "/messages/*/reasoning_content",
-                "thinking tools require caller-supplied thought history for every assistant turn",
-            ));
+        if role == Some("assistant") {
+            let reasoning_content = message.get("reasoning_content").filter(|v| !v.is_null());
+            if reasoning_content.is_some_and(|v| !v.is_string()) {
+                return Err(invalid(
+                    "/messages/*/reasoning_content",
+                    "must be a string or null",
+                ));
+            }
+            if reasoning_content.is_none()
+                && thinking
+                && last_user.is_none_or(|last| index > last)
+                && (has_tools || !tool_calls.is_empty())
+                && !tool_calls
+                    .iter()
+                    .filter_map(|call| call["id"].as_str())
+                    .any(|id| {
+                        // DeepSeek marks calls generated without reasoning, including compact replay IDs.
+                        id.is_ascii()
+                            && (id.get(8..11) == Some("ET_") || id.get(6..8) == Some("ET"))
+                    })
+            {
+                return Err(invalid(
+                    "/messages/*/reasoning_content",
+                    "reasoning_content must be passed back for the current thinking turn",
+                ));
+            }
         }
-        for call in message
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        for call in tool_calls {
             if role != Some("assistant")
                 || call["type"] != "function"
                 || !call
@@ -770,16 +785,6 @@ pub(super) fn validate_target(
     contract: C,
     native_responses_history: bool,
 ) -> Result<(), FinalRequestValidationError> {
-    if data.as_object().is_some_and(|object| {
-        object
-            .keys()
-            .any(|field| !cyder_domain::channel::deepseek_request_control_declared(contract, field))
-    }) {
-        return Err(invalid(
-            "/request/control",
-            "undeclared DeepSeek controls have no proven passthrough contract",
-        ));
-    }
     let mut tool_names = BTreeSet::new();
     for tool in data
         .get("tools")
@@ -885,6 +890,16 @@ pub(super) fn validate_target(
     }
     let controls: &[&str] = match contract {
         C::ChatCompletions => &[
+            "/audio",
+            "/logit_bias",
+            "/logprobs",
+            "/max_completion_tokens",
+            "/modalities",
+            "/seed",
+            "/stop",
+            "/store",
+            "/tools",
+            "/top_logprobs",
             "/thinking",
             "/reasoning_effort",
             "/parallel_tool_calls",
@@ -894,6 +909,8 @@ pub(super) fn validate_target(
             "/user",
         ],
         C::Responses => &[
+            "/tools",
+            "/top_logprobs",
             "/reasoning/effort",
             "/reasoning/summary",
             "/parallel_tool_calls",
@@ -904,6 +921,7 @@ pub(super) fn validate_target(
             "/user",
         ],
         C::AnthropicMessages => &[
+            "/tools",
             "/thinking",
             "/output_config/effort",
             "/output_config/format",

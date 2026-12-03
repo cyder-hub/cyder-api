@@ -1,6 +1,6 @@
 # 模型维护与价格试算
 
-本说明面向唯一 admin 和固定 manager。两者均可维护渠道及上游凭据、物理/Logical 模型、Request Patch 的普通维护、重新启用、Explain 和 Registry、价格、用户组和成员关联，也可发现/导入模型、有限批量维护、价格试算及渠道余额查询。上游凭据明文查看需要本人 `secret_governance` 二次验证；用户账号、他人钱包/计划/限额/Key、全局 Key 数量策略和诊断身份写入仅限 admin，见[固定权限矩阵](user-foundation.md#fixed-browser-identities-and-permissions)。普通 User 在 `/app/account/models` 查看当前可见模型和[接入示例](connection-examples.md)，在本人记录中查看实际钱包扣款。
+本说明面向唯一 admin 和固定 manager。两者均可维护渠道及上游凭据、物理/Logical 模型、Request Patch 的普通维护、重新启用、Explain 和 Registry、价格、用户组和成员关联，也可发现或导入模型、有限批量维护、价格试算、查询渠道余额和运行正式诊断。上游凭据明文查看需要本人 `secret_governance` 二次验证。用户账号、他人钱包、计划、限额、Key 和全局 Key 数量策略仅限 admin 管理。见[固定权限矩阵](user-foundation.md#fixed-browser-identities-and-permissions)。普通 User 在 `/app/account/models` 查看当前可见模型和[接入示例](connection-examples.md)，在本人记录中查看普通请求的实际钱包扣款。
 
 ## 调用名与授权
 

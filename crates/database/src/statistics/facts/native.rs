@@ -24,8 +24,8 @@ pub(in crate::statistics) struct RootFactRow {
     pub record_id: i64,
     #[diesel(sql_type=BigInt)]
     pub user_id: i64,
-    #[diesel(sql_type=BigInt)]
-    pub api_key_id: i64,
+    #[diesel(sql_type=Nullable<BigInt>)]
+    pub api_key_id: Option<i64>,
     #[diesel(sql_type=Nullable<BigInt>)]
     pub logical_model_id: Option<i64>,
     #[diesel(sql_type=Nullable<BigInt>)]
@@ -62,8 +62,8 @@ pub(in crate::statistics) struct RootFactRow {
 pub(in crate::statistics) struct Display {
     #[diesel(sql_type=Text)]
     pub user_name: String,
-    #[diesel(sql_type=Text)]
-    pub api_key_name: String,
+    #[diesel(sql_type=Nullable<Text>)]
+    pub api_key_name: Option<String>,
     #[diesel(sql_type=Nullable<Text>)]
     pub provider_name: Option<String>,
     #[diesel(sql_type=Nullable<Text>)]
@@ -120,6 +120,15 @@ impl ParentFacts {
         required: bool,
         statuses: [bool; 4],
     ) -> Result<WalletSettlementStatus, PersistenceError> {
+        if self.record.api_key_id.is_none()
+            && (required
+                || statuses[1..].contains(&true)
+                || self.data.wallet_currency_code.is_some())
+        {
+            return Err(integrity(
+                "system diagnostic has saved wallet participation",
+            ));
+        }
         if amount < 0
             || amount == 0 && self.integrity.debit_amount_picos.is_some()
             || amount > 0
@@ -148,9 +157,9 @@ impl ParentFacts {
         ))
     }
 }
-pub(super) const JOINS: &str = "FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN users u ON u.id=r.user_id LEFT JOIN api_key k ON k.id=r.api_key_id AND k.user_id=r.user_id LEFT JOIN api_key_credential kc ON kc.id=r.api_key_credential_id AND kc.api_key_id=r.api_key_id LEFT JOIN provider p ON p.id=r.provider_id LEFT JOIN provider_version pv ON pv.id=r.provider_version_id AND pv.provider_id=r.provider_id LEFT JOIN provider_credential pc ON pc.id=r.provider_credential_id AND pc.provider_id=r.provider_id LEFT JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id AND mv.provider_id=r.provider_id LEFT JOIN model m ON m.id=r.model_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN logical_model l ON l.id=r.logical_model_id LEFT JOIN credit_transaction ct ON ct.request_record_id=r.record_id AND ct.kind='COST_DEBIT' LEFT JOIN credit_account ca ON ca.user_id=r.user_id";
+pub(super) const JOINS: &str = "FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN users u ON u.id=r.user_id LEFT JOIN api_key k ON k.id=r.api_key_id AND k.user_id=r.user_id LEFT JOIN api_key_credential kc ON kc.id=r.api_key_credential_id AND kc.api_key_id=r.api_key_id LEFT JOIN provider p ON p.id=r.provider_id LEFT JOIN provider_version pv ON pv.id=r.provider_version_id AND pv.provider_id=r.provider_id LEFT JOIN provider_credential pc ON pc.id=r.provider_credential_id AND pc.provider_id=r.provider_id LEFT JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id AND mv.provider_id=r.provider_id LEFT JOIN model m ON m.id=r.model_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN logical_model l ON l.id=r.logical_model_id LEFT JOIN credit_transaction ct ON ct.request_record_id=r.record_id AND ct.kind='COST_DEBIT' LEFT JOIN credit_account ca ON ca.user_id=r.user_id AND r.api_key_id IS NOT NULL";
 const ROOT_COLUMNS: &str = "r.record_id,r.user_id,r.api_key_id,r.logical_model_id,r.model_id,r.provider_id,r.api_id,r.operation,r.downstream_protocol,r.status,r.error_code,r.upstream_outcome,r.actual_response_mode,r.upstream_http_status,r.received_at,r.total_duration_ms,r.request_source,r.upstream_request_sent_after_ms";
-const PROOF_COLUMNS: &str = "ct.amount_picos AS debit_amount_picos,ct.user_id AS debit_user_id,ca.currency_code AS account_currency,((r.model_version_id IS NULL OR mv.public_name IS NOT NULL) AND (r.logical_model_version_id IS NULL OR lv.public_name IS NOT NULL) AND (r.provider_version_id IS NULL OR pv.channel_type IS NOT NULL) AND (r.provider_credential_id IS NULL OR pc.key_mask IS NOT NULL) AND kc.key_mask IS NOT NULL) AS history_complete";
+const PROOF_COLUMNS: &str = "ct.amount_picos AS debit_amount_picos,ct.user_id AS debit_user_id,ca.currency_code AS account_currency,((r.model_version_id IS NULL OR mv.public_name IS NOT NULL) AND (r.logical_model_version_id IS NULL OR lv.public_name IS NOT NULL) AND (r.provider_version_id IS NULL OR pv.channel_type IS NOT NULL) AND (r.provider_credential_id IS NULL OR pc.key_mask IS NOT NULL) AND (kc.key_mask IS NOT NULL OR (r.request_source='ADMIN_DIAGNOSTIC' AND r.api_key_id IS NULL AND r.api_key_credential_id IS NULL))) AS history_complete";
 pub(super) async fn load_parents<C>(
     conn: &mut C,
     database: &DatabaseRuntime,

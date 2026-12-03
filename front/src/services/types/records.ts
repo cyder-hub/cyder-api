@@ -1,4 +1,5 @@
 import type { ChannelApiId, ChannelType } from "./providers";
+import type { FxRateFact } from "./fxRates";
 
 export type DownstreamProtocol = "OPENAI" | "RESPONSES" | "ANTHROPIC" | "GEMINI";
 export type UpstreamProtocol = DownstreamProtocol;
@@ -75,8 +76,8 @@ export interface RequestRecordListItem {
   request_id: string;
   client_request_id: string | null;
   user_id: string;
-  api_key_id: string;
-  api_key_credential_id: string;
+  api_key_id: string | null;
+  api_key_credential_id: string | null;
   logical_model_id: string | null;
   logical_model_version_id: string | null;
   model_id: string | null;
@@ -133,8 +134,9 @@ export interface RequestRecordListItem {
     wallet_amount_picos: string;
   };
   user_name: string;
-  api_key_name: string;
-  api_key_mask: string;
+  api_key_name: string | null;
+  api_key_mask: string | null;
+  diagnostic_actor: { user_id: string; name: string } | null;
   provider_name: string | null;
   provider_credential_mask: string | null;
   physical_model_name: string | null;
@@ -153,9 +155,11 @@ export interface RequestRecordListPage {
   snapshot_at: number | null;
 }
 export interface RequestRecordDetail extends RequestRecordListItem {
+  diagnostic_cost_exemptions: Array<{ tool_ordinal: number | null; reason: import("./modelDiagnostics").DiagnosticCostExemption }>;
   detail: RequestTerminalDetail;
   billing: RequestBilling;
   tools: RequestToolDetail[];
+  fx_facts: ({ fx_rate_fact_id: string } & Pick<FxRateFact, "source" | "rate_numerator" | "rate_denominator">)[];
   sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummary | null;
 }
 export type DiagnosticAvailability = "COMPLETE" | "PARTIAL" | "UNAVAILABLE";

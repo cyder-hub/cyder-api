@@ -167,8 +167,9 @@ impl Dataset {
             );
             let mut graph = input.terminal().input().clone();
             let key_index = (ordinal / 32) % 2;
-            graph.record.api_key_id = pricing::id(user.keys[key_index].id);
-            graph.record.api_key_credential_id = pricing::id(user.keys[key_index].credential_id);
+            graph.record.api_key_id = Some(pricing::id(user.keys[key_index].id));
+            graph.record.api_key_credential_id =
+                Some(pricing::id(user.keys[key_index].credential_id));
             let logical = if dispatched && ordinal % 2 == 0 {
                 fixture
                     .logical

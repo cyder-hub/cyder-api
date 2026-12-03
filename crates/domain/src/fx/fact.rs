@@ -12,12 +12,14 @@ pub const MAX_MANUAL_REASON_CHARS_: usize = 500;
 pub enum FxSource {
     Ecb,
     Manual,
+    Preset,
 }
 impl FxSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ecb => "ECB",
             Self::Manual => "MANUAL",
+            Self::Preset => "PRESET",
         }
     }
 }
@@ -31,6 +33,16 @@ pub struct FxFactCandidate {
     manual_reason: Option<String>,
 }
 impl FxFactCandidate {
+    pub fn preset() -> Self {
+        Self {
+            // Same-day ECB EUR legs on 2026-12-01: 7.2691 CNY and 1.0907 USD.
+            ratio: FxRatio::try_new(72691, 10907).expect("fixed positive preset ratio"),
+            source: FxSource::Preset,
+            provider_date: None,
+            manual_reason: None,
+        }
+    }
+
     /// Only the two required, same-date EUR legs may form an ECB candidate.
     pub fn ecb(
         usd_date: NaiveDate,
@@ -86,6 +98,13 @@ impl FxFactCandidate {
                 let candidate = Self::manual(ratio, manual_reason)?;
                 if candidate.manual_reason() != manual_reason {
                     return Err(FxError::InvalidFact("noncanonical stored manual reason"));
+                }
+                Ok(candidate)
+            }
+            FxSource::Preset if provider_date.is_none() && manual_reason.is_none() => {
+                let candidate = Self::preset();
+                if ratio != candidate.ratio() {
+                    return Err(FxError::InvalidFact("stored preset ratio"));
                 }
                 Ok(candidate)
             }

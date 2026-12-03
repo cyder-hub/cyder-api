@@ -94,6 +94,7 @@ export function diagnosticResultFacts(
   const receipt = result ? "RECEIVED"
     : stage === "QUEUED" || stage === "NOT_STARTED" || stage === "EXCLUDED" ? "NOT_REQUESTED"
     : stage === "EXECUTING" ? "WAITING" : "UNKNOWN";
+  const costStatus = result?.cost_status ?? (receipt === "NOT_REQUESTED" ? "NOT_APPLICABLE" : "UNKNOWN");
   const assertion = result?.assertion_status;
   const requestStatuses = result?.request_statuses;
   const persistenceStatuses = result?.persistence_statuses;
@@ -114,6 +115,8 @@ export function diagnosticResultFacts(
     knownCosts: Array.isArray(result?.known_costs) ? result.known_costs
       .filter(value => typeof value?.currency === "string" && value.currency.length > 0 && typeof value.amount_picos === "string" && /^-?\d+$/.test(value.amount_picos))
       .map(value => formatDiagnosticPicos(value.amount_picos, value.currency)) : [],
+    costStatus,
+    costExemptions: result?.cost_exemptions ?? [],
     unknownCostRequestCount: finite(result?.unknown_cost_request_count),
     inputTokens: finite(result?.input_tokens),
     outputTokens: finite(result?.output_tokens),

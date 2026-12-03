@@ -13,7 +13,7 @@ pub(super) async fn verify(
     user: &str,
     user_id: i64,
 ) {
-    // The diagnostic is already committed. Statistics resolves reads at a
+    // The ordinary request is already committed. Statistics resolves reads at a
     // second-aligned, exclusive cutoff, so wait only until that saved timestamp
     // belongs to the range before comparing the response with the SQL oracle.
     #[derive(diesel::QueryableByName)]
@@ -23,7 +23,7 @@ pub(super) async fn verify(
     }
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
     let saved = diesel::sql_query(
-        "SELECT received_at FROM request_record WHERE user_id=$1 ORDER BY received_at DESC LIMIT 1",
+        "SELECT received_at FROM request_record WHERE user_id=$1 AND request_source='STANDARD' ORDER BY received_at DESC LIMIT 1",
     )
     .bind::<BigInt, _>(user_id)
     .get_result::<SavedClock>(&mut connection)
@@ -73,13 +73,13 @@ pub(super) async fn verify(
         id: String,
     }
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
-    let expected=diesel::sql_query("SELECT COUNT(*) AS count FROM request_record WHERE user_id=$1 AND received_at>=$2 AND received_at<$3").bind::<BigInt,_>(user_id).bind::<BigInt,_>(from).bind::<BigInt,_>(to).get_result::<Count>(&mut connection).unwrap().count;
+    let expected=diesel::sql_query("SELECT COUNT(*) AS count FROM request_record WHERE user_id=$1 AND request_source='STANDARD' AND received_at>=$2 AND received_at<$3").bind::<BigInt,_>(user_id).bind::<BigInt,_>(from).bind::<BigInt,_>(to).get_result::<Count>(&mut connection).unwrap().count;
     assert!(expected > 0);
     assert_eq!(
         view["data"]["summary"]["request_count"],
         expected.to_string()
     );
-    let owned=diesel::sql_query("SELECT CAST(api_key_id AS TEXT) AS id FROM request_record WHERE user_id=$1 ORDER BY received_at DESC LIMIT 1").bind::<BigInt,_>(user_id).get_result::<Id>(&mut connection).unwrap().id;
+    let owned=diesel::sql_query("SELECT CAST(api_key_id AS TEXT) AS id FROM request_record WHERE user_id=$1 AND request_source='STANDARD' ORDER BY received_at DESC LIMIT 1").bind::<BigInt,_>(user_id).get_result::<Id>(&mut connection).unwrap().id;
     let (status,filtered,_)=send(router,request(Method::POST,"/api/me/statistics/current",Some(user),Some(json!({"time":input["time"],"as_of_ms":input["as_of_ms"],"filters":{"api_key_id":owned,"operation":"CONVERSATION"}})))).await;
     assert_eq!(status, StatusCode::OK, "{filtered}");
     assert_eq!(

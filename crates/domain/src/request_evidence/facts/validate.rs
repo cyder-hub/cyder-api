@@ -21,6 +21,33 @@ pub(super) fn terminal(input: &TerminalRecordInput) -> Result<(), EvidenceError>
     if d.request_record_id != r.record_id {
         return Err(invalid("data", "record identity mismatch"));
     }
+    if matches!(r.owner()?, RequestFactOwner::DiagnosticActor { .. }) {
+        let has_wallet = |flags: AccountingFlags, amount: Nonnegative, status| {
+            flags.contains(AccountingFlags::WALLET_REQUIRED)
+                || flags.contains(AccountingFlags::WALLET_USD_INCLUDED)
+                || amount.get() != 0
+                || status != WalletSettlementStatus::NotRequired
+        };
+        if d.wallet_currency_code.is_some()
+            || has_wallet(
+                d.accounting_flags,
+                d.primary_wallet_amount_picos,
+                d.primary_wallet_settlement_status,
+            )
+            || input.tools.iter().any(|tool| {
+                has_wallet(
+                    tool.accounting_flags,
+                    tool.wallet_amount_picos,
+                    tool.wallet_settlement_status,
+                )
+            })
+        {
+            return Err(invalid(
+                "record.identity",
+                "diagnostic actor cannot carry wallet facts",
+            ));
+        }
+    }
     if r.logical_model_id.is_some() != r.logical_model_version_id.is_some()
         || r.model_id.is_some() != r.model_version_id.is_some()
         || r.provider_id.is_some() != r.provider_version_id.is_some()

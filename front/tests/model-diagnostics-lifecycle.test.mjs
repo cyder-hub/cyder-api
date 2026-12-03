@@ -5,7 +5,7 @@ import { createContext, runInContext } from "node:vm";
 import { parse, compileScript } from "@vue/compiler-sfc";
 import ts from "typescript";
 import * as vue from "vue";
-import { DiagnosticRunner } from "../src/pages/provider-edit/composables/diagnosticRunner.ts";
+import { DiagnosticRunner, summarizeDiagnosticReceipts } from "../src/pages/provider-edit/composables/diagnosticRunner.ts";
 import * as accountScope from "../src/services/accountScope.ts";
 import * as targetBindings from "../src/pages/provider-edit/composables/diagnosticTargetBindings.ts";
 
@@ -18,7 +18,6 @@ const deferred = () => {
 const plain = value => JSON.parse(JSON.stringify(value));
 const plan = (count = 1) => ({
   fingerprint: "synthetic-preview", max_requests: count, involved_images: 0,
-  consumer: { api_key_id: 7, name: "consumer", key_mask: "masked" },
   items: Array.from({ length: count }, (_, index) => ({
     model_id: index + 1, model_name: "model", provider_credential_id: 8,
     api: { channel_type: "OPENAI", api_id: "chat_completions" },
@@ -176,6 +175,7 @@ async function dialogFixture(diagnostics) {
     "vue-i18n": { useI18n: () => ({ t: key => key, te: () => false }) },
     "@/services/modelDiagnostics": { planModelDiagnostics: async () => plan() },
     "@/services/uiFeedback": { confirm: async () => true },
+    "../composables/diagnosticRunner": { summarizeDiagnosticReceipts },
     "../composables/diagnosticViewModel": {
       availableDiagnosticCases: () => [{ id: "CONVERSATION_TEXT_NON_STREAMING", defaultSelected: true }],
       formatDiagnosticPicos: value => value,
@@ -213,6 +213,52 @@ test("interrupting displayed results retains completed costs and dispatched bill
   assert.equal(f.executions.length, 4);
   assert.deepEqual(plain(dialog.view.knownCostTotals.value), [{ currency: "USD", amountPicos: "17" }]);
   assert.equal(dialog.view.unknownCostCount.value, 4);
+  dialog.unmount(); f.unmount();
+});
+
+test("a connection failure retains the advanced cost summary and cancels pending plans", async () => {
+  const f = await controllerFixture(), dialog = await dialogFixture(f);
+  const run = dialog.view.startRun(true);
+  f.plans[0].control.resolve(plan(5)); await flush();
+  f.executions[0].control.resolve({ result: {
+    ...receipt("completed-request").result,
+    known_costs: [{ currency: "USD", amount_picos: "17" }], unknown_cost_request_count: 1,
+  } });
+  await flush();
+  assert.equal(f.executions.length, 4);
+  const pending = f.controller.prepareAndStart("pending-preview", 2, selection);
+  const rejected = assert.rejects(pending, { name: "AbortError" });
+  f.executions[1].control.reject(new Error("Connection lost"));
+  await run;
+  assert.equal(dialog.view.running.value, false);
+  assert.deepEqual(plain(dialog.view.knownCostTotals.value), [{ currency: "USD", amountPicos: "17" }]);
+  assert.equal(dialog.view.unknownCostCount.value, 4);
+  assert.equal(dialog.view.costSummary.value, "17 · providerEditPage.diagnostics.unknownCost");
+  assert.deepEqual(plain(dialog.view.resultRows.value.map(row => row.status)), [
+    "SUCCEEDED", "FAILED", "INTERRUPTED", "INTERRUPTED", "NOT_EXECUTED",
+  ]);
+  assert.ok(f.plans[1].signal.aborted);
+  f.plans[1].control.resolve(plan());
+  await rejected;
+  for (const call of f.executions.slice(2)) {
+    assert.ok(call.signal.aborted);
+    call.control.resolve(receipt("late-request"));
+  }
+  await flush();
+  assert.equal(f.executions.length, 4);
+  assert.equal(dialog.view.unknownCostCount.value, 4);
+  dialog.unmount(); f.unmount();
+});
+
+test("when the first diagnostic connection fails without a receipt, cost remains unknown", async () => {
+  const f = await controllerFixture(), dialog = await dialogFixture(f);
+  const run = dialog.view.startRun(true);
+  f.plans[0].control.resolve(plan()); await flush();
+  f.executions[0].control.reject(new Error("Connection lost"));
+  await run;
+  assert.equal(dialog.view.running.value, false);
+  assert.equal(dialog.view.unknownCostCount.value, 1);
+  assert.equal(dialog.view.costSummary.value, "providerEditPage.diagnostics.costStatus.UNKNOWN · providerEditPage.diagnostics.unknownCost");
   dialog.unmount(); f.unmount();
 });
 

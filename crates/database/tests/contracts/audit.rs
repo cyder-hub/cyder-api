@@ -459,7 +459,7 @@ async fn append_only_uniqueness_restart_and_independent_failure(db: TestDatabase
     }
     let saved = snapshot(&db);
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             db.database_url(),
             std::time::Duration::from_secs(5),
         )
@@ -628,18 +628,19 @@ async fn closed_native_details_and_permission_before_decode(db: TestDatabase) {
 
 async fn empty_base_has_no_fabricated_audit_and_restart_preserves_records(db: TestDatabase) {
     let empty = snapshot(&db);
-    assert_eq!(empty["system_setting"].1.len(), 4);
+    assert_eq!(empty["system_setting"].1.len(), 3);
+    assert_eq!(empty["fx_rate_fact"].1.len(), 1);
     for (table, (_, values)) in &empty {
-        if table != "system_setting" {
+        if !matches!(table.as_str(), "system_setting" | "fx_rate_fact") {
             assert!(values.is_empty(), "no business seed in {table}");
         }
     }
     assert_eq!(
         rows(
             &db,
-            "SELECT version AS value FROM __diesel_schema_migrations"
+            "SELECT version AS value FROM __diesel_schema_migrations ORDER BY version"
         ),
-        ["20261106000000"]
+        ["20261106000000", "20261203000000"]
     );
     if db.backend() == DatabaseBackendKind::Sqlite {
         assert_eq!(
@@ -742,7 +743,7 @@ mod model_business;
 mod provider;
 
 fn start(db: &TestDatabase) -> Result<(), String> {
-    cyder_database::startup::StartupDatabaseConnection::establish(
+    cyder_database::startup::StartupDatabaseConnection::establish_for_test(
         db.database_url(),
         std::time::Duration::from_secs(5),
     )

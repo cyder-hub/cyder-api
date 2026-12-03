@@ -3,7 +3,10 @@ use super::write::enum_text;
 use super::*;
 use crate::runtime::statement::Statement;
 use cyder_domain::{
-    cost::{pricing_schedule::PricingScheduleVersion, rate_card::ValidatedPricingPayload},
+    cost::{
+        pricing_schedule::PricingScheduleVersion, rate_card::ValidatedPricingPayload,
+        rating::DiagnosticCostParticipation,
+    },
     request_patch::RequestPatchRulesPayload,
 };
 use diesel::{
@@ -176,6 +179,20 @@ where
             {
                 return Err(TerminalStoreError::HistoricalReference(
                     "billing profile owner/mode/scene",
+                ));
+            }
+            let has_binding = match owner.diagnostic_participation() {
+                Some(DiagnosticCostParticipation::MissingBinding) => Some(false),
+                Some(
+                    DiagnosticCostParticipation::Calculate
+                    | DiagnosticCostParticipation::NoEffectiveRateCard
+                    | DiagnosticCostParticipation::PriceUnavailable(_),
+                ) => Some(true),
+                _ => None,
+            };
+            if has_binding.is_some_and(|expected| p.rate_card_id.is_some() != expected) {
+                return Err(TerminalStoreError::HistoricalReference(
+                    "diagnostic price binding",
                 ));
             }
             if let Some(card) = &o.card {

@@ -13,10 +13,152 @@ use std::{sync::Arc, time::Duration};
 
 mod boundary;
 
+#[tokio::test]
+async fn diagnostic_price_time_boundary_distinguishes_no_card_and_unavailable() {
+    use cyder_domain::cost::rating::DiagnosticCostParticipation;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let db = TestDatabase::new_sqlite_default("diagnostic-price-boundary.sqlite").await;
+    let fx_at = chrono::Utc::now().timestamp_millis();
+    let initial_at = fx_at + 10;
+    let card_at = initial_at + 400;
+    card(&db, "CNY", card_at).await;
+    let fx = seed_fx(&db, fx_at).await;
+    let clock = Arc::new(AtomicI64::new(initial_at));
+    let state = TestAppStateBuilder::new(db.clone())
+        .fx_clock({
+            let clock = Arc::clone(&clock);
+            Arc::new(move || clock.load(Ordering::Relaxed))
+        })
+        .build()
+        .await;
+    let catalog = state.catalog();
+    let deadline = || Instant::now() + Duration::from_secs(2);
+    let request = |mode, card| AccountingDispatchTarget {
+        subject: AccountingSubject::Diagnostic,
+        ..dispatch(mode, card)
+    };
+    let charged_mode = AccountingMode::WalletAndCost;
+    let early =
+        resolve_dispatch_accounting_context(&state, request(charged_mode, Some(100)), deadline())
+            .await
+            .unwrap();
+    assert!(early.snapshot().credit.is_none());
+    assert_eq!(early.frozen_fx(), fx);
+    assert_eq!(early.snapshot().valid_until, Some(card_at));
+    assert_eq!(
+        early
+            .snapshot()
+            .request
+            .primary()
+            .diagnostic_participation(),
+        Some(DiagnosticCostParticipation::NoEffectiveRateCard)
+    );
+    assert!(
+        early
+            .at_dispatch_boundary_with_clock(&catalog, initial_at, || initial_at)
+            .await
+            .unwrap()
+            .snapshot
+            .is_some()
+    );
+    assert!(
+        early
+            .at_dispatch_boundary_with_clock(&catalog, card_at, || card_at)
+            .await
+            .unwrap()
+            .snapshot
+            .is_none()
+    );
+
+    clock.store(card_at, Ordering::Relaxed);
+    let current =
+        resolve_dispatch_accounting_context(&state, request(charged_mode, Some(100)), deadline())
+            .await
+            .unwrap();
+    assert_eq!(current.frozen_fx(), early.frozen_fx());
+    assert_eq!(
+        current
+            .snapshot()
+            .request
+            .primary()
+            .diagnostic_participation(),
+        Some(DiagnosticCostParticipation::Calculate)
+    );
+    assert!(!current.snapshot().rating.requires_wallet());
+    let waived =
+        resolve_dispatch_accounting_context(&state, request(charged_mode, None), deadline())
+            .await
+            .unwrap();
+    assert_eq!(
+        waived
+            .snapshot()
+            .request
+            .primary()
+            .diagnostic_participation(),
+        Some(DiagnosticCostParticipation::MissingBinding)
+    );
+    let disabled = resolve_dispatch_accounting_context_with_fx(
+        &state,
+        request(AccountingMode::WalletOnly, Some(100)),
+        Instant::now(),
+        Some(current.frozen_fx()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        disabled
+            .snapshot()
+            .request
+            .primary()
+            .diagnostic_participation(),
+        Some(DiagnosticCostParticipation::CostDisabled)
+    );
+    let timeout = resolve_dispatch_accounting_context_with_fx(
+        &state,
+        request(charged_mode, Some(100)),
+        Instant::now(),
+        Some(current.frozen_fx()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        timeout
+            .snapshot()
+            .request
+            .primary()
+            .diagnostic_participation(),
+        Some(DiagnosticCostParticipation::PriceUnavailable(
+            PricingUnavailableReason::LookupTimeout
+        ))
+    );
+    assert!(timeout.snapshot().request.primary().includes_cost());
+
+    let no_profile =
+        resolve_current_accounting_context(&state, request(charged_mode, Some(100)), deadline())
+            .await;
+    assert_eq!(
+        no_profile.err().unwrap().kind,
+        BillingPreflightFailureKind::InvalidRateCardBinding
+    );
+    clock.store(fx_at - 1, Ordering::Relaxed);
+    let rolled_back = resolve_dispatch_accounting_context(
+        &state,
+        request(AccountingMode::WalletOnly, None),
+        deadline(),
+    )
+    .await;
+    assert_eq!(
+        rolled_back.err().unwrap().kind,
+        BillingPreflightFailureKind::FxIntegrity
+    );
+    assert!(state.evidence_writer().close_and_drain().await.completed);
+}
+
 pub(super) fn dispatch(mode: AccountingMode, binding: Option<i64>) -> AccountingDispatchTarget {
     AccountingDispatchTarget {
         request_id: "00000000-0000-0000-0000-000000006601".into(),
-        api_key_id: 2,
+        subject: AccountingSubject::ConsumerKey(2),
         components: vec![target(mode, binding)],
         known_price_facts: vec![],
     }

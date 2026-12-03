@@ -39,8 +39,8 @@ export async function performance({ app, page, actors, messages: m, report }) {
   await page.login(actors[1].name, actors[1].password);
   const managerBefore = page.requests.length;
   await page.navigate("/app/admin/settings#performance-logs");
-  await page.wait("!!document.querySelector('#model-diagnostics')", "manager allowed settings projection");
-  assert.equal(await page.eval("!!document.querySelector('[data-performance-logs]')"), false);
+  await page.wait("!!document.querySelector('#fx-rate')", "manager allowed settings projection");
+  assert.equal(await page.eval("!!document.querySelector('[data-performance-logs], #model-diagnostics')"), false);
   assert.equal(page.requests.slice(managerBefore).some(item => item.url.includes("/performance-logs/")), false);
   await page.navigate("/app/account"); await page.logout();
   report.checks.push("persistent performance collector; one explicit status refresh, local UTC validation, real completed gzip export; responsive admin controls hidden from manager without requests");

@@ -38,6 +38,7 @@ impl TryFrom<FxRateFactRow> for FxRateFact {
         let source = match row.source.as_str() {
             "ECB" => FxSource::Ecb,
             "MANUAL" => FxSource::Manual,
+            "PRESET" => FxSource::Preset,
             _ => return Err(FxError::InvalidFact("stored source")),
         };
         let date = row

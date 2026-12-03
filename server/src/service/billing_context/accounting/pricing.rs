@@ -53,7 +53,7 @@ impl DispatchRating {
     pub(crate) fn requires_wallet(&self) -> bool {
         self.components
             .iter()
-            .any(|c| c.accounting_mode().requires_wallet())
+            .any(ComponentPricing::requires_wallet)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,9 +97,7 @@ impl FrozenDispatchPricing {
         {
             return Err(invalid());
         }
-        let needs_wallet = components
-            .iter()
-            .any(|c| c.accounting_mode().requires_wallet());
+        let needs_wallet = components.iter().any(ComponentPricing::requires_wallet);
         if needs_wallet != credit.is_some() {
             return Err(invalid());
         }
@@ -122,6 +120,8 @@ impl FrozenDispatchPricing {
         for c in &mut components {
             c.profile.validate_for(&c.identity).map_err(|_| invalid())?;
             let mut image_namespaces = ImageSpecNamespaces::default();
+            let requires_wallet = c.requires_wallet();
+            let mut unavailable = None;
             let (card, adjustment, issues) = match &mut c.pricing {
                 ComponentPrice::Ready(p) => {
                     let (_, profile) = p
@@ -149,7 +149,7 @@ impl FrozenDispatchPricing {
                             f.tier_basis_quantity,
                             f.image_spec.as_ref(),
                         ) {
-                            if c.profile.accounting_mode.requires_wallet() {
+                            if requires_wallet {
                                 return Err(failure(
                                     BillingPreflightFailureKind::InvalidRateCardSnapshot,
                                 ));
@@ -169,11 +169,18 @@ impl FrozenDispatchPricing {
                     let adjustment = p.adjustment.clone();
                     (Some(p.rate_card.frozen()), adjustment, issues)
                 }
-                ComponentPrice::Unavailable(_) => {
-                    if c.profile.accounting_mode.requires_wallet() {
+                ComponentPrice::Unavailable(reason) => {
+                    if requires_wallet {
                         return Err(failure(
                             BillingPreflightFailureKind::InvalidRateCardSnapshot,
                         ));
+                    }
+                    unavailable = Some(*reason);
+                    (None, None, vec![])
+                }
+                ComponentPrice::CostDisabled => {
+                    if !c.diagnostic || c.profile.accounting_mode.includes_cost() {
+                        return Err(invalid());
                     }
                     (None, None, vec![])
                 }
@@ -185,20 +192,25 @@ impl FrozenDispatchPricing {
             {
                 return Err(invalid());
             }
+            let draft = OwnerPricingDraft {
+                model_version_id: FactId::try_new(c.identity.model_version_id)
+                    .map_err(|_| invalid())?,
+                billing_profile_version_id: FactId::try_new(c.profile.profile_version_id)
+                    .map_err(|_| invalid())?,
+                scene: c.identity.scene,
+                mode: c.profile.accounting_mode,
+                card,
+                adjustment,
+                token_contract: TokenPriceContract::WireTotals,
+                image_namespaces,
+                dispatch_issues: issues,
+            };
             owners.push(
-                FrozenOwnerPricing::try_new(OwnerPricingDraft {
-                    model_version_id: FactId::try_new(c.identity.model_version_id)
-                        .map_err(|_| invalid())?,
-                    billing_profile_version_id: FactId::try_new(c.profile.profile_version_id)
-                        .map_err(|_| invalid())?,
-                    scene: c.identity.scene,
-                    mode: c.profile.accounting_mode,
-                    card,
-                    adjustment,
-                    token_contract: TokenPriceContract::WireTotals,
-                    image_namespaces,
-                    dispatch_issues: issues,
-                })
+                if c.diagnostic {
+                    FrozenOwnerPricing::try_for_diagnostic(draft, unavailable)
+                } else {
+                    FrozenOwnerPricing::try_new(draft)
+                }
                 .map_err(|_| invalid())?,
             );
         }

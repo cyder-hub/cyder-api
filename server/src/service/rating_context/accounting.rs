@@ -19,16 +19,21 @@ pub(crate) struct AccountingRatingDispatchTarget {
 pub(crate) enum ComponentPrice {
     Ready(super::FrozenValuationPrice),
     Unavailable(PricingUnavailableReason),
+    CostDisabled,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ComponentPricing {
     pub(crate) identity: UsageComponentIdentity,
     pub(crate) profile: FrozenAccountingProfile,
     pub(crate) pricing: ComponentPrice,
+    pub(crate) diagnostic: bool,
 }
 impl ComponentPricing {
     pub(crate) fn accounting_mode(&self) -> cyder_domain::cost::accounting::AccountingMode {
         self.profile.accounting_mode
+    }
+    pub(crate) fn requires_wallet(&self) -> bool {
+        !self.diagnostic && self.accounting_mode().requires_wallet()
     }
     #[cfg(test)]
     pub(crate) fn valuation_ready(&self) -> bool {
@@ -48,12 +53,24 @@ pub(crate) async fn resolve_dispatch_accounting_rating_context(
     target: AccountingRatingDispatchTarget,
     pricing_at: i64,
     lookup_deadline: Instant,
+    diagnostic: bool,
 ) -> Result<AccountingRatingResolution, BillingPreflightFailure> {
     target
         .profile
         .validate_for(&target.identity)
         .map_err(|_| failure(BillingPreflightFailureKind::InvalidRateCardBinding))?;
-    let needs_wallet = target.profile.accounting_mode.requires_wallet();
+    if diagnostic && !target.profile.accounting_mode.includes_cost() {
+        return Ok(AccountingRatingResolution {
+            component: ComponentPricing {
+                identity: target.identity,
+                profile: target.profile,
+                pricing: ComponentPrice::CostDisabled,
+                diagnostic,
+            },
+            valid_until: None,
+        });
+    }
+    let needs_wallet = !diagnostic && target.profile.accounting_mode.requires_wallet();
     let price = match target.profile.rate_card_id {
         None => Err((PricingUnavailableReason::MissingBinding, None)),
         Some(_) if Instant::now() >= lookup_deadline => {
@@ -83,6 +100,7 @@ pub(crate) async fn resolve_dispatch_accounting_rating_context(
             identity: target.identity,
             profile: target.profile,
             pricing,
+            diagnostic,
         },
         valid_until,
     })

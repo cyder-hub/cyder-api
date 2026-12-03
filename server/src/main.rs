@@ -196,6 +196,7 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
     let mut startup_database = StartupDatabaseConnection::establish(
         &CONFIG.db_url,
         CONFIG.database_io.sqlite_busy_timeout(),
+        &id_generator,
     )?;
     let secret_preparation =
         prepare_secrets_before_startup(&CONFIG.secret_encryption, &mut startup_database)

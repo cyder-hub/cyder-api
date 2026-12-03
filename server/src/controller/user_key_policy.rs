@@ -124,8 +124,11 @@ mod tests {
     async fn manager_policy_is_guarded_validated_and_cas_updated() {
         let database = TestDatabase::new_sqlite_default("user-key-policy-controller.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
-                .unwrap(),
+            StartupDatabaseConnection::establish_for_test(
+                database.database_url(),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
         );
         let state = create_test_app_state(database.clone()).await;
         let access = state

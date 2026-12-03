@@ -55,14 +55,12 @@ test("Key selector loading stops after cancellation", async () => {
 
 test("active Key selectors and catalog refresh use User-scoped reads", async () => {
   const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
-  const [settings, logical, refresh, service] = await Promise.all([
-    read("../src/pages/settings/components/SettingsModelDiagnosticsSection.vue"),
+  const [logical, refresh, service] = await Promise.all([
     read("../src/pages/logical-model/LogicalModelPage.vue"),
     read("../src/composables/useCatalogStoreRefresh.ts"),
     read("../src/services/users.ts"),
   ]);
-  assert.match(settings, /listUserKeyOptions/);
   assert.match(logical, /listUserKeyOptions/);
   assert.match(service, /collectUserKeyOptions/);
-  assert.doesNotMatch(settings + logical + refresh, /getApiKeyList|fetchApiKeys|\/api_key\/list/);
+  assert.doesNotMatch(logical + refresh, /getApiKeyList|fetchApiKeys|\/api_key\/list/);
 });

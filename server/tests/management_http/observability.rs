@@ -76,37 +76,6 @@ async fn observability_child() {
             ])
         );
     }
-    let settings_path = "/api/admin/model-diagnostics/settings";
-    let settings = command(&router, Method::GET, settings_path, &manager, None).await;
-    let (status, _, _) = send(
-        &router,
-        request(
-            Method::PUT,
-            settings_path,
-            Some(&manager),
-            Some(json!({"expected_revision":settings["revision"],"default_api_key_id":null})),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let key = command(
-        &router,
-        Method::POST,
-        "/api/me/keys",
-        admin,
-        Some(json!({"name":"Diagnostic consumer"})),
-    )
-    .await;
-    let selected = command(
-        &router,
-        Method::PUT,
-        settings_path,
-        admin,
-        Some(
-            json!({"expected_revision":settings["revision"],"default_api_key_id":key["key"]["id"]}),
-        ),
-    )
-    .await;
     let provider = command(&router, Method::POST, "/api/admin/provider", &manager, Some(json!({"name":"Diagnostic observation","provider_key":"diagnostic-observation","channel_type":"OPENAI_COMPATIBLE","channel_config":{"channel_type":"OPENAI_COMPATIBLE","config":{"base_url":"http://127.0.0.1:9/v1","use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]}}}}))).await;
     let provider_id = provider["id"].as_i64().unwrap();
     command(
@@ -142,13 +111,14 @@ async fn observability_child() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(payload.as_object().unwrap().len(), 16);
+    assert_eq!(payload.as_object().unwrap().len(), 14);
 
     assert_eq!(
         payload["expires_at"].as_i64().unwrap() - payload["issued_at"].as_i64().unwrap(),
         900
     );
-    assert_eq!(payload["consumer_api_key_id"], key["key"]["id"]);
+    assert!(payload.get("consumer_api_key_id").is_none());
+    assert!(payload.get("consumer_api_key_revision").is_none());
     assert_eq!(payload["model_version_id"], model["version_id"]);
     // All failures precede upstream execution.
     for (token, path, signed) in [
@@ -173,28 +143,6 @@ async fn observability_child() {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["code"], 1226);
     }
-    let second = command(
-        &router,
-        Method::POST,
-        "/api/me/keys",
-        admin,
-        Some(json!({"name":"Changed diagnostic consumer"})),
-    )
-    .await;
-    command(&router, Method::PUT, settings_path, admin, Some(json!({"expected_revision":selected["revision"],"default_api_key_id":second["key"]["id"]}))).await;
-    let (status, body, _) = send(
-        &router,
-        request(
-            Method::POST,
-            &execute_path,
-            Some(&manager),
-            Some(json!({"execution_credential":credential})),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], 1225);
-
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let status = command(

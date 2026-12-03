@@ -38,7 +38,7 @@ async fn go_command_saved_session_survives_fresh_database_and_app_runtime_and_ve
     original.database.runtime().close_and_drain().await;
     // The original fixture stays alive until the reopened runtime closes, owning this file.
     drop(
-        StartupDatabaseConnection::establish(
+        StartupDatabaseConnection::establish_for_test(
             original.database.database_url(),
             Duration::from_secs(5),
         )

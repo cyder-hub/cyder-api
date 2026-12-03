@@ -9,7 +9,7 @@ pub(super) fn query(
     let source = SourceSelection::new(selection)?;
     let range = query.scope.range;
     let selected = format!(
-        "SELECT r.record_id,0 AS period FROM request_record r {} WHERE ({}) AND r.received_at>={} AND r.received_at<{}",
+        "SELECT r.record_id,0 AS period FROM request_record r {} WHERE ({}) AND r.request_source='STANDARD' AND r.received_at>={} AND r.received_at<{}",
         super::selection::JOINS,
         source.scope.predicate,
         range.start_ms,

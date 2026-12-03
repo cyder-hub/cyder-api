@@ -34,7 +34,7 @@ try {
   await initializeFx(app, access.admin);
   samples = await createSamples(app, access);
   const before = financial();
-  assert.equal(before.steps, 1); assert.equal(before.tables, 43);
+  assert.equal(before.steps, 2); assert.equal(before.tables, 43);
   page = await app.tab(); await page.viewport(1440, 1000);
   page.ws.addEventListener('message', trackSecurity); await page.send('Log.enable');
   await page.login(actors.admin.username, actors.admin.password);

@@ -3,7 +3,7 @@ use crate::usage::owners::OwnerUsageSummary;
 use crate::{channel::ChannelApiId, enums::*};
 
 use serde::{Deserialize, Serialize};
-/// Exactly the 30 ordinary root columns. Ownership is authenticated User/Key identity.
+/// Exactly the 30 ordinary root columns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestRecordFact {
@@ -11,8 +11,8 @@ pub struct RequestRecordFact {
     pub request_id: super::super::RequestRecordId,
     pub client_request_id: Option<String>,
     pub user_id: FactId,
-    pub api_key_id: FactId,
-    pub api_key_credential_id: FactId,
+    pub api_key_id: Option<FactId>,
+    pub api_key_credential_id: Option<FactId>,
     pub logical_model_id: Option<FactId>,
     pub logical_model_version_id: Option<FactId>,
     pub model_id: Option<FactId>,
@@ -37,6 +37,41 @@ pub struct RequestRecordFact {
     pub total_duration_ms: i64,
     pub request_source: RequestSource,
     pub upstream_request_sent_after_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestFactOwner {
+    Consumer {
+        user_id: FactId,
+        api_key_id: FactId,
+        api_key_credential_id: FactId,
+    },
+    DiagnosticActor {
+        user_id: FactId,
+    },
+}
+
+impl RequestRecordFact {
+    pub fn owner(&self) -> Result<RequestFactOwner, EvidenceError> {
+        match (
+            self.request_source,
+            self.api_key_id,
+            self.api_key_credential_id,
+        ) {
+            (_, Some(api_key_id), Some(api_key_credential_id)) => Ok(RequestFactOwner::Consumer {
+                user_id: self.user_id,
+                api_key_id,
+                api_key_credential_id,
+            }),
+            (RequestSource::AdminDiagnostic, None, None) => Ok(RequestFactOwner::DiagnosticActor {
+                user_id: self.user_id,
+            }),
+            _ => Err(invalid(
+                "record.identity",
+                "invalid consumer credential pair",
+            )),
+        }
+    }
 }
 
 /// Complete primary facts; storage splits billing references into ordinary columns.

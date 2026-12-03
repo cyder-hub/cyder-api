@@ -1,56 +1,4 @@
 use super::*;
-use cyder_database::{
-    api_key::ApiKeyIssuance, model_diagnostics::DiagnosticSettingsRepository as Settings,
-};
-
-async fn settings_contract(db: &TestDatabase) {
-    let rt = db.runtime();
-    let user=cyder_database::user_auth::UserAuthRepository::create_user(&rt,
-        cyder_database::user_auth::CreateAuthenticatedUserInput {
-            username:"diagnostic_audit_owner".into(),nickname:"private-consumer".into(),
-            currency:AccountCurrency::Usd,opening_balance:cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),
-            password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ".into(),
-            credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:1_800_000_000_000,
-        }).await.unwrap();
-    let key = cyder_database::user::UserKeyRepository::issue(
-        &rt,
-        cyder_database::user::CreateUserKeyInput {
-            user_id: user.user_id,
-            name: "private-diagnostic-consumer".into(),
-            description: None,
-            is_enabled: true,
-            expires_at: None,
-            created_at: 1_800_000_000_000,
-        },
-        &ApiKeyIssuance::new(98900, "private-consumer-hash", None),
-    )
-    .await
-    .unwrap()
-    .id;
-    let before = Settings::get(&rt).await.unwrap();
-    assert_eq!(before.default_api_key_id, None);
-    assert_eq!(before.revision, 0);
-    let at = before.updated_at.checked_add(1).unwrap();
-    provider::fail_audit(db, true).await;
-    let selected = Settings::update(&rt, 0, Some(key), at).await.unwrap();
-    assert_eq!(selected.default_api_key_id, Some(key));
-    assert_eq!(selected.revision, 1);
-    let repeated = Settings::update(&rt, 1, Some(key), at + 1).await.unwrap();
-    assert_eq!(
-        repeated, selected,
-        "the closed setting does not revise an unchanged selection"
-    );
-    assert!(Settings::update(&rt, 0, None, at + 2).await.is_err());
-    assert_eq!(Settings::get(&rt).await.unwrap(), selected);
-    let (first, second) = tokio::join!(
-        Settings::update(&rt, 1, None, at + 3),
-        Settings::update(&rt, 1, None, at + 4),
-    );
-    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
-    assert_eq!(Settings::get(&rt).await.unwrap().revision, 2);
-    assert_eq!(provider::count(db, "operation_audit", "1=1"), 0);
-    db.runtime().close_and_drain().await;
-}
 
 async fn recovery_contract(db: &TestDatabase) {
     use cyder_domain::operation_audit::records;
@@ -135,12 +83,6 @@ async fn recovery_contract(db: &TestDatabase) {
     }
     db.runtime().close_and_drain().await;
 }
-
-both_ref!(
-    sqlite_execution_settings_contract_with_audit_failure,
-    postgres_execution_settings_contract_with_audit_failure,
-    settings_contract
-);
 
 both_ref!(
     sqlite_execution_recovery_contract_with_audit_failure,

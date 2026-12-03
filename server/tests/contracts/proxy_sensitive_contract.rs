@@ -616,7 +616,7 @@ async fn run_production_fixture() {
         cyder_api::service::id_generator::install_process_id_generator(Arc::clone(&generator))
             .is_ok()
     );
-    drop(StartupDatabaseConnection::establish(&db, Duration::from_secs(5)).unwrap());
+    drop(StartupDatabaseConnection::establish_for_test(&db, Duration::from_secs(5)).unwrap());
     let secrets = SecretEncryptionService::from_config(&CONFIG.secret_encryption);
     let mut seed = diesel::SqliteConnection::establish(&db).unwrap();
     seed_provider(&mut seed, 100, "guard-provider", &base, &secrets);
@@ -1813,7 +1813,6 @@ async fn run_production_fixture() {
         admin_access,
         access,
         &mut revision,
-        user.user_id,
     ))
     .await;
     state.notify_external_shutdown();

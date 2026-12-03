@@ -90,7 +90,6 @@ export function useModelDiagnostics() {
         .map((item) => ({
           id: diagnosticPlanItemId(item),
           providerId,
-          consumerApiKeyId: prepared.consumer.api_key_id,
           executionCredential: item.execution_credential as string,
         }));
       const summary = await runner.startGroup(groupId, items);

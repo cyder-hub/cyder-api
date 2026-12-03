@@ -1,12 +1,13 @@
 use crate::cost::price_calculation::CostIssueCode;
 use crate::cost::rate_card::{PriceSelectionError, PriceSelector};
 use crate::cost::rating::{
-    FrozenOwnerPricing, ImageSpecNamespaces, PricingError, TokenPriceContract,
+    DiagnosticCostParticipation, FrozenOwnerPricing, ImageSpecNamespaces, PricingError,
+    TokenPriceContract,
 };
 use crate::request_evidence::facts::{
     BillingImage, BillingImageLabel, BillingPrice, BillingUsage, BillingUsageRole,
-    MAX_PRICING_ISSUES, MoneyCurrency, Nonnegative, PricingIssue, PricingIssueCode, PricingStatus,
-    RequestCharge, UsageDimension,
+    MAX_PRICING_ISSUES, MoneyCurrency, Nonnegative, PricingFlags, PricingIssue, PricingIssueCode,
+    PricingStatus, RequestCharge, UsageDimension,
 };
 use crate::usage::reconcile::{OwnerBillingUsage, quantity_mask};
 use crate::{
@@ -138,6 +139,29 @@ pub(crate) fn rate_owner(
         return Err(PricingError::InvalidContext(
             "input must be unpriced, bounded observations",
         ));
+    }
+    if let Some(participation) = context.diagnostic_participation()
+        && participation != DiagnosticCostParticipation::Calculate
+    {
+        let unavailable = matches!(
+            participation,
+            DiagnosticCostParticipation::PriceUnavailable(_)
+        );
+        return Ok(OwnerPrice {
+            body,
+            charge: None,
+            amount: None,
+            status: if unavailable {
+                PricingStatus::RatingFailed
+            } else {
+                PricingStatus::NotBillable
+            },
+            flags: if unavailable {
+                PricingFlags::UNPRICED as u8
+            } else {
+                0
+            },
+        });
     }
     for issue in &context.0.dispatch_issues {
         push(&mut body.issues, issue.clone());

@@ -145,7 +145,7 @@ async fn native_users_and_personal_credit_http_are_exact_owned_and_read_only_chi
         "formal HTTP fixture owns its process ID generator"
     );
     let db_url = db_path.to_string_lossy().into_owned();
-    drop(StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)).unwrap());
+    drop(StartupDatabaseConnection::establish_for_test(&db_url, Duration::from_secs(5)).unwrap());
     let database = Arc::new(
         DatabaseRuntime::connect(
             &db_url,

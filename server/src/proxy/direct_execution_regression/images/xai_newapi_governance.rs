@@ -496,25 +496,6 @@ async fn native_additional_user_key_executes_with_group_and_diagnostic_selection
         .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
-    let diagnostics = &fixture.app_state.admin().model_diagnostics;
-    let settings = diagnostics.get_settings().await.unwrap();
-    assert_eq!(settings.default_api_key_id, None);
-    assert_eq!(settings.revision, 0);
-    let selected = diagnostics
-        .update_settings(
-            crate::service::admin::model_diagnostics::UpdateDiagnosticSettingsInput {
-                expected_revision: settings.revision,
-                default_api_key_id: Some(issued.key.id),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(selected.default_api_key_id, Some(issued.key.id));
-    assert_eq!(selected.revision, 1);
-    assert_eq!(
-        selected.availability,
-        crate::service::admin::model_diagnostics::DiagnosticApiKeyAvailability::Available
-    );
     upstream.stop().await;
     fixture.close().await;
 }

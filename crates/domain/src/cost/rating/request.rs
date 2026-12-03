@@ -43,18 +43,22 @@ impl FrozenRequestPricing {
         wallet_currency: Option<MoneyCurrency>,
         fx: FrozenRequestFx,
     ) -> Result<Self, RequestPricingError> {
+        let diagnostic = primary.diagnostic_participation().is_some();
         if !(0..=MAX_SAFE_INTEGER).contains(&pricing_at)
             || fx.effective_at() > pricing_at
+            || diagnostic && wallet_currency.is_some()
             || primary.draft().scene == crate::model::BillingScene::HostedImageTool
             || tools.iter().any(|(id, o)| {
-                *id == 0 || o.draft().scene != crate::model::BillingScene::HostedImageTool
+                *id == 0
+                    || o.draft().scene != crate::model::BillingScene::HostedImageTool
+                    || o.diagnostic_participation().is_some() != diagnostic
             })
             || std::iter::once(&primary).chain(tools.values()).any(|o| {
                 o.draft()
                     .card
                     .as_ref()
                     .is_some_and(|c| c.pricing_at() != pricing_at)
-                    || o.draft().mode.requires_wallet() && wallet_currency.is_none()
+                    || o.requires_wallet() && wallet_currency.is_none()
             })
         {
             return Err(RequestPricingError::Context(
@@ -74,6 +78,9 @@ impl FrozenRequestPricing {
     }
     pub fn primary(&self) -> &FrozenOwnerPricing {
         &self.primary
+    }
+    pub fn is_diagnostic(&self) -> bool {
+        self.primary.diagnostic_participation().is_some()
     }
     pub fn tools(&self) -> impl ExactSizeIterator<Item = &FrozenOwnerPricing> + Clone {
         self.tools.iter().map(|(_, owner)| owner)
@@ -253,8 +260,17 @@ fn rate_owner(
         .amount
         .zip(currency)
         .and_then(|(p, c)| fx.convert(p, c, MoneyCurrency::Usd, ordinal, FxUse::PricingToUsd));
+    let pricing_status = if context.diagnostic_participation().is_some()
+        && rated.status == PricingStatus::Rated
+        && rated.amount.is_some()
+        && usd.is_none()
+    {
+        PricingStatus::PartiallyRated
+    } else {
+        rated.status
+    };
     // Same-currency settlement must not lose a pico to a USD round trip.
-    let wallet = if !ctx.mode.requires_wallet() {
+    let wallet = if !context.requires_wallet() {
         Some(0)
     } else if currency == wallet_currency {
         rated.amount
@@ -263,8 +279,8 @@ fn rate_owner(
             .and_then(|(u, c)| fx.convert(u, MoneyCurrency::Usd, c, ordinal, FxUse::UsdToWallet))
     };
     let w = wallet.unwrap_or(0);
-    let bits = u32::from(ctx.mode.includes_cost()) * AccountingFlags::COST_INCLUDED
-        | u32::from(ctx.mode.requires_wallet()) * AccountingFlags::WALLET_REQUIRED
+    let bits = u32::from(context.includes_cost()) * AccountingFlags::COST_INCLUDED
+        | u32::from(context.requires_wallet()) * AccountingFlags::WALLET_REQUIRED
         | u32::from(w > 0) * AccountingFlags::WALLET_USD_INCLUDED;
     let money = OwnerMoney {
         pricing_currency: currency,
@@ -275,7 +291,7 @@ fn rate_owner(
         accounting_flags: AccountingFlags::try_new(bits)?,
     };
     money.validate()?;
-    let wallet_settlement_status = if !ctx.mode.requires_wallet() {
+    let wallet_settlement_status = if !context.requires_wallet() {
         WalletSettlementStatus::NotRequired
     } else if wallet.is_none() {
         WalletSettlementStatus::Unsettled
@@ -287,9 +303,9 @@ fn rate_owner(
     Ok(RatedOwner {
         usage: usage.summary,
         money,
-        pricing_status: rated.status,
-        cost_status: if ctx.mode.includes_cost() {
-            rated.status
+        pricing_status,
+        cost_status: if context.includes_cost() {
+            pricing_status
         } else {
             PricingStatus::NotBillable
         },

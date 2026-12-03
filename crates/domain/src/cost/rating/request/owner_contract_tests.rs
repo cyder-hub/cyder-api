@@ -92,6 +92,14 @@ fn frozen(
 }
 
 fn observed(primary: Option<i64>, tool: Option<Option<i64>>) -> NormalizedRequestUsage {
+    observed_with_finality(primary, tool, UsageFactFinality::Final)
+}
+
+fn observed_with_finality(
+    primary: Option<i64>,
+    tool: Option<Option<i64>>,
+    finality: UsageFactFinality,
+) -> NormalizedRequestUsage {
     let mut request = RequestUsageObservation::default();
     for (is_tool, value) in std::iter::once((false, primary)).chain(tool.map(|v| (true, v))) {
         let scene = if is_tool {
@@ -167,7 +175,7 @@ fn observed(primary: Option<i64>, tool: Option<Option<i64>>) -> NormalizedReques
         c.observe_terminal();
         request.add_component(c).unwrap();
     }
-    normalize_request_usage(&request.freeze(UsageFactFinality::Final).unwrap()).unwrap()
+    normalize_request_usage(&request.freeze(finality).unwrap()).unwrap()
 }
 
 fn replace_prices(mut owner: FrozenOwnerPricing, items: Vec<PriceItem>) -> FrozenOwnerPricing {
@@ -338,6 +346,213 @@ fn pricing_amount(owner: &RatedOwner) -> Option<i64> {
         PricingStatus::Rated | PricingStatus::PartiallyRated
     )
     .then_some(owner.money.amount_picos.get())
+}
+
+#[test]
+fn diagnostic_owner_freezes_cost_participation_without_changing_profile_mode() {
+    use crate::cost::rating::{
+        DiagnosticCostParticipation as Participation, PricingUnavailableReason as Reason,
+    };
+
+    for mode in [
+        AccountingMode::ValuationOnly,
+        AccountingMode::WalletOnly,
+        AccountingMode::CostOnly,
+        AccountingMode::WalletAndCost,
+    ] {
+        for unavailable in [
+            None,
+            Some(Reason::MissingBinding),
+            Some(Reason::MissingEffectiveRateCardVersion),
+            Some(Reason::MissingEffectiveScheduleVersion),
+            Some(Reason::LookupTimeout),
+        ] {
+            let mut draft = frozen(false, mode, MoneyCurrency::Usd, 1_000_000, None)
+                .draft()
+                .clone();
+            if unavailable.is_some() {
+                draft.card = None;
+            }
+            let owner = FrozenOwnerPricing::try_for_diagnostic(draft, unavailable).unwrap();
+            assert_eq!(owner.draft().mode, mode);
+            let (participation, status, amount) = if mode.includes_cost() {
+                match unavailable {
+                    None => (Participation::Calculate, PricingStatus::Rated, Some(5)),
+                    Some(Reason::MissingBinding) => (
+                        Participation::MissingBinding,
+                        PricingStatus::NotBillable,
+                        None,
+                    ),
+                    Some(Reason::MissingEffectiveRateCardVersion) => (
+                        Participation::NoEffectiveRateCard,
+                        PricingStatus::NotBillable,
+                        None,
+                    ),
+                    Some(reason) => (
+                        Participation::PriceUnavailable(reason),
+                        PricingStatus::RatingFailed,
+                        None,
+                    ),
+                }
+            } else {
+                (
+                    Participation::CostDisabled,
+                    PricingStatus::NotBillable,
+                    None,
+                )
+            };
+            assert_eq!(owner.diagnostic_participation(), Some(participation));
+            let ctx = context(owner, None, None, 7, 1);
+            let rated = rate_request(observed(Some(5), None), Some(&ctx)).unwrap();
+            assert_eq!(rated.primary.pricing_status, status);
+            assert_eq!(rated.primary.cost_status, status);
+            assert_eq!(pricing_amount(&rated.primary), amount);
+            assert_eq!(
+                rated.primary.money.pricing_currency,
+                amount.map(|_| MoneyCurrency::Usd)
+            );
+            assert_eq!(
+                rated.primary.money.usd_amount_picos.get(),
+                amount.unwrap_or(0)
+            );
+            assert_eq!(
+                rated.primary.billing.billing_profile_version_id,
+                Some(id(11))
+            );
+            assert_eq!(
+                rated.primary.billing.rate_card_version_id,
+                amount.map(|_| id(7))
+            );
+            assert_eq!(
+                rated
+                    .primary
+                    .usage
+                    .known(crate::usage::owners::OwnerQuantity::Output),
+                Some(5)
+            );
+            assert_eq!(
+                rated.primary.money.accounting_flags,
+                AccountingFlags::try_new(u32::from(status != PricingStatus::NotBillable)).unwrap()
+            );
+            assert_eq!(rated.wallet_status(), WalletSettlementStatus::NotRequired);
+            assert_eq!(rated.primary.money.wallet_currency, None);
+            assert_eq!(rated.primary.money.wallet_amount_picos.get(), 0);
+            assert_eq!(rated.cost_debit_picos, None);
+        }
+    }
+}
+
+#[test]
+fn diagnostic_main_and_tool_keep_priced_zero_partial_and_failure_independent() {
+    use crate::cost::rating::PricingUnavailableReason;
+
+    let freeze = |owner: FrozenOwnerPricing, unavailable: Option<PricingUnavailableReason>| {
+        let mut draft = owner.draft().clone();
+        if unavailable.is_some() {
+            draft.card = None;
+        }
+        FrozenOwnerPricing::try_for_diagnostic(draft, unavailable).unwrap()
+    };
+    let primary = frozen(
+        false,
+        AccountingMode::WalletAndCost,
+        MoneyCurrency::Usd,
+        1_000_000,
+        Some(0),
+    );
+    let tool = frozen(
+        true,
+        AccountingMode::CostOnly,
+        MoneyCurrency::Cny,
+        1_000_000,
+        None,
+    );
+    let ctx = context(
+        freeze(primary.clone(), None),
+        Some(freeze(tool.clone(), None)),
+        None,
+        7,
+        1,
+    );
+    let rated = rate_request(observed(Some(3), Some(Some(7))), Some(&ctx)).unwrap();
+    assert_eq!(pricing_amount(&rated.primary), Some(0));
+    assert_eq!(
+        rated.primary.money.pricing_currency,
+        Some(MoneyCurrency::Usd)
+    );
+    assert_eq!(pricing_amount(&rated.tools[0].owner), Some(7));
+    assert_eq!(rated.tools[0].owner.money.usd_amount_picos.get(), 1);
+    assert_eq!(rated.cost_debit_picos, None);
+
+    let interrupted = rate_request(
+        observed_with_finality(Some(3), Some(Some(7)), UsageFactFinality::NonFinal),
+        Some(&ctx),
+    )
+    .unwrap();
+    assert_eq!(
+        interrupted.request_usage_status,
+        Some(UsageStatus::NonFinal)
+    );
+    assert_eq!(
+        interrupted.primary.cost_status,
+        PricingStatus::PartiallyRated
+    );
+    assert_eq!(pricing_amount(&interrupted.primary), Some(0));
+    assert_eq!(pricing_amount(&interrupted.tools[0].owner), Some(7));
+
+    let partial = replace_prices(
+        primary,
+        vec![
+            item(TOKEN_INPUT_STANDARD, 1_000_000),
+            item(TOKEN_OUTPUT_STANDARD, 1_000_000),
+        ],
+    );
+    let ctx = context(
+        freeze(partial, None),
+        Some(freeze(
+            tool.clone(),
+            Some(PricingUnavailableReason::LookupTimeout),
+        )),
+        None,
+        7,
+        1,
+    );
+    let rated = rate_request(observed(None, Some(Some(7))), Some(&ctx)).unwrap();
+    assert_eq!(rated.primary.cost_status, PricingStatus::PartiallyRated);
+    assert_eq!(pricing_amount(&rated.primary), Some(0));
+    assert_eq!(
+        rated.tools[0].owner.cost_status,
+        PricingStatus::RatingFailed
+    );
+    assert_eq!(rated.tools[0].owner.money.pricing_currency, None);
+
+    let disabled = frozen(
+        false,
+        AccountingMode::WalletOnly,
+        MoneyCurrency::Usd,
+        1_000_000,
+        None,
+    );
+    let ctx = context(
+        freeze(disabled, None),
+        Some(freeze(tool, Some(PricingUnavailableReason::LookupTimeout))),
+        None,
+        7,
+        1,
+    );
+    let rated = rate_request(observed(Some(1), Some(Some(7))), Some(&ctx)).unwrap();
+    assert_eq!(rated.primary.cost_status, PricingStatus::NotBillable);
+    assert_eq!(
+        rated.tools[0].owner.cost_status,
+        PricingStatus::RatingFailed
+    );
+    assert_eq!(
+        rate_request(Default::default(), None)
+            .unwrap()
+            .primary
+            .cost_status,
+        PricingStatus::NotBillable
+    );
 }
 #[test]
 fn missing_price_is_local_and_partial_known_value_is_not_discarded() {

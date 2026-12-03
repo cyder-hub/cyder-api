@@ -71,14 +71,14 @@
             </dd>
           </div>
 
-          <!-- User -->
+          <!-- Request owner -->
           <div class="min-w-0">
-            <dt class="text-[11px] font-medium text-gray-500">{{ t("recordPage.table.user") }}</dt>
-            <dd class="mt-1 truncate text-sm font-medium text-gray-900">{{ record.user_name }}</dd>
+            <dt class="text-[11px] font-medium text-gray-500">{{ t(recordOwner(record).label) }}</dt>
+            <dd class="mt-1 truncate text-sm font-medium text-gray-900">{{ recordOwner(record).name }}</dd>
           </div>
 
           <!-- API Key (+ Mask strictly paired) -->
-          <div class="min-w-0">
+          <div v-if="hasRecordConsumerKey(record)" class="min-w-0">
             <dt class="text-[11px] font-medium text-gray-500">{{ t("recordPage.detail.fields.apiKey") }}</dt>
             <dd class="mt-1 truncate text-sm text-gray-900" data-record-key-name>{{ record.api_key_name }}</dd>
             <dd class="mt-0.5 truncate font-mono text-[11px] text-gray-500" data-record-key-mask>{{ record.api_key_mask }}</dd>
@@ -178,6 +178,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RequestRecordDetail } from "@/services/types";
 import { formatDate, formatMilliseconds } from "../composables/recordFormat";
+import { hasRecordConsumerKey, recordOwner } from "../composables/recordListPresentation";
 import RecordUsageCostPanel from "./RecordUsageCostPanel.vue";
 
 defineProps<{ loading: boolean; error: string | null; record: RequestRecordDetail | null }>();

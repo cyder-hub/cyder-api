@@ -3,6 +3,7 @@ x-cyder-roles: [admin, manager]
 info:
   title: Cyder management operation result records
   version: "1"
+  description: Historical diagnostic settings audit entries remain readable in their original permission scope. The retired setting has no destination link.
 paths:
   /api/admin/operation-records:
     get:

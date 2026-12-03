@@ -29,6 +29,15 @@ pub struct RequestToolDetailView {
     pub detail: ToolDetail,
     pub billing: ToolBilling,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestFxFact {
+    pub fx_rate_fact_id: String,
+    pub rate_numerator: String,
+    pub rate_denominator: String,
+    pub source: &'static str,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RequestDetailView {
     #[serde(flatten)]
@@ -36,6 +45,7 @@ pub struct RequestDetailView {
     pub detail: RequestDetail,
     pub billing: Billing,
     pub tools: Vec<RequestToolDetailView>,
+    pub fx_facts: Vec<RequestFxFact>,
     #[serde(skip)]
     pub history: HistoricalRequestContext,
 }
@@ -144,7 +154,7 @@ impl RequestQueryRepository {
                 conn.transaction::<_,PersistenceError,_>(async move|conn|{
                     if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await?;}
                     let mut p=Predicate::default();let id=p.text(request_id);p.clauses.push(format!("r.request_id={id}"));
-                    if let Some(owner)=user_id {let owner=p.number(owner);p.clauses.push(format!("r.user_id={owner}"));}
+                    if let Some(owner)=user_id {p.restrict_personal(owner)?;}
                     // Only this one-parent detail path inspects body lengths. Lists and statistics never do.
                     let len=|column:&str|if postgres{format!("octet_length({column})")}else{format!("length(CAST({column} AS BLOB))")};
                     // Keys, punctuation and minimum scalar widths also bound
@@ -185,8 +195,17 @@ impl RequestQueryRepository {
                     let facts=TerminalRecord::decode(&raw).map_err(|_|invalid("inconsistent request detail"))?.into_input();
                     let summary=totals.finish(row.facts)?;
                     let tools=tools.into_iter().zip(facts.tools).map(|(summary,t)|RequestToolDetailView{summary,detail:t.detail_json,billing:t.billing_json}).collect();
-                    let mut detail=RequestDetailView{summary,detail:facts.data.detail_json,billing:facts.data.billing_json,tools,history:Default::default()};
+                    let mut detail=RequestDetailView{summary,detail:facts.data.detail_json,billing:facts.data.billing_json,tools,fx_facts:Vec::new(),history:Default::default()};
                     detail.history=super::context::load(conn,&detail,&budget,postgres).await?;
+                    detail.fx_facts = detail.history.fx.iter().map(|fact| {
+                        let candidate = fact.candidate();
+                        RequestFxFact {
+                            fx_rate_fact_id: fact.id().to_string(),
+                            rate_numerator: candidate.ratio().numerator().to_string(),
+                            rate_denominator: candidate.ratio().denominator().to_string(),
+                            source: candidate.source().as_str(),
+                        }
+                    }).collect();
                     Ok(Some(detail))
                 }).await
             })

@@ -41,3 +41,6 @@ mod statistics;
 
 #[path = "contracts/evidence.rs"]
 mod evidence;
+
+#[path = "contracts/legacy_diagnostics.rs"]
+mod legacy_diagnostics;

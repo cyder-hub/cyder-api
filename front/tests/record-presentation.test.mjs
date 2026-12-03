@@ -5,6 +5,7 @@ import { createContext, runInContext } from "node:vm";
 import { parse, compileScript } from "@vue/compiler-sfc";
 import ts from "typescript";
 import * as vue from "vue";
+import { renderToString } from "vue/server-renderer";
 import { createPinia, setActivePinia } from "pinia";
 import { useRecordList } from "../src/pages/record/composables/useRecordList.ts";
 import * as usage from "../src/pages/record/composables/recordUsageCost.ts";
@@ -19,16 +20,56 @@ import { calculateRecordTokensPerSecond as speed, calculateRecordCacheRate as ca
 import { DEFAULT_RECORD_FILTERS, RECORD_ADVANCED_FILTER_KEYS, buildRecordListParams, parseRecordRouteState, mergeRecordFiltersIntoQuery } from "../src/pages/record/composables/useRecordQuery.ts";
 const read = path => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 const base = { primary_output_tokens: "25", upstream_request_sent_after_ms: 100, first_token_after_ms: 200, total_duration_ms: 1200, actual_response_mode: "STREAMING" };
-async function component(path, modules) {
+async function component(path, modules, inlineTemplate = false) {
   const parsed = parse(await read(`src/${path}`), { filename: path });
   assert.deepEqual(parsed.errors, []);
-  const source = compileScript(parsed.descriptor, { id: "record-presentation" }).content;
+  const source = compileScript(parsed.descriptor, { id: "record-presentation", inlineTemplate }).content;
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
   runInContext(code, createContext({ exports, require: name => modules[name] ?? {} }));
   return exports.default;
 }
 const i18n = { t: key => key, locale: vue.ref("en"), te: () => true };
+
+test("management request overview displays the saved consumer pair only for consumer-owned requests", async () => {
+  const stub = { render: () => null };
+  const overview = await component("pages/record/components/RecordOverviewPanel.vue", {
+    vue, "vue-i18n": { useI18n: () => i18n },
+    "@/components/ui/badge": { Badge: stub },
+    "@/components/ui/button": { Button: stub },
+    "lucide-vue-next": { ArrowRight: stub },
+    "./RecordUsageCostPanel.vue": { __esModule: true, default: stub },
+    "../composables/recordFormat": recordFormat,
+    "../composables/recordListPresentation": listPresentation,
+  }, true);
+  const saved = {
+    status: "SUCCESS", operation: "CHAT_COMPLETIONS", detail: { terminal_stage: "DOWNSTREAM_DELIVERY" },
+    received_at: 1796219027509, total_duration_ms: 1200, totals: { usage: { status: null } },
+    user_name: "Saved consumer", api_key_id: "50", api_key_credential_id: "52",
+    api_key_name: "Old diagnostic Key", api_key_mask: "saved-mask",
+  };
+  const render = record => renderToString(vue.createSSRApp(overview, { loading: false, error: null, record }));
+
+  const standard = await render({ ...saved, request_source: "STANDARD", diagnostic_actor: null });
+  assert.match(standard, /recordPage\.table\.user/);
+  assert.match(standard, /data-record-key-name>Old diagnostic Key/);
+  assert.match(standard, /data-record-key-mask>saved-mask/);
+
+  const historical = await render({ ...saved, request_source: "ADMIN_DIAGNOSTIC",
+    diagnostic_actor: { user_id: "7", name: saved.user_name } });
+  assert.match(historical, /recordPage\.table\.recordedConsumer/);
+  assert.match(historical, />Saved consumer<\/dd>/);
+  assert.match(historical, /data-record-key-name>Old diagnostic Key/);
+  assert.match(historical, /data-record-key-mask>saved-mask/);
+  assert.doesNotMatch(historical, /recordPage\.table\.diagnosticActor/);
+
+  const current = await render({ ...saved, request_source: "ADMIN_DIAGNOSTIC",
+    user_name: "Verified manager", diagnostic_actor: { user_id: "8", name: "Verified manager" },
+    api_key_id: null, api_key_credential_id: null, api_key_name: null, api_key_mask: null });
+  assert.match(current, /recordPage\.table\.diagnosticActor/);
+  assert.match(current, />Verified manager<\/dd>/);
+  assert.doesNotMatch(current, /data-record-key-|recordPage\.table\.recordedConsumer/);
+});
 
 test("compact management records preserve exact usage, optional TPS and original currency amounts", async () => {
   const module = await component("pages/record/components/RecordTable.vue", {

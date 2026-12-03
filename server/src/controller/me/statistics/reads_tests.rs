@@ -37,8 +37,11 @@ async fn cancelled(
 
 async fn verify(database: &TestDatabase) {
     drop(
-        StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
-            .unwrap(),
+        StartupDatabaseConnection::establish_for_test(
+            database.database_url(),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
     );
     let state = create_test_app_state(database.clone()).await;
     state

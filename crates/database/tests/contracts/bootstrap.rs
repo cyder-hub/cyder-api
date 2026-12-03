@@ -54,15 +54,29 @@ impl Fixture {
         }
     }
 
-    fn initialize(&mut self, fault: BootstrapFailure) -> Result<bool, String> {
+    pub(super) fn initialize(&mut self, fault: BootstrapFailure) -> Result<bool, String> {
         match &mut self.db {
             Database::Sqlite(conn) => fresh::initialize_sqlite(conn, fault),
             Database::Postgres(conn) => fresh::initialize_postgres(conn, fault),
         }
     }
+    fn initialize_with_clock(
+        &mut self,
+        fault: BootstrapFailure,
+        now: impl Fn() -> i64,
+    ) -> Result<bool, String> {
+        match &mut self.db {
+            Database::Sqlite(conn) => fresh::initialize_sqlite_with_clock(conn, fault, now),
+            Database::Postgres(conn) => fresh::initialize_postgres_with_clock(conn, fault, now),
+        }
+    }
 
     pub(super) async fn runtime(&mut self) -> Arc<cyder_database::runtime::DatabaseRuntime> {
-        self.initialize(BootstrapFailure::None).unwrap();
+        self.startup();
+        self.connect_runtime().await
+    }
+
+    pub(super) async fn connect_runtime(&self) -> Arc<cyder_database::runtime::DatabaseRuntime> {
         Arc::new(
             cyder_database::runtime::DatabaseRuntime::connect(
                 &self.url,
@@ -76,7 +90,7 @@ impl Fixture {
     }
 
     pub(super) fn startup(&self) -> cyder_database::startup::StartupDatabaseConnection {
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             &self.url,
             std::time::Duration::from_secs(10),
         )
@@ -84,7 +98,6 @@ impl Fixture {
     }
 
     pub(super) async fn repository(&mut self) -> cyder_database::TestDatabase {
-        self.initialize(BootstrapFailure::None).unwrap();
         if self.db.is_postgres() {
             cyder_database::TestDatabase::from_existing_postgres(&self.url).await
         } else {
@@ -176,19 +189,21 @@ both!(
 );
 fn initialization_and_restart(postgres: bool) {
     let mut fixture = Fixture::new(postgres);
+    let before_start = chrono::Utc::now().timestamp_millis();
     assert_eq!(fixture.initialize(BootstrapFailure::None).unwrap(), true);
+    let after_start = chrono::Utc::now().timestamp_millis();
     assert_eq!(fixture.object_count(), "44");
     assert_eq!(
         fixture
             .db
-            .text("SELECT version AS value FROM __diesel_schema_migrations"),
-        "20261106000000"
+            .text("SELECT max(version) AS value FROM __diesel_schema_migrations"),
+        "20261203000000"
     );
     assert_eq!(
         fixture
             .db
             .text("SELECT CAST(count(*) AS TEXT) AS value FROM __diesel_schema_migrations"),
-        "1"
+        "2"
     );
     assert_eq!(
         fixture
@@ -206,7 +221,6 @@ fn initialization_and_restart(postgres: bool) {
         ("user.max_keys_per_user", "5"),
         ("user.default_group_id", "null"),
         ("fx.automatic_enabled", "true"),
-        ("diagnostic.consumer_key_id", "null"),
     ] {
         assert_eq!(
             fixture.db.text(&format!(
@@ -226,7 +240,7 @@ fn initialization_and_restart(postgres: bool) {
     assert_eq!(tables.len(), 43);
     for table in tables
         .into_iter()
-        .filter(|table| *table != "system_setting")
+        .filter(|table| !matches!(*table, "system_setting" | "fx_rate_fact"))
     {
         assert_eq!(
             fixture.db.text(&format!(
@@ -235,6 +249,7 @@ fn initialization_and_restart(postgres: bool) {
             "0"
         );
     }
+    let initial = preset_fact(&mut fixture, before_start..=after_start);
     fixture.db.execute("UPDATE system_setting SET value_json='7',revision=1,updated_at=updated_at+1 WHERE setting_key='user.max_keys_per_user'");
     let saved = fixture.db.text("SELECT CAST(updated_at AS TEXT) AS value FROM system_setting WHERE setting_key='user.max_keys_per_user'");
     fixture
@@ -247,6 +262,10 @@ fn initialization_and_restart(postgres: bool) {
     assert!(!queries.contains("access exclusive") && !queries.contains("validate constraint"));
     assert!(!queries.contains("insert into") && !queries.contains("update system_setting"));
     assert!(!queries.contains("from request_record") && !queries.contains("from users"));
+    assert_eq!(
+        preset_fact(&mut fixture, before_start..=after_start),
+        initial
+    );
     if postgres {
         assert!(queries.contains("pg_advisory_xact_lock(731702201,0)"));
     } else {
@@ -256,13 +275,13 @@ fn initialization_and_restart(postgres: bool) {
     assert_eq!(fixture.db.text("SELECT CAST(updated_at AS TEXT) AS value FROM system_setting WHERE setting_key='user.max_keys_per_user'"), saved);
     fixture
         .db
-        .execute("DELETE FROM system_setting WHERE setting_key='diagnostic.consumer_key_id'");
+        .execute("DELETE FROM system_setting WHERE setting_key='user.default_group_id'");
     assert!(fixture.initialize(BootstrapFailure::None).is_err());
     assert_eq!(
         fixture
             .db
             .text("SELECT CAST(count(*) AS TEXT) AS value FROM system_setting"),
-        "3"
+        "2"
     );
 }
 
@@ -286,6 +305,8 @@ fn faults(postgres: bool) {
     for fault in [
         BootstrapFailure::AfterMigration,
         BootstrapFailure::AfterSettings,
+        BootstrapFailure::AfterDiagnosticAccountingSchema,
+        BootstrapFailure::AfterPresetFx,
         BootstrapFailure::BeforeCommit,
         BootstrapFailure::DeferredCommit,
     ] {
@@ -316,6 +337,7 @@ fn rejection(postgres: bool) {
         "('20260916090000')",
         "('unknown')",
         "('20261106000000'),('20261106000001')",
+        "('20261203000000')",
         "('20261106000000')",
     ] {
         let mut fixture = Fixture::new(postgres);
@@ -325,6 +347,21 @@ fn rejection(postgres: bool) {
         ));
         assert_rejected_without_writes(&mut fixture);
     }
+    let mut fixture = Fixture::new(postgres);
+    fixture.db.install_registered_base();
+    for staged_version in ["20261202000001", "20261202000002", "20261202000003"] {
+        fixture.db.execute(&format!(
+            "INSERT INTO __diesel_schema_migrations(version) VALUES ('{staged_version}')"
+        ));
+        assert!(
+            assert_rejected_without_writes(&mut fixture)
+                .contains("migration history is not a prefix")
+        );
+        fixture.db.execute(&format!(
+            "DELETE FROM __diesel_schema_migrations WHERE version='{staged_version}'"
+        ));
+    }
+    drop(fixture);
     let mut fixture = Fixture::new(postgres);
     fixture.marker();
     fixture.db.execute("CREATE TABLE unregistered(id INTEGER)");
@@ -387,14 +424,232 @@ fn concurrent(postgres: bool) {
         fixture
             .db
             .text("SELECT CAST(count(*) AS TEXT) AS value FROM system_setting"),
-        "4"
+        "3"
     );
     assert_eq!(
         fixture
             .db
             .text("SELECT CAST(count(*) AS TEXT) AS value FROM __diesel_schema_migrations"),
+        "2"
+    );
+    preset_fact(&mut fixture, 0..=i64::MAX);
+}
+
+fn preset_fact(fixture: &mut Fixture, adoption: std::ops::RangeInclusive<i64>) -> String {
+    assert_eq!(
+        fixture
+            .db
+            .text("SELECT CAST(count(*) AS TEXT) AS value FROM fx_rate_fact"),
         "1"
     );
+    let value = fixture.db.text("SELECT CAST(id AS TEXT) || ':' || CAST(effective_at AS TEXT) AS value FROM fx_rate_fact WHERE quote_currency='CNY' AND rate_numerator=72691 AND rate_denominator=10907 AND source='PRESET' AND provider_date IS NULL AND manual_reason IS NULL");
+    let (id, at) = value.split_once(':').unwrap();
+    assert!(id.parse::<i64>().unwrap() > 0);
+    assert!(adoption.contains(&at.parse::<i64>().unwrap()), "{value}");
+    value
+}
+
+both!(
+    sqlite_preset_fx_upgrades_only_empty_tables_atomically,
+    postgres_preset_fx_upgrades_only_empty_tables_atomically,
+    preset_fx_upgrade
+);
+fn preset_fx_upgrade(postgres: bool) {
+    const AT: i64 = 1796100000000;
+    {
+        let mut fixture = Fixture::new(postgres);
+        fixture.db.install_registered_base();
+        let base_catalog = fixture.snapshot();
+        let base_rows = fixture.db.snapshot();
+        for fault in [
+            BootstrapFailure::AfterPresetFx,
+            BootstrapFailure::BeforeCommit,
+            BootstrapFailure::DeferredCommit,
+        ] {
+            assert!(
+                fixture.initialize_with_clock(fault, || AT).is_err(),
+                "{fault:?}"
+            );
+            assert_eq!(fixture.snapshot(), base_catalog, "{fault:?}");
+            assert_eq!(fixture.db.snapshot(), base_rows, "{fault:?}");
+        }
+        assert!(
+            fixture
+                .initialize_with_clock(BootstrapFailure::None, || AT)
+                .unwrap()
+        );
+        let adopted = preset_fact(&mut fixture, AT..=AT);
+        let mut upgraded = fixture.db.snapshot();
+        assert_eq!(upgraded["fx_rate_fact"].1.len(), 1);
+        upgraded.get_mut("fx_rate_fact").unwrap().1.clear();
+        assert_eq!(upgraded, without_retired_setting(base_rows));
+        assert!(
+            !fixture
+                .initialize_with_clock(BootstrapFailure::None, || panic!(
+                    "restart sampled the clock"
+                ))
+                .unwrap()
+        );
+        assert_eq!(preset_fact(&mut fixture, AT..=AT), adopted);
+        fixture.db.execute("BEGIN");
+        fixture.db.rejects(
+            "INSERT INTO fx_rate_fact VALUES(99,'CNY',72691,10907,'PRESET','2026-12-01',NULL,1)",
+        );
+        fixture.db.rejects(
+            "INSERT INTO fx_rate_fact VALUES(99,'CNY',72691,10907,'PRESET',NULL,'reason',1)",
+        );
+        fixture
+            .db
+            .rejects("INSERT INTO fx_rate_fact VALUES(99,'CNY',7,1,'ECB',NULL,NULL,1)");
+        fixture
+            .db
+            .rejects("INSERT INTO fx_rate_fact VALUES(99,'CNY',7,1,'MANUAL','2026-12-01',NULL,1)");
+        fixture
+            .db
+            .rejects("UPDATE fx_rate_fact SET rate_numerator=7");
+        fixture.db.rejects("DELETE FROM fx_rate_fact");
+        fixture.db.check_foreign_keys();
+        fixture.db.execute("ROLLBACK");
+    }
+    for future_only in [true, false] {
+        let mut fixture = Fixture::new(postgres);
+        fixture.db.install_registered_base();
+        if future_only {
+            fixture.db.execute("INSERT INTO fx_rate_fact VALUES(502,'CNY',15,2,'ECB','2026-12-01',NULL,4102444800000)");
+        } else {
+            fixture.db.seed_legacy_diagnostics();
+        }
+        let before = fixture.db.snapshot();
+        assert!(
+            fixture
+                .initialize_with_clock(BootstrapFailure::None, || panic!(
+                    "a registered FX fact was ignored"
+                ))
+                .unwrap()
+        );
+        assert_eq!(fixture.db.snapshot(), without_retired_setting(before));
+    }
+}
+
+both!(
+    sqlite_diagnostic_identity_migration_preserves_the_legacy_evidence_graph,
+    postgres_diagnostic_identity_migration_preserves_the_legacy_evidence_graph,
+    diagnostic_identity_upgrade
+);
+fn diagnostic_identity_upgrade(postgres: bool) {
+    let mut fixture = Fixture::new(postgres);
+    fixture.db.install_registered_base();
+    fixture.db.seed_legacy_diagnostics();
+    let before = fixture.db.snapshot();
+    let catalog = fixture.snapshot();
+    let history =
+        "SELECT string_agg(version, ',' ORDER BY version) AS value FROM __diesel_schema_migrations";
+    let history = if postgres {
+        history
+    } else {
+        "SELECT group_concat(version, ',') AS value FROM (SELECT version FROM __diesel_schema_migrations ORDER BY version)"
+    };
+    for fault in [
+        BootstrapFailure::AfterDiagnosticAccountingSchema,
+        BootstrapFailure::AfterPresetFx,
+        BootstrapFailure::BeforeCommit,
+        BootstrapFailure::DeferredCommit,
+    ] {
+        assert!(fixture.initialize(fault).is_err(), "{fault:?}");
+        assert_eq!(fixture.db.snapshot(), before, "{fault:?}");
+        assert_eq!(fixture.snapshot(), catalog, "{fault:?}");
+        assert_eq!(fixture.db.text(history), "20261106000000");
+    }
+    assert!(fixture.initialize(BootstrapFailure::None).unwrap());
+    assert_eq!(
+        fixture.db.snapshot(),
+        without_retired_setting(before.clone())
+    );
+    assert_eq!(fixture.db.text(history), "20261106000000,20261203000000");
+    let migrated = fixture.snapshot();
+    assert!(!migrated.contains("diagnostic_identity_copy_"));
+    assert!(!migrated.contains("diagnostic_setting_upgrade"));
+    assert!(!fixture.initialize(BootstrapFailure::None).unwrap());
+    assert_eq!(fixture.snapshot(), migrated);
+    assert_eq!(fixture.db.snapshot(), without_retired_setting(before));
+}
+
+fn without_retired_setting(
+    mut snapshot: cyder_database::test_support::fresh::BusinessSnapshot,
+) -> cyder_database::test_support::fresh::BusinessSnapshot {
+    let rows = &mut snapshot.get_mut("system_setting").unwrap().1;
+    assert_eq!(rows.len(), 4);
+    rows.retain(|row| !row.contains("'diagnostic.consumer_key_id'"));
+    assert_eq!(rows.len(), 3);
+    snapshot
+}
+
+both!(
+    sqlite_setting_retirement_failure_rolls_back_diagnostic_accounting,
+    postgres_setting_retirement_failure_rolls_back_diagnostic_accounting,
+    setting_retirement_rolls_back_migration
+);
+fn setting_retirement_rolls_back_migration(postgres: bool) {
+    let mut fixture = Fixture::new(postgres);
+    fixture.db.install_registered_base();
+    fixture.db.seed_legacy_diagnostics();
+    let (break_retirement, restore, failure) = if postgres {
+        (
+            "ALTER TABLE system_setting RENAME CONSTRAINT system_setting_setting_key_check TO blocked_retirement",
+            "ALTER TABLE system_setting RENAME CONSTRAINT blocked_retirement TO system_setting_setting_key_check",
+            "system_setting_setting_key_check",
+        )
+    } else {
+        (
+            "CREATE TABLE diagnostic_setting_upgrade(blocked INTEGER)",
+            "DROP TABLE diagnostic_setting_upgrade",
+            "diagnostic_setting_upgrade",
+        )
+    };
+    let before = fixture.db.snapshot();
+    fixture.db.execute(break_retirement);
+    let blocked_data = fixture.db.snapshot();
+    let catalog = fixture.snapshot();
+    let error = fixture.initialize(BootstrapFailure::None).unwrap_err();
+    assert!(error.contains(failure), "{error}");
+    assert_eq!(fixture.db.snapshot(), blocked_data);
+    assert_eq!(fixture.snapshot(), catalog);
+    assert_eq!(
+        fixture
+            .db
+            .text("SELECT version AS value FROM __diesel_schema_migrations"),
+        "20261106000000"
+    );
+    fixture.db.execute(restore);
+    assert!(
+        fixture
+            .initialize_with_clock(BootstrapFailure::None, || panic!(
+                "base already has a committed FX fact"
+            ))
+            .unwrap()
+    );
+    assert_eq!(fixture.db.snapshot(), without_retired_setting(before));
+    assert_eq!(
+        fixture
+            .db
+            .text("SELECT max(version) AS value FROM __diesel_schema_migrations"),
+        "20261203000000"
+    );
+    fixture.db.execute("BEGIN");
+    fixture
+        .db
+        .rejects("INSERT INTO system_setting VALUES('diagnostic.consumer_key_id','50',0,1)");
+    fixture.db.rejects(
+        "UPDATE system_setting SET value_json='0' WHERE setting_key='user.max_keys_per_user'",
+    );
+    fixture.db.rejects(
+        "UPDATE system_setting SET value_json='-1' WHERE setting_key='user.default_group_id'",
+    );
+    fixture.db.rejects(
+        "UPDATE system_setting SET value_json='0' WHERE setting_key='fx.automatic_enabled'",
+    );
+    fixture.db.execute("ROLLBACK");
+    assert!(!fixture.initialize(BootstrapFailure::None).unwrap());
 }
 
 #[test]
@@ -408,7 +663,7 @@ fn sqlite_rejection_preserves_file_bytes_and_journal_mode() {
     drop(conn);
     let before = std::fs::read(&path).unwrap();
     assert!(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             path.to_str().unwrap(),
             std::time::Duration::from_secs(5)
         )

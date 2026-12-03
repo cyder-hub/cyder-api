@@ -35,8 +35,6 @@ pub(crate) struct DiagnosticExecutionCredential {
     pub(crate) hosted_tool_model_version_id: Option<i64>,
     pub(crate) credential_id: i64,
     pub(crate) credential_updated_at: i64,
-    pub(crate) consumer_api_key_id: i64,
-    pub(crate) consumer_api_key_revision: i64,
     pub(crate) api: ChannelApiIdentity,
 }
 
@@ -151,8 +149,6 @@ mod tests {
             hosted_tool_model_version_id: None,
             credential_id: 6,
             credential_updated_at: 60,
-            consumer_api_key_id: 7,
-            consumer_api_key_revision: 8,
             api: ChannelApiIdentity {
                 channel_type: ChannelType::Openai,
                 api_id: ChannelApiId::ChatCompletions,
@@ -166,7 +162,7 @@ mod tests {
         let token = authority.issue(credential()).unwrap();
         let decoded = authority.verify(&token, 1, 101).unwrap();
         assert_eq!(decoded.model_version_id, 5);
-        assert_eq!(decoded.consumer_api_key_id, 7);
+        assert_eq!(decoded.credential_id, 6);
         assert_eq!(
             authority.verify(&token, 2, 101),
             Err(DiagnosticCredentialError::ManagerMismatch)
@@ -233,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn credentials_have_sixteen_keys_and_reject_unknown_fields_after_signature_check() {
+    fn credentials_have_fourteen_keys_and_reject_unknown_fields_after_signature_check() {
         let authority = DiagnosticExecutionAuthority::new();
         let token = authority.issue(credential()).unwrap();
         let (payload, _) = token.split_once('.').unwrap();
@@ -260,8 +256,6 @@ mod tests {
                 "hosted_tool_model_version_id",
                 "credential_id",
                 "credential_updated_at",
-                "consumer_api_key_id",
-                "consumer_api_key_revision",
                 "api"
             ])
         );

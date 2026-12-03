@@ -143,6 +143,13 @@ pub enum CostCompleteness {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DiagnosticCostExemption {
+    CostDisabled,
+    NoEffectiveRateCard,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DiagnosticMoneyTotal {
     pub currency: CurrencyCode,

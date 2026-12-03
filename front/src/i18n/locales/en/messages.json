@@ -1142,7 +1142,7 @@
       "loading": "Loading FX source status...",
       "loadFailed": "Failed to load FX source status: {error}",
       "mode": "Mode",
-      "provider": "Provider",
+      "provider": "Rate source",
       "lastSuccess": "Last success in this process",
       "age": "Server-reported age",
       "providerDate": "Provider date",
@@ -1222,7 +1222,7 @@
     },
     "facts": {
       "title": "Immutable FX facts",
-      "description": "Read-only manual and ECB facts, ordered by effective time.",
+      "description": "Saved exchange rates, ordered by effective time.",
       "empty": "No FX facts have been recorded.",
       "loadFailed": "Failed to load FX facts: {error}",
       "loadMore": "Load older facts",
@@ -1267,7 +1267,8 @@
     },
     "sources": {
       "ECB": "European Central Bank (ECB)",
-      "MANUAL": "Manual"
+      "MANUAL": "Manual",
+      "PRESET": "System preset"
     }
   },
   "providerRuntimePage": {
@@ -1817,29 +1818,6 @@
   "settingsPage": {
     "title": "Settings",
     "back": "Back to console",
-    "modelDiagnostics": {
-      "readOnly": "Only the administrator can change this shared diagnostic identity.",
-      "title": "Model diagnostics",
-      "description": "Choose the real API Key for formal diagnostics. Requests use its owner’s model access, shared admission limits, and wallet.",
-      "consumerKey": "Diagnostic consumer API Key",
-      "selectPlaceholder": "Select an API Key",
-      "unconfigured": "Not configured",
-      "selectedUnavailable": "Saved selection: {key}",
-      "missing": "The saved API Key no longer exists. Clear it or choose another active Key.",
-      "reload": "Reload current setting",
-      "saved": "Diagnostic consumer saved",
-      "loadFailed": "Could not load diagnostic settings",
-      "saveFailed": "Could not save diagnostic settings",
-      "savedReadbackFailed": "Diagnostic settings were saved, but could not be read back. Refresh before making another change.",
-      "conflict": "The setting changed in another session. The current revision was loaded; review and save again.",
-      "availability": {
-        "UNCONFIGURED": "Not configured",
-        "AVAILABLE": "Available",
-        "DISABLED": "Disabled",
-        "EXPIRED": "Expired",
-        "MISSING": "Missing"
-      }
-    },
     "costAnalysis": {
       "title": "Cost Analysis"
     },
@@ -1941,6 +1919,8 @@
       "operation": "Operation",
       "outcome": "Outcome",
       "user": "User",
+      "diagnosticActor": "Diagnostic initiator",
+      "recordedConsumer": "Recorded consumer",
       "usage": "Usage",
       "cacheRate": "Cache rate",
       "cost": "Valuation",
@@ -4160,7 +4140,6 @@
       "completeSelections": "Complete the required selections to preview this run.",
       "maxRequests": "Maximum requests",
       "images": "Images involved",
-      "consumer": "Consumer API key",
       "start": "Start diagnostic",
       "api": "API",
       "apis": "Upstream APIs",
@@ -4202,7 +4181,19 @@
       "requestStatuses": "Request outcome",
       "assertionStatus": "Diagnostic assertion",
       "persistenceStatuses": "Evidence persistence",
-      "billingConfirmation": "Billing evidence",
+      "wallet": "Wallet",
+      "costStatus": {
+        "NOT_APPLICABLE": "Not applicable",
+        "NOT_BILLABLE": "Not billed",
+        "COMPLETE": "Complete",
+        "PARTIAL": "Partially rated",
+        "UNKNOWN": "Unknown"
+      },
+      "costExemption": {
+        "COST_DISABLED": "Model cost is disabled",
+        "NO_EFFECTIVE_RATE_CARD": "No effective rate card"
+      },
+      "billingConfirmation": "Evidence commit",
       "confirmed": "Confirmed",
       "unconfirmed": "Unconfirmed",
       "assertion": {
@@ -4289,7 +4280,7 @@
         "UNKNOWN": "Unknown"
       },
       "billing": {
-        "CONFIRMED": "Confirmed",
+        "CONFIRMED": "Committed",
         "UNCONFIRMED": "Unconfirmed",
         "UNKNOWN": "Unknown"
       },
@@ -6400,6 +6391,7 @@
     }
   },
   "recordMoneyLabels": {
+    "notApplicableAmount": "Not applicable",
     "money": {
       "valuation": "Valuation",
       "cost": "Cost",
@@ -6485,6 +6477,7 @@
       "INVALID_RULES": "Invalid rules",
       "CONFLICT": "Rule conflict"
     },
+    "savedFx": "Applied {pair} rate",
     "fxOverflow": "Conversion overflow: {use}",
     "fxUses": {
       "TOOL_TO_PRICING": "Tool valuation",

@@ -41,8 +41,7 @@ pub(crate) struct RequestEvidenceStart {
     pub(crate) request_id: String,
     pub(crate) observation: Arc<crate::logging::RequestObservationContext>,
     pub(crate) client_request_id: Option<String>,
-    pub(crate) api_key: ApiKeySnapshot,
-    pub(crate) user_identity: UserIdentity,
+    pub(crate) identity: RequestEvidenceIdentity,
     pub(crate) client_ip: Option<String>,
     pub(crate) operation: RequestOperation,
     pub(crate) downstream_protocol: DownstreamProtocol,
@@ -51,6 +50,15 @@ pub(crate) struct RequestEvidenceStart {
     pub(crate) downstream_request_url: Option<CapturedUrl>,
     pub(crate) received_at: i64,
     pub(crate) received_instant: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum RequestEvidenceIdentity {
+    Consumer {
+        user: UserIdentity,
+        api_key: ApiKeySnapshot,
+    },
+    DiagnosticActor(UserIdentity),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,8 +90,7 @@ pub(crate) enum RequestEvidenceStreamingResponseCommit {
 struct RequestEvidenceDraft {
     request_id: RequestRecordId,
     client_request_id: Option<String>,
-    api_key: ApiKeySnapshot,
-    user_identity: UserIdentity,
+    identity: RequestEvidenceIdentity,
     client_ip: Option<String>,
     operation: RequestOperation,
     downstream_protocol: DownstreamProtocol,
@@ -135,7 +142,7 @@ struct RequestEvidenceInner {
     writer: Arc<EvidenceWriter>,
     finalizer: Arc<EvidenceFinalizer>,
     completion: Mutex<RequestCompletionSlot>,
-    sensitive_evaluation: Arc<super::SensitiveEvaluation>,
+    sensitive_evaluation: Option<Arc<super::SensitiveEvaluation>>,
 }
 
 #[derive(Default)]
@@ -242,11 +249,16 @@ impl RequestEvidenceHandle {
         debug_assert_eq!(start.request_id, start.observation.request_id());
         let request_id = RequestRecordId::parse(start.request_id)?;
         let diagnostics = DiagnosticCollector::new(request_id.clone());
-        let sensitive_evaluation = Arc::new(super::SensitiveEvaluation::new(
-            request_id.clone(),
-            start.user_identity.user_id(),
-            start.operation,
-        ));
+        let sensitive_evaluation = match &start.identity {
+            RequestEvidenceIdentity::Consumer { user, .. } => {
+                Some(Arc::new(super::SensitiveEvaluation::new(
+                    request_id.clone(),
+                    user.user_id(),
+                    start.operation,
+                )))
+            }
+            RequestEvidenceIdentity::DiagnosticActor(_) => None,
+        };
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
                 reservation: Mutex::new(None),
@@ -256,8 +268,7 @@ impl RequestEvidenceHandle {
                 draft: Mutex::new(RequestEvidenceDraft {
                     request_id,
                     client_request_id: start.client_request_id,
-                    api_key: start.api_key,
-                    user_identity: start.user_identity,
+                    identity: start.identity,
                     client_ip: start.client_ip,
                     operation: start.operation,
                     downstream_protocol: start.downstream_protocol,
@@ -311,6 +322,17 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn is_diagnostic(&self) -> bool {
         self.lock_draft().is_diagnostic
+    }
+
+    pub(crate) fn matches_execution_subject(&self, consumer: Option<(i64, i64)>) -> bool {
+        let draft = self.lock_draft();
+        match (&draft.identity, consumer) {
+            (RequestEvidenceIdentity::Consumer { api_key, .. }, Some((id, credential))) => {
+                !draft.is_diagnostic && api_key.id == id && api_key.credential_id == credential
+            }
+            (RequestEvidenceIdentity::DiagnosticActor(_), None) => draft.is_diagnostic,
+            _ => false,
+        }
     }
 
     pub(crate) async fn reserve_persistence(&self) -> Result<(), EvidenceGapReason> {
@@ -387,9 +409,9 @@ impl RequestEvidenceHandle {
     pub(crate) fn request_record_id(&self) -> RequestRecordId {
         self.lock_draft().request_id.clone()
     }
-    /// Includes the authenticated consumption User, including diagnostics.
+    /// Exists for authenticated consumer requests, including legacy diagnostics.
     /// This collector never contains a policy, plaintext or a restore map.
-    pub(crate) fn sensitive_evaluation(&self) -> Arc<super::SensitiveEvaluation> {
+    pub(crate) fn sensitive_evaluation(&self) -> Option<Arc<super::SensitiveEvaluation>> {
         self.inner.sensitive_evaluation.clone()
     }
 
@@ -1179,17 +1201,22 @@ impl RequestEvidenceHandle {
         let sensitive_content_summary = self
             .inner
             .sensitive_evaluation
-            .seal(
-                outcome.status,
-                draft.target.as_ref().map(|target| target.provider.id),
-            )
+            .as_ref()
+            .map(|evaluation| {
+                evaluation.seal(
+                    outcome.status,
+                    draft.target.as_ref().map(|target| target.provider.id),
+                )
+            })
+            .transpose()
             .map_err(|_| {
                 self.invalid_domain_snapshot(
                     &draft.request_id,
                     "sensitive_content_summary",
                     "invalid safe evaluation",
                 )
-            })?;
+            })?
+            .flatten();
         let terminal_stage = outcome.stage;
         let completion = self.take_completion_notifier(
             &draft.request_id,
@@ -1225,10 +1252,15 @@ impl RequestEvidenceHandle {
             Ok(timing) => timing,
             Err(error) => return Err(self.invalid_snapshot(&request_id, error)),
         };
+        let (user_identity, api_key) = match draft.identity {
+            RequestEvidenceIdentity::Consumer { user, api_key } => (user, Some(api_key)),
+            RequestEvidenceIdentity::DiagnosticActor(user) => (user, None),
+        };
+        let system_diagnostic = api_key.is_none();
         let input = RequestRecordInput {
             request_id: draft.request_id,
             client_request_id: draft.client_request_id,
-            api_key: draft.api_key,
+            api_key,
             client_ip: draft.client_ip,
             operation: draft.operation,
             downstream_protocol: draft.downstream_protocol,
@@ -1327,7 +1359,7 @@ impl RequestEvidenceHandle {
             None => cyder_domain::usage::observation::RequestUsageFact::not_applicable(),
         };
         let capture = super::terminal::TerminalCapture {
-            request_source: if draft.is_diagnostic {
+            request_source: if draft.is_diagnostic || system_diagnostic {
                 cyder_domain::request_evidence::facts::RequestSource::AdminDiagnostic
             } else {
                 cyder_domain::request_evidence::facts::RequestSource::Standard
@@ -1361,7 +1393,7 @@ impl RequestEvidenceHandle {
             reservation,
             request_id,
             request_record: record,
-            user_identity: draft.user_identity,
+            user_identity,
             capture,
             diagnostic_events,
             artifact_captures,

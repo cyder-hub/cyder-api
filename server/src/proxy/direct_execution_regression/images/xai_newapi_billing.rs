@@ -115,12 +115,14 @@ async fn host_and_tool_keep_separate_rated_components() {
         fixture
             .make_model_scenes_metered(
                 fixture.physical_model_id,
+                "USD",
                 &[(BillingScene::Conversation, TOKEN_INPUT_STANDARD, 5)],
             )
             .await;
         fixture
             .make_model_scenes_metered(
                 tool_id,
+                "USD",
                 &[(BillingScene::HostedImageTool, IMAGE_OUTPUT_FINAL, 2)],
             )
             .await;
@@ -614,19 +616,6 @@ async fn newapi_image_rating_uses_frozen_fx_for_credit() {
         image_capabilities(),
     )
     .await;
-    let control = FxRateRepository::control(fixture.database()).await.unwrap();
-    fixture
-        .app_state
-        .admin()
-        .fx_rate
-        .record_manual(crate::service::admin::fx_rate::RecordManualFxRateCommand {
-            expected_revision: control.pair().revision(),
-            expected_fact_id: control.pair().current_fact_id(),
-            rate_picos: 500_000_000_000,
-            reason: Some("test rate".into()),
-        })
-        .await
-        .unwrap();
     let effective_from = chrono::Utc::now().timestamp_millis().max(0) + 1_000;
     let card = fixture
         .app_state
@@ -689,6 +678,48 @@ async fn newapi_image_rating_uses_frozen_fx_for_credit() {
         .await
         .unwrap()
         .unwrap();
+    let (response, preset_request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model":fixture.requested_model,"prompt":"draw with initial FX"}),
+        )
+        .await;
+    assert_eq!(consume(response).await.0, StatusCode::OK);
+    fixture
+        .assert_native_terminal(&preset_request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .await;
+    let initial = cyder_database::query::RequestQueryRepository::get_detail(
+        fixture.database(),
+        preset_request_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(initial.summary.data.primary_amount_picos, 7);
+    assert_eq!(initial.summary.data.primary_usd_amount_picos, 1);
+    assert_eq!(initial.summary.totals.wallet_amount_picos.get(), 1);
+    assert_eq!(initial.fx_facts.len(), 1);
+    let fx = &initial.fx_facts[0];
+    assert_eq!(
+        (
+            fx.source,
+            fx.rate_numerator.as_str(),
+            fx.rate_denominator.as_str()
+        ),
+        ("PRESET", "72691", "10907")
+    );
+    let control = FxRateRepository::control(fixture.database()).await.unwrap();
+    fixture
+        .app_state
+        .admin()
+        .fx_rate
+        .record_manual(crate::service::admin::fx_rate::RecordManualFxRateCommand {
+            expected_revision: control.pair().revision(),
+            expected_fact_id: control.pair().current_fact_id(),
+            rate_picos: 500_000_000_000,
+            reason: Some("test rate".into()),
+        })
+        .await
+        .unwrap();
     let (response, request_id) = fixture
         .post_json(
             "/openai/v1/images/generations",
@@ -722,7 +753,7 @@ async fn newapi_image_rating_uses_frozen_fx_for_credit() {
         .unwrap();
     assert_eq!(
         after.amounts().available(),
-        before.amounts().available() - 14
+        before.amounts().available() - 15
     );
     let control = FxRateRepository::control(fixture.database()).await.unwrap();
     FxRateRepository::manual(
@@ -741,7 +772,7 @@ async fn newapi_image_rating_uses_frozen_fx_for_credit() {
     .await
     .unwrap();
     assert_eq!(historical.summary.data.primary_usd_amount_picos, 14);
-    assert_eq!(upstream.requests().await.len(), 1);
+    assert_eq!(upstream.requests().await.len(), 2);
     upstream.stop().await;
     fixture.close().await;
 }

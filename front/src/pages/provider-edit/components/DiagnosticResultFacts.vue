@@ -15,12 +15,11 @@ const { t } = useI18n();
 const facts = computed(() => diagnosticResultFacts(props.status, props.result));
 const key = "providerEditPage.diagnostics";
 const cost = computed(() => {
-  const known = facts.value.knownCosts.join(" · ") || t(`${key}.unknownFact`);
-  if (facts.value.knownCosts.length && facts.value.unknownCostRequestCount === null) {
-    return `${known} · ${t(`${key}.unknownCostCoverage`)}`;
-  }
-  return facts.value.unknownCostRequestCount
-    ? `${known} · ${t(`${key}.unknownCost`, { count: facts.value.unknownCostRequestCount })}` : known;
+  const { knownCosts, costStatus, unknownCostRequestCount } = facts.value;
+  const amounts = knownCosts.length ? knownCosts.join(" · ") : t(key + ".costStatus." + costStatus);
+  return unknownCostRequestCount
+    ? [amounts, t(key + ".unknownCost", { count: unknownCostRequestCount })].join(" · ")
+    : amounts;
 });
 </script>
 
@@ -34,7 +33,15 @@ const cost = computed(() => {
       <div :data-diagnostic-assertion="facts.assertion"><dt class="text-gray-500">{{ t(`${key}.assertionStatus`) }}</dt><dd>{{ t(`${key}.assertion.${facts.assertion}`) }}</dd></div>
       <div data-diagnostic-persistence><dt class="text-gray-500">{{ t(`${key}.persistenceStatuses`) }}</dt><dd>{{ facts.persistenceStatuses.map(value => t(`${key}.persistence.${value}`)).join(' · ') }}</dd></div>
       <div :data-diagnostic-billing="facts.billing"><dt class="text-gray-500">{{ t(`${key}.billingConfirmation`) }}</dt><dd>{{ t(`${key}.billing.${facts.billing}`) }}</dd></div>
-      <div><dt class="text-gray-500">{{ t(`${key}.cost`) }}</dt><dd class="break-words font-mono">{{ cost }}</dd></div>
+      <div :data-diagnostic-cost-status="facts.costStatus">
+        <dt class="text-gray-500">{{ t(key + '.cost') }}</dt>
+        <dd class="break-words">{{ cost }}</dd>
+        <dd v-for="reason in facts.costExemptions" :key="reason" class="text-gray-500">{{ t(key + '.costExemption.' + reason) }}</dd>
+      </div>
+      <div v-if="facts.receipt === 'RECEIVED'">
+        <dt class="text-gray-500">{{ t(key + '.wallet') }}</dt>
+        <dd>{{ t(key + '.costStatus.NOT_APPLICABLE') }}</dd>
+      </div>
       <div v-if="facts.inputTokens !== null"><dt class="text-gray-500">{{ t(`${key}.inputTokens`) }}</dt><dd>{{ facts.inputTokens }}</dd></div>
       <div v-if="facts.outputTokens !== null"><dt class="text-gray-500">{{ t(`${key}.outputTokens`) }}</dt><dd>{{ facts.outputTokens }}</dd></div>
       <div v-if="facts.elapsedMs !== null"><dt class="text-gray-500">{{ t(`${key}.elapsed`) }}</dt><dd>{{ formatSeconds(Math.round(facts.elapsedMs)) }} s</dd></div>

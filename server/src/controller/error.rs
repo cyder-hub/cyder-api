@@ -42,16 +42,6 @@ pub enum ManagerApiError {
     },
     ModelsCatalogUnavailable,
     ModelAvailabilityInvariant,
-    DiagnosticSettingsRevisionConflict {
-        expected_revision: i64,
-        actual_revision: i64,
-    },
-    DiagnosticSettingsSaved {
-        revision: i64,
-    },
-    DiagnosticApiKeyUnavailable {
-        availability: crate::service::admin::model_diagnostics::DiagnosticApiKeyAvailability,
-    },
     DiagnosticPlanStale,
     DiagnosticCredentialInvalid {
         reason: String,
@@ -421,32 +411,6 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             }
             UserAdminError::SecretUnavailable => Self::ApiKeySecretUnavailable,
             UserAdminError::KeyPolicy(error) => error.into(),
-        }
-    }
-}
-
-impl From<crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError>
-    for ManagerApiError
-{
-    fn from(error: crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError) -> Self {
-        use crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError;
-        match error {
-            ModelDiagnosticsAdminError::PermissionDenied => Self::Forbidden(None),
-            ModelDiagnosticsAdminError::SavedSettings { revision } => {
-                Self::DiagnosticSettingsSaved { revision }
-            }
-            ModelDiagnosticsAdminError::ApiKeyUnavailable(availability) => {
-                Self::DiagnosticApiKeyUnavailable { availability }
-            }
-            ModelDiagnosticsAdminError::RevisionConflict {
-                expected_revision,
-                actual_revision,
-            } => Self::DiagnosticSettingsRevisionConflict {
-                expected_revision,
-                actual_revision,
-            },
-            ModelDiagnosticsAdminError::Persistence(error) => error.into(),
-            ModelDiagnosticsAdminError::Internal => Self::InternalServerError(None),
         }
     }
 }
@@ -1001,43 +965,6 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
-            ManagerApiError::DiagnosticSettingsSaved { revision } => {
-                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
-                    "code": 1236,
-                    "symbol": "MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE",
-                    "msg": "diagnostic settings were saved; read current settings before another command",
-                    "committed": true,
-                    "resource": { "type": "DIAGNOSTIC_SETTINGS", "revision": revision },
-                }))).into_response();
-            }
-            ManagerApiError::DiagnosticSettingsRevisionConflict {
-                expected_revision,
-                actual_revision,
-            } => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "code": 1223,
-                        "symbol": "MODEL_DIAGNOSTIC_SETTINGS_REVISION_CONFLICT",
-                        "msg": "model diagnostic settings revision is stale",
-                        "expected_revision": expected_revision,
-                        "actual_revision": actual_revision,
-                    })),
-                )
-                    .into_response();
-            }
-            ManagerApiError::DiagnosticApiKeyUnavailable { availability } => {
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({
-                        "code": 1224,
-                        "symbol": "MODEL_DIAGNOSTIC_API_KEY_UNAVAILABLE",
-                        "msg": "the selected model diagnostic consumer API key is unavailable",
-                        "availability": availability,
-                    })),
-                )
-                    .into_response();
-            }
             ManagerApiError::DiagnosticPlanStale => {
                 return (
                     StatusCode::CONFLICT,
@@ -1212,9 +1139,6 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::LogicalModelTargetInUse { .. }
             | ManagerApiError::ModelsCatalogUnavailable
             | ManagerApiError::ModelAvailabilityInvariant
-            | ManagerApiError::DiagnosticSettingsRevisionConflict { .. }
-            | ManagerApiError::DiagnosticSettingsSaved { .. }
-            | ManagerApiError::DiagnosticApiKeyUnavailable { .. }
             | ManagerApiError::DiagnosticPlanStale
             | ManagerApiError::DiagnosticCredentialInvalid { .. }
             | ManagerApiError::DiagnosticBusy

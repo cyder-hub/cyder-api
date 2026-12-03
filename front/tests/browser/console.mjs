@@ -32,7 +32,6 @@ import { run as audit_model } from "./flows/audit/model.mjs";
 import { run as audit_user } from "./flows/audit/user.mjs";
 import { run as audit_pricing } from "./flows/audit/pricing.mjs";
 import { run as audit_credit } from "./flows/audit/credit.mjs";
-import { run as audit_diagnosticSelection } from "./flows/audit/diagnosticSelection.mjs";
 
 const independentFixtures = Object.entries({ providerAllowance, providerDetail, personalLayout, periodicPricing, imageModels, records: recordDetails, operations, shell });
 for (const [name, run] of independentFixtures) assert.equal(typeof run, "function", `browser fixture ${name}`);
@@ -135,7 +134,7 @@ try {
   assert.equal((await api("GET", `/api/me/request-records/${records.items[0].request_id}`, undefined, bobAccess)).status, 404);
   report.statistics = await assertJointStatistics(env, actors[2].access, alice.user.id, toolFixture.toolId, 6);
   report.controlled_clock = "child process realtime only; forward advance; monotonic clocks unchanged";
-  const schema = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps([r[0] for r in c.execute('SELECT version FROM __diesel_schema_migrations')]))"); assert.deepEqual(schema, ["20261106000000"]);
+  const schema = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps([r[0] for r in c.execute('SELECT version FROM __diesel_schema_migrations ORDER BY version')]))"); assert.deepEqual(schema, ["20261106000000", "20261203000000"]);
   console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("real success/error/cancel/unknown evidence", "actual wallet debit and owned ledger association", "Bob HTTP isolation");
 
   const tab = await env.tab(); testTab = tab;
@@ -144,7 +143,7 @@ try {
     ollamaDirectory: { root: `http://127.0.0.1:${upstream.address().port}/ollama/v1`, fixture: ollamaDirectory },
   });
   console.log(JSON.stringify({ flow: "management", passed: true, checks: report.checks.length }));
-  await diagnostics({ app: env, page: tab, actors, messages, provider, model, consumerKey: key.key, report });
+  await diagnostics({ app: env, page: tab, actors, messages, provider, model, report });
   console.log(JSON.stringify({ flow: "diagnostics", passed: true, checks: report.checks.length }));
   await keysCreditPricing({ app: env, page: tab, actors, messages, userId: alice.user.id, report });
   console.log(JSON.stringify({ flow: "keysCreditPricing", passed: true, checks: report.checks.length }));
@@ -165,13 +164,6 @@ try {
         assert.equal(await tab.eval("Boolean(document.querySelector('a[href^=\"/app/admin/user/\"]'))"), false, "no personal User-detail links");
       }
       await tab.screenshot(`${actor.role}-${width}-profile`);
-    }
-    if (actor.role === "manager") {
-      const before = tab.requests.length; await tab.navigate("/app/admin/settings"); await tab.wait("Boolean(document.querySelector('#model-diagnostics'))", "manager diagnostic settings");
-      await tab.wait(`document.querySelector('#model-diagnostics')?.innerText.includes(${JSON.stringify(messages.settingsPage.modelDiagnostics.readOnly)})`, "diagnostic read-only state");
-      assert.equal(await tab.eval("Boolean(document.querySelector('#diagnostic-consumer-key'))"), false);
-      assert.equal(tab.requests.slice(before).some(({ url }) => /\/api\/admin\/user(?:[/?]|$)|\/api\/admin\/.*key.*options/.test(url)), false, "manager diagnostics do not list Users or Keys");
-      console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("manager read-only diagnostics without User/Key queries");
     }
     await tab.logout();
   }
@@ -245,7 +237,7 @@ try {
   const managerBefore = ok(await api("GET", `/api/admin/user/${manager.user.id}`, undefined, access), "manager before downgrade");
   const assetSnapshot = () => database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);u=int(sys.argv[2]);print(json.dumps({'keys':c.execute('SELECT COUNT(*) FROM api_key WHERE user_id=?',(u,)).fetchone()[0],'balance':c.execute('SELECT CAST(available_amount_picos AS TEXT) FROM credit_account WHERE user_id=?',(u,)).fetchone()[0]}))", [String(manager.user.id)]);
   const assets = assetSnapshot(); await tab.login("jointmanager", manager.password);
-  await tab.navigate("/app/admin/settings"); await tab.wait("Boolean(document.querySelector('#model-diagnostics'))", "manager before role change");
+  await tab.navigate("/app/admin/provider"); await tab.wait("location.pathname === '/app/admin/provider'", "manager before role change");
   ok(await api("POST", `/api/admin/user/${manager.user.id}/role`, roleInput(managerBefore, "user", await approve("user_role_change")), access), "downgrade");
   assert.equal((await api("GET", "/api/me", undefined, actors[1].access)).status, 401);
   await tab.navigate("/app/admin/settings"); await tab.wait("location.pathname === '/app/login'", "old browser session rejected on protected read");
@@ -291,11 +283,11 @@ try {
   await passwords({ app: env, page: tab, actors, messages, report });
   console.log(JSON.stringify({ flow: "passwords", passed: true, checks: report.checks.length }));
   report.audit_fixtures = [];
-  for (const [name, run] of [["provider", audit_provider], ["model", audit_model], ["user", audit_user], ["pricing", audit_pricing], ["credit", audit_credit], ["diagnosticSelection", audit_diagnosticSelection]]) {
+  for (const [name, run] of [["provider", audit_provider], ["model", audit_model], ["user", audit_user], ["pricing", audit_pricing], ["credit", audit_credit]]) {
     await run(); report.audit_fixtures.push(name);
     console.log(JSON.stringify({ flow: `audit-${name}`, passed: true }));
   }
-  report.checks.push("six independent native browser fixtures retain saved receipts, exact wallet/plan/User/model/Source/settings identities and one-write recovery under post-commit failures");
+  report.checks.push("five independent native browser fixtures retain saved receipts, exact wallet/plan/User/model/Source identities and one-write recovery under post-commit failures");
   report.independent_fixtures = [];
   for (const [name, run] of independentFixtures) {
     await run(); report.independent_fixtures.push(name);

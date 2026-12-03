@@ -313,7 +313,7 @@ maps or arbitrary text. Removing a current rule does not change its historical I
 Writer rejects zero-hit or fabricated summaries. The validated summary commits
 atomically with the request graph and its wallet transaction. There is no separate
 summary digest; canonical shape, closed enums, counters and owner validation remain
-required. Diagnostics use the selected consumer User's policy.
+required. New formal diagnostics run under management authority and do not apply a personal sensitive-content policy.
 
 ## API and verification
 

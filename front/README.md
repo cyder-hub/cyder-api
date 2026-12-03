@@ -36,7 +36,7 @@ Translations use existing namespaces and dynamic-key registration. Add both lang
 
 All API clients use `front/src/services/http.ts`. Keep `/api/me/*` methods in self services and `/api/admin/*` methods in management services. Do not grow a generic global API object or add ad hoc fetch wrappers.
 
-Backend permissions authorize real operations. UI visibility is a matching affordance, not authorization. Manager must not load admin-only User details, Key options or financial/account governance. Group membership uses its safe selector; diagnostics read the admin-selected consumer identity without offering a manager replacement selector.
+Backend permissions authorize operations. Managers use scoped Group membership selectors and run formal diagnostics under their own management sessions. Admin owns account, Key and wallet governance.
 
 Account switch/logout cancels pending requests, invalidates generations, clears personal/shared session snapshots and closes one-time Secret displays. Plaintext Keys, credentials, passwords and TOTP material never enter browser persistence. Preserve real User/Key IDs, credential generations, CAS revisions and short-lived proof purposes; do not infer identity from a username or cached role alone.
 

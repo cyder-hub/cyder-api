@@ -16,10 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::{
-    DiagnosticConsumerIdentityError, DiagnosticConsumerIdentityResolver,
-    DiagnosticExecutionCredential,
-};
+use super::DiagnosticExecutionCredential;
 use crate::service::{
     app_state::{AppState, AppStoreError},
     cache::types::CacheModel,
@@ -52,13 +49,6 @@ pub(crate) struct DiagnosticPlanInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct DiagnosticPlanConsumer {
-    pub(crate) api_key_id: i64,
-    pub(crate) name: String,
-    pub(crate) key_mask: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DiagnosticPlanItem {
     pub(crate) case_id: DiagnosticCaseId,
     pub(crate) model_id: i64,
@@ -88,7 +78,6 @@ pub(crate) struct DiagnosticPlan {
     pub(crate) fingerprint: String,
     pub(crate) max_requests: u32,
     pub(crate) involved_images: u32,
-    pub(crate) consumer: DiagnosticPlanConsumer,
     pub(crate) items: Vec<DiagnosticPlanItem>,
 }
 
@@ -108,8 +97,6 @@ pub(crate) enum DiagnosticPlanBuildError {
     CatalogUnavailable,
     #[error("the Provider credential catalog is unavailable")]
     CredentialUnavailable,
-    #[error(transparent)]
-    Consumer(#[from] DiagnosticConsumerIdentityError),
     #[error("the diagnostic execution credential could not be issued")]
     CredentialSigning,
 }
@@ -135,11 +122,6 @@ pub(crate) async fn build_plan(
         ProviderApiKeyRepository::list_summaries_by_provider_id(app_state.database(), provider.id)
             .await
             .map_err(|_| DiagnosticPlanBuildError::CredentialUnavailable)?;
-    let consumer = app_state
-        .model_diagnostics()
-        .resolve(Utc::now().timestamp_millis())
-        .await?;
-
     let selected_models = select_models(&catalog.models, provider.id, &input)?;
     let hosted_image_host = input
         .host_model_id
@@ -197,14 +179,7 @@ pub(crate) async fn build_plan(
         return Err(DiagnosticPlanBuildError::NoExecutableCases);
     }
 
-    let fingerprint = plan_fingerprint(
-        provider.id,
-        provider.version_id,
-        consumer.api_key.id,
-        consumer.api_key.revision,
-        &input,
-        &items,
-    );
+    let fingerprint = plan_fingerprint(provider.id, provider.version_id, &input, &items);
     if input.intent == DiagnosticIntent::Prepare
         && input.preview_fingerprint.as_deref() != Some(fingerprint.as_str())
     {
@@ -238,8 +213,6 @@ pub(crate) async fn build_plan(
                         hosted_tool_model_version_id: item.hosted_tool_model_version_id,
                         credential_id,
                         credential_updated_at: provider_credential.updated_at,
-                        consumer_api_key_id: consumer.api_key.id,
-                        consumer_api_key_revision: consumer.api_key.revision,
                         api: item.api,
                     })
                     .map_err(|_| DiagnosticPlanBuildError::CredentialSigning)?,
@@ -264,11 +237,6 @@ pub(crate) async fn build_plan(
         fingerprint,
         max_requests,
         involved_images,
-        consumer: DiagnosticPlanConsumer {
-            api_key_id: consumer.api_key.id,
-            name: consumer.api_key.name,
-            key_mask: consumer.api_key.key_mask,
-        },
         items,
     })
 }
@@ -703,16 +671,13 @@ fn model_capabilities(model: &CacheModel) -> ModelCapabilitySet {
 fn plan_fingerprint(
     provider_id: i64,
     provider_version_id: i64,
-    consumer_api_key_id: i64,
-    consumer_api_key_revision: i64,
     input: &DiagnosticPlanInput,
     items: &[DiagnosticPlanItem],
 ) -> String {
     let value = serde_json::json!({
         "provider_id":provider_id,
         "provider_version_id":provider_version_id,
-        "consumer_api_key_id":consumer_api_key_id,
-        "consumer_api_key_revision":consumer_api_key_revision,
+        "manager_id":input.manager_id,
         "entry_kind":input.entry_kind,
         "model_id":input.model_id,
         "provider_credential_id":input.provider_credential_id,
@@ -824,9 +789,9 @@ mod tests {
             Some(BTreeSet::from([DiagnosticCaseId::EmbeddingBasic]))
         );
 
-        let original = plan_fingerprint(2, 20, 6, 0, &input, &[]);
+        let original = plan_fingerprint(2, 20, &input, &[]);
         input.api_case_selections[1].case_ids = vec![DiagnosticCaseId::RerankBasic];
-        assert_ne!(original, plan_fingerprint(2, 20, 6, 0, &input, &[]));
+        assert_ne!(original, plan_fingerprint(2, 20, &input, &[]));
     }
 
     #[test]
@@ -855,8 +820,8 @@ mod tests {
     #[test]
     fn hosted_tool_version_is_bound_into_the_preview_fingerprint() {
         let input = fingerprint_input();
-        let original = plan_fingerprint(2, 20, 6, 0, &input, &[hosted_tool_item(30)]);
-        let changed = plan_fingerprint(2, 20, 6, 0, &input, &[hosted_tool_item(31)]);
+        let original = plan_fingerprint(2, 20, &input, &[hosted_tool_item(30)]);
+        let changed = plan_fingerprint(2, 20, &input, &[hosted_tool_item(31)]);
 
         assert_ne!(original, changed);
     }

@@ -159,7 +159,7 @@ pub async fn run(scenario: Scenario) {
         cyder_api::service::id_generator::install_process_id_generator(generator.clone()).is_ok()
     );
     let url = db_path.to_string_lossy().into_owned();
-    drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+    drop(StartupDatabaseConnection::establish_for_test(&url, Duration::from_secs(5)).unwrap());
     let database = Arc::new(
         DatabaseRuntime::connect(&url, 2, DatabaseIoConfig::default(), generator.clone())
             .await
@@ -408,7 +408,6 @@ pub async fn run(scenario: Scenario) {
                 &state,
                 &database,
                 &url,
-                &admin,
                 manager,
                 user,
                 accounts[1].0,

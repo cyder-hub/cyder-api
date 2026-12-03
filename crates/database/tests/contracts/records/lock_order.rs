@@ -115,8 +115,8 @@ async fn requests(db: &TestDatabase) -> [TerminalRequestInput; 2] {
         graph.record.requested_model_name = Some(format!("lock-model-{primary_model}"));
         if other {
             graph.record.user_id = FactId::try_new(8).unwrap();
-            graph.record.api_key_id = FactId::try_new(60).unwrap();
-            graph.record.api_key_credential_id = FactId::try_new(62).unwrap();
+            graph.record.api_key_id = Some(FactId::try_new(60).unwrap());
+            graph.record.api_key_credential_id = Some(FactId::try_new(62).unwrap());
         }
         fixture::rated_input(graph, usage, Some(pricing))
     };

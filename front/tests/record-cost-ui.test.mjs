@@ -22,7 +22,7 @@ test("current request projection exposes primary facts, multiple tools and reque
   assert.match(saved, /image\.spec\.dimensions/);
   assert.match(table, /requestMoney\(record, props\.moneyMetric\)/);
   assert.doesNotMatch(table, /record\.upstream_reported_model/);
-  assert.match(table, /record\.user_name/);
+  assert.match(table, /recordOwner\(record\)\.name/);
   assert.match(table, /known_cache_read_input_tokens/);
   assert.match(table, /usageItems\(record\)/);
   assert.match(table, /timingSummary\(record\)/);

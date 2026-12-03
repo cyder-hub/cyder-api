@@ -152,7 +152,17 @@ impl Fixture {
             assert_eq!(backend, "sqlite");
             None
         };
+        let early = anchor - 30 * 86400000;
+        let initialize_fx = |url| {
+            cyder_database::startup::StartupDatabaseConnection::establish_for_test_at(
+                url,
+                DatabaseIoConfig::default().sqlite_busy_timeout(),
+                early - 1,
+            )
+            .unwrap();
+        };
         let database = if let Some(p) = &postgres {
+            initialize_fx(p.url());
             TestDatabase::new_postgres_with_config(p.url(), 8, DatabaseIoConfig::default()).await
         } else {
             let data = cyder_api::config::paths::ConfigPaths::current()
@@ -168,11 +178,11 @@ impl Fixture {
                 .join("benchmark.sqlite")
                 .to_string_lossy()
                 .into_owned();
+            initialize_fx(&path);
             TestDatabase::from_existing_sqlite(directory, path, 8, DatabaseIoConfig::default())
                 .await
         };
         let ids = database.runtime().id_generator().clone();
-        let early = anchor - 30 * 86400000;
         use argon2::{
             Algorithm, Argon2, Params, PasswordHasher, Version, password_hash::SaltString,
         };

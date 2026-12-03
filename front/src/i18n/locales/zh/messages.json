@@ -1142,7 +1142,7 @@
       "loading": "正在加载汇率来源状态...",
       "loadFailed": "加载汇率来源状态失败：{error}",
       "mode": "模式",
-      "provider": "Provider",
+      "provider": "汇率来源",
       "lastSuccess": "本进程最近成功",
       "age": "服务端报告时效",
       "providerDate": "Provider 日期",
@@ -1222,7 +1222,7 @@
     },
     "facts": {
       "title": "不可变汇率事实",
-      "description": "按生效时间降序查看人工与ECB的只读汇率事实。",
+      "description": "按生效时间降序查看已保存的汇率。",
       "empty": "尚未记录汇率事实。",
       "loadFailed": "加载汇率事实失败：{error}",
       "loadMore": "加载更早事实",
@@ -1267,7 +1267,8 @@
     },
     "sources": {
       "ECB": "欧洲央行（ECB）",
-      "MANUAL": "人工录入"
+      "MANUAL": "人工录入",
+      "PRESET": "系统预置"
     }
   },
   "providerRuntimePage": {
@@ -1817,29 +1818,6 @@
   "settingsPage": {
     "title": "设置",
     "back": "返回管理控制台",
-    "modelDiagnostics": {
-      "readOnly": "仅管理员可修改这个共用诊断身份。",
-      "title": "模型检测",
-      "description": "选择正式诊断使用的真实 API Key。请求遵循其所属用户的模型访问、共享准入限制和钱包策略。",
-      "consumerKey": "检测消费 API Key",
-      "selectPlaceholder": "选择 API Key",
-      "unconfigured": "未配置",
-      "selectedUnavailable": "已保存选择：{key}",
-      "missing": "已保存的 API Key 已不存在，请清除或选择另一个可用 Key。",
-      "reload": "重新加载当前设置",
-      "saved": "检测消费身份已保存",
-      "loadFailed": "无法加载检测设置",
-      "saveFailed": "无法保存检测设置",
-      "savedReadbackFailed": "检测设置已保存，但无法读回。请刷新后再修改。",
-      "conflict": "设置已在其他会话中变更。已加载当前修订，请确认后重新保存。",
-      "availability": {
-        "UNCONFIGURED": "未配置",
-        "AVAILABLE": "可用",
-        "DISABLED": "已禁用",
-        "EXPIRED": "已过期",
-        "MISSING": "已删除"
-      }
-    },
     "costAnalysis": {
       "title": "成本分析"
     },
@@ -1941,6 +1919,8 @@
       "operation": "操作类型",
       "outcome": "结果",
       "user": "用户",
+      "diagnosticActor": "检测发起人",
+      "recordedConsumer": "历史消费用户",
       "usage": "用量",
       "cacheRate": "缓存率",
       "cost": "计价金额",
@@ -4160,7 +4140,6 @@
       "completeSelections": "补齐必需选择后可预览本次检测。",
       "maxRequests": "最多请求数",
       "images": "涉及图片数",
-      "consumer": "消费 API Key",
       "start": "开始检测",
       "api": "API",
       "apis": "上游 API",
@@ -4202,7 +4181,19 @@
       "requestStatuses": "请求终态",
       "assertionStatus": "诊断断言",
       "persistenceStatuses": "证据持久化",
-      "billingConfirmation": "计费证据",
+      "wallet": "钱包",
+      "costStatus": {
+        "NOT_APPLICABLE": "不适用",
+        "NOT_BILLABLE": "未计费",
+        "COMPLETE": "完整",
+        "PARTIAL": "部分计价",
+        "UNKNOWN": "未知"
+      },
+      "costExemption": {
+        "COST_DISABLED": "模型未开启成本",
+        "NO_EFFECTIVE_RATE_CARD": "无生效价卡"
+      },
+      "billingConfirmation": "证据入库",
       "confirmed": "已确认",
       "unconfirmed": "未确认",
       "assertion": {
@@ -4289,7 +4280,7 @@
         "UNKNOWN": "未知"
       },
       "billing": {
-        "CONFIRMED": "已确认",
+        "CONFIRMED": "已入库",
         "UNCONFIRMED": "未确认",
         "UNKNOWN": "未知"
       },
@@ -6400,6 +6391,7 @@
     }
   },
   "recordMoneyLabels": {
+    "notApplicableAmount": "不适用",
     "money": {
       "valuation": "计价",
       "cost": "成本",
@@ -6485,6 +6477,7 @@
       "INVALID_RULES": "规则无效",
       "CONFLICT": "规则冲突"
     },
+    "savedFx": "采用的 {pair} 汇率",
     "fxOverflow": "{use}换算超出范围",
     "fxUses": {
       "TOOL_TO_PRICING": "工具计价",

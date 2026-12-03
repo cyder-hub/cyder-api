@@ -111,6 +111,7 @@ fn frozen(
     let components = vec![ComponentPricing {
         identity: component.identity,
         profile: component.profile,
+        diagnostic: false,
         pricing: ComponentPrice::Ready(FrozenValuationPrice {
             rate_card: card,
             adjustment: None,

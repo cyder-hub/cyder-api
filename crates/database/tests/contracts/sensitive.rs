@@ -440,7 +440,7 @@ fn table_count(database: &TestDatabase, table: &str) -> i64 {
 fn start(
     database: &TestDatabase,
 ) -> Result<cyder_database::startup::StartupDatabaseConnection, String> {
-    cyder_database::startup::StartupDatabaseConnection::establish(
+    cyder_database::startup::StartupDatabaseConnection::establish_for_test(
         database.database_url(),
         std::time::Duration::from_secs(5),
     )

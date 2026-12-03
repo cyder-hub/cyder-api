@@ -22,8 +22,8 @@ async fn write(
     let mut graph = value.terminal().input().clone();
     if owner {
         graph.record.user_id = FactId::try_new(8).unwrap();
-        graph.record.api_key_id = FactId::try_new(60).unwrap();
-        graph.record.api_key_credential_id = FactId::try_new(62).unwrap();
+        graph.record.api_key_id = Some(FactId::try_new(60).unwrap());
+        graph.record.api_key_credential_id = Some(FactId::try_new(62).unwrap());
     }
     if direct {
         graph.record.requested_model_name = Some("openai/gpt-4o-mini-fast".into());
@@ -392,7 +392,10 @@ async fn pagination(db: TestDatabase) {
             .get(),
         9_007_199_254_740_999
     );
-    assert_eq!(detail.summary.display.api_key_mask, "synthetic-key");
+    assert_eq!(
+        detail.summary.display.api_key_mask.as_deref(),
+        Some("synthetic-key")
+    );
     let rotated = cyder_database::user::UserKeyRepository::rotate_credential_for_user(
         &db,
         7,
@@ -409,11 +412,15 @@ async fn pagination(db: TestDatabase) {
         .await
         .unwrap();
     assert_eq!(
-        historical.display.api_key_mask, "synthetic-key",
+        historical.display.api_key_mask.as_deref(),
+        Some("synthetic-key"),
         "the actual old credential generation stays visible after rotation"
     );
-    assert_eq!(historical.display.api_key_name, "Renamed key");
-    assert_eq!(historical.record.api_key_credential_id, 52);
+    assert_eq!(
+        historical.display.api_key_name.as_deref(),
+        Some("Renamed key")
+    );
+    assert_eq!(historical.record.api_key_credential_id, Some(52));
     db.runtime().close_and_drain().await;
 }
 

@@ -21,13 +21,13 @@ pub enum UserOperation {
     /// Entry permission; every returned operation still uses its business scope.
     OperationAuditRead,
     DiagnosticsExecute,
-    DiagnosticsSettingsRead,
     SecretReveal,
     UserManagement,
     UserRoleChange,
     UserTotpClear,
     WalletManagement,
     KeyPolicyManagement,
+    /// Historical diagnostic settings audit records use the original admin scope.
     DiagnosticsSettingsWrite,
     SystemGovernance,
     /// An entry not assigned a product permission cannot grant authority.
@@ -47,7 +47,6 @@ impl UserRole {
             | OperationsRead
             | OperationAuditRead
             | DiagnosticsExecute
-            | DiagnosticsSettingsRead
             | SecretReveal => self.can_enter_management(),
             UserManagement
             | UserRoleChange

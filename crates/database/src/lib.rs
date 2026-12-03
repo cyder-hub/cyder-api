@@ -26,7 +26,6 @@ pub mod current_rows;
 pub mod error;
 pub mod fx_rate;
 pub mod logical_public_name;
-pub mod model_diagnostics;
 pub mod operation_audit;
 pub mod pricing_schedule;
 pub mod provider;

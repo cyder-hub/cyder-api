@@ -52,7 +52,7 @@ pub(in crate::statistics) fn sql(
         StatisticsOperationsOptionKind::User => observed(
             "r.user_id",
             "u.nickname",
-            "JOIN users u ON u.id=r.user_id",
+            "JOIN users u ON u.id=r.user_id JOIN api_key k ON k.id=r.api_key_id AND k.user_id=u.id",
             "",
         ),
         StatisticsOperationsOptionKind::Key => observed(

@@ -10,7 +10,6 @@ import IdentityMenu from "@/components/account/IdentityMenu.vue";
 import SecurityPage from "@/pages/security/SecurityPage.vue";
 import PortableConfigSettingsSection from "./components/PortableConfigSettingsSection.vue";
 import SettingsFxSection from "./components/SettingsFxSection.vue";
-import SettingsModelDiagnosticsSection from "./components/SettingsModelDiagnosticsSection.vue";
 import SettingsUserKeyPolicySection from "./components/SettingsUserKeyPolicySection.vue";
 import SettingsPerformanceLogsSection from "./components/SettingsPerformanceLogsSection.vue";
 import { useAuthStore } from "@/store/authStore";
@@ -23,7 +22,7 @@ const auth = useAuthStore();
 
 async function revealSection() {
   await nextTick();
-  if (!["#security", "#model-diagnostics", "#user-key-policy", "#fx-rate", "#portable-config", "#performance-logs"].includes(route.hash)) return;
+  if (!["#security", "#user-key-policy", "#fx-rate", "#portable-config", "#performance-logs"].includes(route.hash)) return;
   document.querySelector(route.hash)?.scrollIntoView({ block: "start" });
 }
 
@@ -44,7 +43,6 @@ onMounted(revealSection);
     <main class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto flex w-full max-w-4xl flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
         <SecurityPage v-if="mayPerformUserOperation(auth.subject, 'SELF_TOTP')" />
-        <SettingsModelDiagnosticsSection v-if="mayPerformUserOperation(auth.subject, 'DIAGNOSTICS_SETTINGS_READ')" />
         <SettingsUserKeyPolicySection v-if="mayPerformUserOperation(auth.subject, 'KEY_POLICY_MANAGEMENT')" />
         <SettingsFxSection />
         <PortableConfigSettingsSection v-if="mayPerformUserOperation(auth.subject, 'SYSTEM_GOVERNANCE')" />

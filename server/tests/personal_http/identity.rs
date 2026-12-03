@@ -101,7 +101,6 @@ async fn personal_identity_child() {
         }
         if name != "owner_manager" {
             for (method, path, body) in [
-                (Method::GET, "/api/admin/model-diagnostics/settings", None),
                 (
                     Method::POST,
                     "/api/admin/provider/1/diagnostics/plan",

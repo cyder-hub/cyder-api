@@ -6,14 +6,15 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
 };
 use cyder_domain::{
-    credit::wallet::RequestWalletPosting, request_evidence::facts::WalletSettlementStatus,
+    credit::wallet::RequestWalletPosting,
+    request_evidence::facts::{RequestFactOwner, WalletSettlementStatus},
 };
 use diesel::{
     OptionalExtension,
     backend::DieselReserveSpecialization,
     deserialize::FromSql,
     serialize::ToSql,
-    sql_types::{BigInt, Binary, Bool, HasSqlType, Integer, SmallInt, Text},
+    sql_types::{BigInt, Binary, Bool, HasSqlType, Integer, Nullable, SmallInt, Text},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 
@@ -291,7 +292,25 @@ where
     let terminal = input.terminal.input();
     let r = &terminal.record;
     let d = &terminal.data;
-    let sql = "SELECT r.record_id,r.request_id,r.user_id,r.api_key_id,r.api_key_credential_id,r.persisted_at,d.request_record_id AS data_record_id,CAST(d.primary_wallet_amount_picos+COALESCE((SELECT SUM(t.wallet_amount_picos) FROM request_record_tool t WHERE t.request_record_id=r.record_id),0) AS BIGINT) AS wallet_amount_picos,d.wallet_currency_code,CAST(CASE WHEN (d.accounting_flags&2)<>0 OR EXISTS(SELECT 1 FROM request_record_tool t WHERE t.request_record_id=r.record_id AND (t.accounting_flags&2)<>0) THEN 1 ELSE 0 END AS BIGINT) AS wallet_required,(SELECT count(*) FROM credit_transaction c WHERE c.request_record_id=r.record_id AND c.kind='COST_DEBIT') AS debit_count,(SELECT MIN(amount_picos) FROM credit_transaction c WHERE c.request_record_id=r.record_id AND c.kind='COST_DEBIT') AS debit_amount,(SELECT MIN(user_id) FROM credit_transaction c WHERE c.request_record_id=r.record_id AND c.kind='COST_DEBIT') AS debit_user_id FROM request_record r LEFT JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.record_id=$1 OR r.request_id=$2 ORDER BY r.record_id";
+    let diagnostic = matches!(r.owner()?, RequestFactOwner::DiagnosticActor { .. });
+    if diagnostic
+        && (input.sensitive.is_some()
+            || input.wallet_status() != WalletSettlementStatus::NotRequired
+            || input
+                .pricing()
+                .is_some_and(|pricing| pricing.wallet_currency().is_some()))
+    {
+        return Err(TerminalStoreError::InvalidInput);
+    }
+    let api_key = r.api_key_id.map(|id| id.get());
+    let api_key_credential = r.api_key_credential_id.map(|id| id.get());
+    let sql = "SELECT r.record_id,r.request_id,r.user_id,r.api_key_id,r.api_key_credential_id,r.request_source,r.persisted_at,d.request_record_id AS data_record_id,CAST(d.primary_wallet_amount_picos+COALESCE((SELECT SUM(t.wallet_amount_picos) FROM request_record_tool t WHERE t.request_record_id=r.record_id),0) AS BIGINT) AS wallet_amount_picos,d.wallet_currency_code,CAST(CASE WHEN (d.accounting_flags&2)<>0 OR EXISTS(SELECT 1 FROM request_record_tool t WHERE t.request_record_id=r.record_id AND (t.accounting_flags&2)<>0) THEN 1 ELSE 0 END AS BIGINT) AS wallet_required,
+        CASE WHEN r.api_key_id IS NULL THEN
+            COALESCE((d.accounting_flags&6)<>0 OR d.primary_wallet_settlement_status<>'NOT_REQUIRED',FALSE)
+            OR EXISTS(SELECT 1 FROM request_record_tool t WHERE t.request_record_id=r.record_id AND ((t.accounting_flags&6)<>0 OR t.wallet_settlement_status<>'NOT_REQUIRED'))
+            OR EXISTS(SELECT 1 FROM request_sensitive_content_summary s WHERE s.request_record_id=r.record_id)
+        ELSE FALSE END AS diagnostic_consumer_facts,
+        (SELECT count(*) FROM credit_transaction c WHERE c.request_record_id=r.record_id AND c.kind='COST_DEBIT') AS debit_count,(SELECT MIN(amount_picos) FROM credit_transaction c WHERE c.request_record_id=r.record_id AND c.kind='COST_DEBIT') AS debit_amount,(SELECT MIN(user_id) FROM credit_transaction c WHERE c.request_record_id=r.record_id AND c.kind='COST_DEBIT') AS debit_user_id FROM request_record r LEFT JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.record_id=$1 OR r.request_id=$2 ORDER BY r.record_id";
     let existing = diesel::sql_query(sql)
         .bind::<BigInt, _>(r.record_id.get())
         .bind::<Text, _>(r.request_id.as_str())
@@ -305,8 +324,9 @@ where
             return Err(TerminalStoreError::IdempotencyConflict);
         }
         if e.user_id != r.user_id.get()
-            || e.api_key_id != r.api_key_id.get()
-            || e.api_key_credential_id != r.api_key_credential_id.get()
+            || e.api_key_id != api_key
+            || e.api_key_credential_id != api_key_credential
+            || e.request_source != r.request_source.as_str()
         {
             return Err(TerminalStoreError::OwnerMismatch);
         }
@@ -314,6 +334,8 @@ where
             .wallet_amount_picos
             .ok_or(TerminalStoreError::InconsistentRecord)?;
         if e.data_record_id != Some(e.record_id)
+            || (diagnostic
+                && (e.diagnostic_consumer_facts || e.wallet_currency_code.is_some() || amount != 0))
             || e.debit_count != i64::from(amount > 0)
             || (amount > 0
                 && (e.debit_amount != Some(-amount) || e.debit_user_id != Some(e.user_id)))
@@ -340,23 +362,26 @@ where
     }
     input.verify_first_write()?;
     validate_auxiliary(&input)?;
-    if Statement::new("UPDATE users SET revision=revision WHERE id=$1")
-        .bind::<BigInt, _>(r.user_id.get())
-        .execute(&mut *conn)
-        .await?
-        != 1
+    if !diagnostic
+        && Statement::new("UPDATE users SET revision=revision WHERE id=$1")
+            .bind::<BigInt, _>(r.user_id.get())
+            .execute(&mut *conn)
+            .await?
+            != 1
     {
         return Err(TerminalStoreError::OwnerMismatch);
     }
     // A logical version owns its selected physical target. Its current pointer,
     // enabled/deleted state may change after admission and is not reselected.
-    let owner=Statement::new("SELECT k.id FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id WHERE k.id=$1 AND k.user_id=$2 AND c.id=$3 AND ($4 IS NULL OR EXISTS (SELECT 1 FROM logical_model_version l WHERE l.id=$4 AND l.logical_model_id=$5 AND ($6 IS NULL OR l.target_model_id=$6)))")
-        .bind::<BigInt,_>(r.api_key_id.get()).bind::<BigInt,_>(r.user_id.get()).bind::<BigInt,_>(r.api_key_credential_id.get())
-        .bind::<diesel::sql_types::Nullable<BigInt>,_>(r.logical_model_version_id.map(|id|id.get()))
-        .bind::<diesel::sql_types::Nullable<BigInt>,_>(r.logical_model_id.map(|id|id.get()))
-        .bind::<diesel::sql_types::Nullable<BigInt>,_>(r.model_id.map(|id|id.get()))
+    let owner=Statement::new("SELECT u.id FROM users u WHERE u.id=$1
+        AND ($2 IS NULL OR EXISTS (SELECT 1 FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id WHERE k.id=$2 AND k.user_id=u.id AND c.id=$3))
+        AND ($4 IS NULL OR EXISTS (SELECT 1 FROM logical_model_version l WHERE l.id=$4 AND l.logical_model_id=$5 AND ($6 IS NULL OR l.target_model_id=$6)))")
+        .bind::<BigInt,_>(r.user_id.get()).bind::<Nullable<BigInt>,_>(api_key).bind::<Nullable<BigInt>,_>(api_key_credential)
+        .bind::<Nullable<BigInt>,_>(r.logical_model_version_id.map(|id|id.get()))
+        .bind::<Nullable<BigInt>,_>(r.logical_model_id.map(|id|id.get()))
+        .bind::<Nullable<BigInt>,_>(r.model_id.map(|id|id.get()))
         .get_result::<IdRow>(&mut *conn).await.optional()?;
-    if owner.is_none_or(|owner| owner.id != r.api_key_id.get()) {
+    if owner.is_none_or(|owner| owner.id != r.user_id.get()) {
         return Err(TerminalStoreError::OwnerMismatch);
     }
     let current_wallet = if input.wallet_status() != WalletSettlementStatus::NotRequired {

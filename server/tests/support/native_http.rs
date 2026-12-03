@@ -114,7 +114,7 @@ pub async fn application() -> (Arc<DatabaseRuntime>, Arc<AppState>, Router) {
         "native HTTP child owns one process ID generator"
     );
     let db_url = db_path.to_string_lossy().into_owned();
-    StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)).unwrap();
+    StartupDatabaseConnection::establish_for_test(&db_url, Duration::from_secs(5)).unwrap();
     let database = Arc::new(
         DatabaseRuntime::connect(
             &db_url,

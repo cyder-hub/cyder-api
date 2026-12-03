@@ -52,12 +52,13 @@ impl RequestQueryRepository {
                         SELECT 'PHYSICAL' AS kind,r.model_id AS id,mv.public_name AS name,p.id AS provider_id,p.name AS provider_name
                         FROM request_record r JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id AND mv.provider_id=r.provider_id
                         JOIN provider p ON p.id=r.provider_id
-                        WHERE r.user_id=$1 AND (LOWER(mv.public_name) LIKE '%' || LOWER($2) || '%' OR LOWER(p.name) LIKE '%' || LOWER($2) || '%')
+                        WHERE r.user_id=$1 AND r.request_source='STANDARD'
+                          AND (LOWER(mv.public_name) LIKE '%' || LOWER($2) || '%' OR LOWER(p.name) LIKE '%' || LOWER($2) || '%')
                         GROUP BY r.model_id,mv.public_name,p.id,p.name
                         UNION ALL
                         SELECT 'LOGICAL' AS kind,r.logical_model_id AS id,lv.public_name AS name,CAST(NULL AS BIGINT) AS provider_id,NULL AS provider_name
                         FROM request_record r JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id
-                        WHERE r.user_id=$1 AND LOWER(lv.public_name) LIKE '%' || LOWER($2) || '%'
+                        WHERE r.user_id=$1 AND r.request_source='STANDARD' AND LOWER(lv.public_name) LIKE '%' || LOWER($2) || '%'
                         GROUP BY r.logical_model_id,lv.public_name
                     )";
                     crate::runtime::query_read::QueryReadScope::check_current(&budget)?;

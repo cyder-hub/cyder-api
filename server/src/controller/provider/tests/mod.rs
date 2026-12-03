@@ -15,7 +15,7 @@ async fn delete_provider_handler_removes_provider_from_manager_list() {
 
     let database = TestDatabase::new_sqlite_default("provider-delete-handler.sqlite").await;
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             database.database_url(),
             std::time::Duration::from_secs(5),
         )

@@ -32,7 +32,6 @@
               <div><p class="text-xs text-gray-500">{{ $t("providerEditPage.diagnostics.maxRequests") }}</p><p class="mt-1 font-semibold">{{ preview.max_requests }}</p></div>
               <div><p class="text-xs text-gray-500">{{ $t("providerEditPage.diagnostics.images") }}</p><p class="mt-1 font-semibold">{{ preview.involved_images }}</p></div>
             </div>
-            <p class="mt-3 text-xs text-gray-600">{{ $t("providerEditPage.diagnostics.consumer") }}: {{ preview.consumer.name }} · {{ preview.consumer.key_mask }}</p>
             <ul v-if="excludedItems.length" class="mt-3 space-y-1 text-xs text-amber-700">
               <li v-for="item in excludedItems" :key="`${item.model_id}:${item.case_id}`">{{ item.model_name }}: {{ item.exclusion_reason }}</li>
             </ul>

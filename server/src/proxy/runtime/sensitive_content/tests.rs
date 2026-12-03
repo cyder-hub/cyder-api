@@ -18,7 +18,7 @@ impl Fixture {
     async fn new(name: &str) -> Self {
         let db = TestDatabase::new_sqlite_default(name).await;
         drop(
-            cyder_database::startup::StartupDatabaseConnection::establish(
+            cyder_database::startup::StartupDatabaseConnection::establish_for_test(
                 db.database_url(),
                 Duration::from_secs(5),
             )

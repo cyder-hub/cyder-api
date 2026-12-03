@@ -132,7 +132,7 @@ pub(super) async fn execute_models_operation(
 ) -> Result<Response<Body>, ProxyError> {
     let request_lease = admit_api_key_request(&app_state, &api_key).await?;
     let mut request_lease = super::runtime::user_lease::UserRequestLeaseFinalizer::new(
-        request_lease,
+        Some(request_lease),
         request_context.observation(),
     );
     #[cfg(test)]

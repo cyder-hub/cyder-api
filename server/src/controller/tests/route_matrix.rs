@@ -50,7 +50,7 @@ async fn fixed_root_matrix_separates_web_proxy_metrics_and_static_files() {
         .join("route-matrix.sqlite")
         .to_string_lossy()
         .into_owned();
-    StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)).unwrap();
+    StartupDatabaseConnection::establish_for_test(&db_url, Duration::from_secs(5)).unwrap();
     let database =
         TestDatabase::from_existing_sqlite(temporary, db_url, 5, DatabaseIoConfig::default()).await;
     let state = Arc::new(AppState::new_for_test(database.clone()).await);

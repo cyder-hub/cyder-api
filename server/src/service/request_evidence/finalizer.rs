@@ -92,7 +92,7 @@ impl FrozenRequestEvidence {
                 sensitive_content_summary,
             )?;
             if let Some(completion) = completion.as_mut() {
-                completion.set_terminal(&input.terminal());
+                completion.set_terminal(&input);
             }
             process_metrics.record_terminal(&input.terminal(), &diagnostic_events);
             #[cfg(test)]

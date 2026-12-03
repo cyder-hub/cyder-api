@@ -2111,7 +2111,7 @@
       "type": "bigint",
       "table": "request_record",
       "default": null,
-      "not_null": true,
+      "not_null": false,
       "position": 5,
       "collation": null
     },
@@ -2120,7 +2120,7 @@
       "type": "bigint",
       "table": "request_record",
       "default": null,
-      "not_null": true,
+      "not_null": false,
       "position": 6,
       "collation": null
     },
@@ -4304,7 +4304,7 @@
     },
     {
       "name": "check_sensitive_summary_matches_record",
-      "definition": "CREATE OR REPLACE FUNCTION public.check_sensitive_summary_matches_record()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n    IF NOT EXISTS (\n        SELECT 1 FROM request_record r WHERE r.record_id = NEW.request_record_id\n        AND r.request_id = NEW.summary_payload::jsonb->>'request_id'\n        AND r.user_id = (NEW.summary_payload::jsonb->>'user_id')::bigint\n    ) THEN\n        RAISE EXCEPTION 'sensitive summary does not match request ownership';\n    END IF;\n    RETURN NEW;\nEND;\n$function$\n"
+      "definition": "CREATE OR REPLACE FUNCTION public.check_sensitive_summary_matches_record()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n    IF NOT EXISTS (\n        SELECT 1 FROM request_record r WHERE r.record_id = NEW.request_record_id\n        AND r.api_key_id IS NOT NULL\n        AND r.request_id = NEW.summary_payload::jsonb->>'request_id'\n        AND r.user_id = (NEW.summary_payload::jsonb->>'user_id')::bigint\n    ) THEN\n        RAISE EXCEPTION 'sensitive summary does not match request ownership';\n    END IF;\n    RETURN NEW;\nEND;\n$function$\n"
     },
     {
       "name": "date_text_valid",
@@ -4328,7 +4328,7 @@
     },
     {
       "name": "guard_credit_transaction_source_owner",
-      "definition": "CREATE OR REPLACE FUNCTION public.guard_credit_transaction_source_owner()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n IF (NEW.adjustment_operation_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM credit_adjustment_receipt r WHERE r.operation_id=NEW.adjustment_operation_id AND r.user_id=NEW.user_id AND ((NEW.kind='MANUAL_ADD' AND r.operation='ADD' AND NEW.amount_picos=r.requested_amount_picos) OR (NEW.kind='MANUAL_DEDUCT' AND r.operation='DEDUCT' AND NEW.amount_picos=-r.requested_amount_picos) OR (NEW.kind='MANUAL_SET' AND r.operation='SET_TO'))))\n OR (NEW.request_record_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM request_record r WHERE r.record_id=NEW.request_record_id AND r.user_id=NEW.user_id))\n OR (NEW.replenishment_cycle_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM credit_replenishment_cycle c WHERE c.id=NEW.replenishment_cycle_id AND c.user_id=NEW.user_id)) THEN RAISE EXCEPTION 'ledger source owner mismatch'; END IF;\n RETURN NEW;\nEND\n$function$\n"
+      "definition": "CREATE OR REPLACE FUNCTION public.guard_credit_transaction_source_owner()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n IF (NEW.adjustment_operation_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM credit_adjustment_receipt r WHERE r.operation_id=NEW.adjustment_operation_id AND r.user_id=NEW.user_id AND ((NEW.kind='MANUAL_ADD' AND r.operation='ADD' AND NEW.amount_picos=r.requested_amount_picos) OR (NEW.kind='MANUAL_DEDUCT' AND r.operation='DEDUCT' AND NEW.amount_picos=-r.requested_amount_picos) OR (NEW.kind='MANUAL_SET' AND r.operation='SET_TO'))))\n OR (NEW.request_record_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM request_record r WHERE r.record_id=NEW.request_record_id AND r.user_id=NEW.user_id AND r.api_key_id IS NOT NULL))\n OR (NEW.replenishment_cycle_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM credit_replenishment_cycle c WHERE c.id=NEW.replenishment_cycle_id AND c.user_id=NEW.user_id)) THEN RAISE EXCEPTION 'ledger source owner mismatch'; END IF;\n RETURN NEW;\nEND\n$function$\n"
     },
     {
       "name": "guard_logical_capability_insert",
@@ -4420,7 +4420,7 @@
     },
     {
       "name": "system_setting_value_valid",
-      "definition": "CREATE OR REPLACE FUNCTION public.system_setting_value_valid(key text, value text)\n RETURNS boolean\n LANGUAGE plpgsql\n IMMUTABLE STRICT\nAS $function$\nDECLARE node JSONB; amount NUMERIC;\nBEGIN\n node:=value::JSONB;\n IF key='fx.automatic_enabled' THEN RETURN jsonb_typeof(node)='boolean'; END IF;\n IF key IN ('user.default_group_id','diagnostic.consumer_key_id') AND jsonb_typeof(node)='null' THEN RETURN TRUE; END IF;\n IF jsonb_typeof(node)<>'number' OR node::TEXT !~ '^-?[0-9]+$' THEN RETURN FALSE; END IF;\n amount:=(node::TEXT)::NUMERIC;\n RETURN CASE key WHEN 'user.max_keys_per_user' THEN amount BETWEEN 1 AND 2147483647\n WHEN 'user.default_group_id' THEN amount BETWEEN 1 AND 9223372036854775807\n WHEN 'diagnostic.consumer_key_id' THEN amount BETWEEN 1 AND 9223372036854775807 ELSE FALSE END;\nEXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN RETURN FALSE;\nEND\n$function$\n"
+      "definition": "CREATE OR REPLACE FUNCTION public.system_setting_value_valid(key text, value text)\n RETURNS boolean\n LANGUAGE plpgsql\n IMMUTABLE STRICT\nAS $function$\nDECLARE node JSONB; amount NUMERIC;\nBEGIN\n node:=value::JSONB;\n IF key='fx.automatic_enabled' THEN RETURN jsonb_typeof(node)='boolean'; END IF;\n IF key='user.default_group_id' AND jsonb_typeof(node)='null' THEN RETURN TRUE; END IF;\n IF jsonb_typeof(node)<>'number' OR node::TEXT !~ '^-?[0-9]+$' THEN RETURN FALSE; END IF;\n amount:=(node::TEXT)::NUMERIC;\n RETURN CASE key WHEN 'user.max_keys_per_user' THEN amount BETWEEN 1 AND 2147483647\n WHEN 'user.default_group_id' THEN amount BETWEEN 1 AND 9223372036854775807 ELSE FALSE END;\nEXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN RETURN FALSE;\nEND\n$function$\n"
     },
     {
       "name": "validate_billing_binding_scene",
@@ -5141,7 +5141,7 @@
       "deferred": false,
       "validated": true,
       "deferrable": false,
-      "definition": "CHECK ((((source = 'ECB'::text) AND (provider_date IS NOT NULL) AND (manual_reason IS NULL)) OR ((source = 'MANUAL'::text) AND (provider_date IS NULL))))"
+      "definition": "CHECK ((((source = 'ECB'::text) AND (provider_date IS NOT NULL) AND (manual_reason IS NULL)) OR ((source = 'MANUAL'::text) AND (provider_date IS NULL)) OR ((source = 'PRESET'::text) AND (provider_date IS NULL) AND (manual_reason IS NULL))))"
     },
     {
       "name": "fx_rate_fact_effective_at_check",
@@ -6719,6 +6719,15 @@
       "definition": "CHECK ((((model_id IS NULL) AND (provider_credential_id IS NULL) AND (api_id IS NULL)) OR (provider_id IS NOT NULL)))"
     },
     {
+      "name": "request_record_consumer_identity_check",
+      "type": "c",
+      "table": "request_record",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "CHECK ((((api_key_id IS NOT NULL) AND (api_key_credential_id IS NOT NULL)) OR ((request_source = 'ADMIN_DIAGNOSTIC'::text) AND (api_key_id IS NULL) AND (api_key_credential_id IS NULL))))"
+    },
+    {
       "name": "request_record_data_fkey",
       "type": "f",
       "table": "request_record",
@@ -7931,7 +7940,7 @@
       "deferred": false,
       "validated": true,
       "deferrable": false,
-      "definition": "CHECK ((setting_key = ANY (ARRAY['user.max_keys_per_user'::text, 'user.default_group_id'::text, 'fx.automatic_enabled'::text, 'diagnostic.consumer_key_id'::text])))"
+      "definition": "CHECK ((setting_key = ANY (ARRAY['user.max_keys_per_user'::text, 'user.default_group_id'::text, 'fx.automatic_enabled'::text])))"
     },
     {
       "name": "system_setting_updated_at_check",

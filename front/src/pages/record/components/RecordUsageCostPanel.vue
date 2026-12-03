@@ -6,20 +6,34 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { RequestRecordDetail } from "@/services/types";
+import { formatFxRatio, fxSourceLabelKey } from "@/pages/fx-rate/composables/fxRateState";
 import { formatFactorPermille } from "@/pages/rate-card/composables/rateCardNumbers";
-import { requestFinancialPresentation, ownerFinancialPresentation } from "../composables/costPresentation";
+import { isKeylessDiagnostic, requestFinancialPresentation, ownerFinancialPresentation } from "../composables/costPresentation";
 import SavedUsageTable from "./SavedUsageTable.vue";
 const props = defineProps<{ record: RequestRecordDetail }>();
 const { t } = useI18n();
 const money = computed(() => requestFinancialPresentation(props.record));
+const diagnostic = computed(() => isKeylessDiagnostic(props.record));
 const owners = computed(() => {
-  const r=props.record;
-  const primary={key:"primary",title:r.physical_model_name,billing:r.billing,currency:r.primary_pricing_currency_code,
-    status:r.primary_pricing_status,requestCharge:r.billing.request_charge,
-    money:ownerFinancialPresentation({amount_picos:r.primary_amount_picos,wallet_amount_picos:r.primary_wallet_amount_picos,usd_amount_picos:r.primary_usd_amount_picos,pricing_currency_code:r.primary_pricing_currency_code,wallet_currency_code:r.wallet_currency_code,accounting_flags:r.accounting_flags})};
-  return [primary,...r.tools.map(tool=>({key:"tool-"+tool.tool_ordinal,title:tool.model_name??tool.tool_kind,billing:tool.billing,
-    currency:tool.pricing_currency_code,status:tool.pricing_status,requestCharge:tool.billing.request_charge,
-    money:ownerFinancialPresentation({...tool,wallet_currency_code:r.wallet_currency_code})}))];
+  const r = props.record;
+  const reasons = new Map(r.diagnostic_cost_exemptions.map(item => [item.tool_ordinal, item.reason]));
+  const primary = {
+    key: "primary", title: r.physical_model_name, billing: r.billing,
+    currency: r.primary_pricing_currency_code, status: r.primary_pricing_status,
+    requestCharge: r.billing.request_charge, exemption: reasons.get(null),
+    money: ownerFinancialPresentation({
+      amount_picos: r.primary_amount_picos, wallet_amount_picos: r.primary_wallet_amount_picos,
+      usd_amount_picos: r.primary_usd_amount_picos, pricing_currency_code: r.primary_pricing_currency_code,
+      wallet_currency_code: r.wallet_currency_code, accounting_flags: r.accounting_flags,
+    }, diagnostic.value ? r.primary_cost_status : undefined),
+  };
+  return [primary, ...r.tools.map(tool => ({
+    key: "tool-" + tool.tool_ordinal, title: tool.model_name ?? tool.tool_kind,
+    billing: tool.billing, currency: tool.pricing_currency_code, status: tool.pricing_status,
+    requestCharge: tool.billing.request_charge, exemption: reasons.get(tool.tool_ordinal),
+    money: ownerFinancialPresentation({ ...tool, wallet_currency_code: r.wallet_currency_code },
+      diagnostic.value ? tool.cost_status : undefined),
+  }))];
 });
 </script>
 
@@ -41,7 +55,8 @@ const owners = computed(() => {
         </div>
         <div class="flex flex-wrap items-baseline gap-x-2">
           <dd class="break-all font-mono text-sm font-semibold text-gray-900 tabular-nums">
-            {{ value.amount ?? t('recordMoneyLabels.unknownAmount') }}
+            {{ value.amount ?? t(diagnostic && (key === 'wallet' || value.status === 'NOT_BILLABLE')
+              ? 'recordMoneyLabels.notApplicableAmount' : 'recordMoneyLabels.unknownAmount') }}
           </dd>
           <dd v-if="value.usd" class="font-mono text-[11px] text-gray-400 tabular-nums">
             {{ value.usd }}
@@ -87,17 +102,23 @@ const owners = computed(() => {
         </div>
       </div>
 
+      <p v-if="owner.exemption" class="text-xs text-gray-600" data-diagnostic-cost-exemption>
+        {{ t('providerEditPage.diagnostics.costExemption.' + owner.exemption) }}
+      </p>
+
       <!-- Show per-owner money strip only when there are multiple owners (avoids duplicating the single-owner summary strip above) -->
       <dl
-        v-if="owners.length > 1"
+        v-if="owners.length > 1 && Object.values(owner.money).some(value => value !== null)"
         class="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-md bg-gray-50/70 px-2.5 py-1.5 text-xs"
         data-owner-money
       >
-        <div v-for="(value, key) in owner.money" :key="key" class="flex items-baseline gap-1.5">
-          <dt class="text-[11px] text-gray-500">{{ t(`recordMoneyLabels.money.${key}`) }}</dt>
-          <dd class="font-mono font-medium text-gray-900 tabular-nums">{{ value.amount }}</dd>
-          <dd v-if="value.usd" class="font-mono text-[10px] text-gray-400 tabular-nums">{{ value.usd }}</dd>
-        </div>
+        <template v-for="(value, key) in owner.money" :key="key">
+          <div v-if="value" class="flex items-baseline gap-1.5">
+            <dt class="text-[11px] text-gray-500">{{ t('recordMoneyLabels.money.' + key) }}</dt>
+            <dd class="font-mono font-medium text-gray-900 tabular-nums">{{ value.amount }}</dd>
+            <dd v-if="value.usd" class="font-mono text-[10px] text-gray-400 tabular-nums">{{ value.usd }}</dd>
+          </div>
+        </template>
       </dl>
 
       <SavedUsageTable :owner="owner.billing" :request-charge="owner.requestCharge" :currency="owner.currency" />
@@ -106,6 +127,14 @@ const owners = computed(() => {
         <li v-for="(issue, index) in owner.billing.issues" :key="index">{{ t(`recordMoneyLabels.issues.${issue.code}`) }}</li>
       </ul>
     </section>
+
+    <dl v-if="record.fx_facts.length" class="flex flex-col gap-1 text-xs">
+      <div v-for="fx in record.fx_facts" :key="fx.fx_rate_fact_id" class="flex flex-wrap items-baseline gap-x-2">
+        <dt class="text-gray-500">{{ t('recordMoneyLabels.savedFx', { pair: 'USD/CNY' }) }}</dt>
+        <dd class="font-mono tabular-nums">{{ formatFxRatio(fx.rate_numerator, fx.rate_denominator) }}</dd>
+        <dd class="text-gray-500">{{ t(fxSourceLabelKey(fx.source)) }}</dd>
+      </div>
+    </dl>
 
     <template v-for="fx in record.billing.fx" :key="fx.fx_rate_fact_id">
       <p v-for="(issue, index) in fx.issues" :key="index" class="rounded-md border border-red-200/80 bg-red-50/60 px-3 py-2 text-xs font-medium text-red-700">

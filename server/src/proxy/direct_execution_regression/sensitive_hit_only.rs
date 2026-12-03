@@ -81,7 +81,10 @@ async fn sensitive_hit_only_real_proxy_none_disabled_zero_excluded_block_and_fai
         let terminal = fixture.committed_terminal(&request).await;
         let record = &terminal.input().record;
         assert_eq!(record.user_id.get(), fixture.downstream_user_id());
-        assert_eq!(record.api_key_id.get(), fixture.downstream_key_id());
+        assert_eq!(
+            record.api_key_id.unwrap().get(),
+            fixture.downstream_key_id()
+        );
         assert_eq!(
             serde_json::to_value(record.status).unwrap(),
             if matches!(case, "block" | "failure") {

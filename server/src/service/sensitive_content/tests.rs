@@ -21,7 +21,7 @@ fn secrets(key: &str) -> Arc<SecretEncryptionService> {
 async fn database(name: &str) -> TestDatabase {
     let db = TestDatabase::new_sqlite_default(name).await;
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             db.database_url(),
             Duration::from_secs(5),
         )

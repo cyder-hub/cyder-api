@@ -233,12 +233,14 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
     fixture
         .make_model_scenes_metered(
             fixture.physical_model_id,
+            "USD",
             &[(BillingScene::Conversation, TOKEN_INPUT_STANDARD, 2)],
         )
         .await;
     fixture
         .make_model_scenes_metered(
             tool_id,
+            "USD",
             &[(BillingScene::HostedImageTool, IMAGE_OUTPUT_FINAL, 7)],
         )
         .await;

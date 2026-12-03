@@ -27,8 +27,7 @@ unknown operations cannot authorize manager. There is no configurable RBAC.
 | Groups/rules/default Group and all memberships | Yes | Yes | No |
 | Global records/statistics/cost, saved Artifact bodies and runtime operations | Yes | Yes | No |
 | Upstream credential plaintext reveal | Own secret_governance approval | Own secret_governance approval | No |
-| Formal diagnostics and reading current consumer setting | Yes | Yes | No |
-| Changing diagnostic consumer Key | Yes | No | No |
+| Formal diagnostics and saved Provider checks | Yes | Yes | No |
 | Account creation/metadata/state, other-User password reset, manager ↔ user conversion and other-User TOTP clear | Yes | No | No |
 | Other-User wallet/plan/shared RPM/concurrency/Key governance and global Key-count policy | Yes | No | No |
 | Performance-log collection settings and export | Yes | No | No |
@@ -36,9 +35,10 @@ unknown operations cannot authorize manager. There is no configurable RBAC.
 Manager membership selection uses `GET /api/admin/user-groups/users` and its
 six-field safe projection. Membership GET/PATCH under `/api/admin/user/{id}/groups`
 does not authorize User details, wallet/limits, credential state or Key options.
-Manager diagnostics read the saved identity and availability without fetching
-User/Key selectors. Formal execution still admits and charges the selected
-Key's owning User; neither manager nor admin bypasses that governance.
+Formal diagnostics bind the verified management User to the saved target and
+upstream credential. The request records that User as initiator, with zero
+wallet debit. The management permission is independent of consumer Group
+access, Key issuance and wallet balance.
 
 Every enabled identity may enroll/replace/disable its own encrypted User-owned
 TOTP binding. Bound identities require TOTP at login and secondary verification;
@@ -117,13 +117,13 @@ and a simultaneous debit are serialized through wallet ownership. There is
 no credit transfer between Users, checkout, payment processing, or end-user
 billing portal.
 
-New terminal requests write/read **immutable request evidence**, binding actual User, subordinate Key and saved Credential ownership. The four immutable core tables have 30/29/28/14 columns and save ordinary owner P/W/U, usage/participation/pricing flags and JSON explanations, with zero/one/many actual tools. The same transaction posts at most one real debit equal to all owner W values. Cost projects P/U only for cost-included owners; wallet projects W/U only for positive W. There is no Key metadata-version identity. Current labels can change while saved Credentials and model versions preserve historical identity. Personal views expose their own actual wallet and permitted pricing, without internal cost or upstream credentials. All statistics aggregate ordinary columns only, with no projection, JSON read, rerating or Manager Key rank panel. Prometheus has no User/Key identity labels.
+Terminal requests write **immutable request evidence**. Ordinary requests bind the actual consumer User, subordinate Key and saved credential. New formal diagnostics bind the management initiator and save a null downstream Key pair. The four core tables have 30/29/28/14 columns and save owner P/W/U, usage/participation/pricing flags and JSON explanations, with zero or more actual tools. The same transaction posts at most one debit equal to all owner W values. Cost projects P/U for cost-included owners. Wallet projects W/U for positive W. Saved credentials and model versions preserve historical identity. Personal records and statistics include only the session User's `STANDARD` requests. The wallet ledger retains that User's historical diagnostic debits without links to diagnostic records. Statistics aggregate ordinary columns. Prometheus has no User/Key identity labels.
 
-A fresh installation has 43 business tables and 386 columns. Its four typed
-settings are initialized with the base; no accounts, Providers, models, Groups,
-Rate Cards or FX are seeded. Initialize the admin through the browser, enter the
-required resources and select an effective USD/CNY fact through FX management.
-Missing FX blocks dispatch in every accounting mode. Wallet balances are read
+A fresh installation has 43 business tables, 386 columns and typed settings for
+FX automation, the default Group and global Key capacity. Initialize
+the admin through the browser, then create the required resources. Startup
+supplies the global `PRESET` rate of 72691/10907 CNY per USD if the FX table
+is empty. Missing effective FX blocks dispatch in every accounting mode. Wallet balances are read
 from the database and updated atomically with posted transactions; there is no
 balance cache or historical balance-reconciliation owner. See
 [deployment](deployment.md), [usage accounting](home-usage-accounting.md) and
@@ -186,10 +186,9 @@ SecretReleased，秘密值不入记录，也不证明客户端收到或人已阅
 个人密码、TOTP、恢复、退出和Key自助均不产生管理操作记录。
 
 正式诊断、Provider检查、发现/预览、普通查询和显式/自动FX网络刷新不记管理日志。
-诊断计划、证明、队列、断言和结果只在内存；实际派发仍产生请求及金融事实。
-唯一持久选择为system_setting diagnostic.consumer_key_id，admin修改、manager读取/
-执行，新安装初始为null/revision0，使用前须选择。设置的1236已提交读回失败回执保留，
-不以操作记录失败改变设置或重放；即时FX刷新仍有原1527业务回执但无审计屏障。
+诊断计划、证明、队列、断言和结果只在内存。实际派发保存管理发起人、上游凭据、用量
+和适用成本，钱包结算为不适用。管理员仍可查看历史诊断设置的审计事实。即时 FX 刷新
+使用既有业务回执。
 
 管理记录仅admin/manager按当前固定业务权限读取，在总数、分页、options和详情
 前过滤；manager成员关联只用最小User选择器，不能据此进入User/Key/钱包详情。

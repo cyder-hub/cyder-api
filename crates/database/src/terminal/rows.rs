@@ -1,6 +1,6 @@
 use diesel::{
     QueryableByName,
-    sql_types::{BigInt, Nullable, Text},
+    sql_types::{BigInt, Bool, Nullable, Text},
 };
 #[derive(QueryableByName)]
 pub(super) struct ExistingRow {
@@ -10,10 +10,12 @@ pub(super) struct ExistingRow {
     pub request_id: String,
     #[diesel(sql_type=BigInt)]
     pub user_id: i64,
-    #[diesel(sql_type=BigInt)]
-    pub api_key_id: i64,
-    #[diesel(sql_type=BigInt)]
-    pub api_key_credential_id: i64,
+    #[diesel(sql_type=Nullable<BigInt>)]
+    pub api_key_id: Option<i64>,
+    #[diesel(sql_type=Nullable<BigInt>)]
+    pub api_key_credential_id: Option<i64>,
+    #[diesel(sql_type=Text)]
+    pub request_source: String,
     #[diesel(sql_type=BigInt)]
     pub persisted_at: i64,
     #[diesel(sql_type=Nullable<BigInt>)]
@@ -24,6 +26,8 @@ pub(super) struct ExistingRow {
     pub wallet_currency_code: Option<String>,
     #[diesel(sql_type=BigInt)]
     pub wallet_required: i64,
+    #[diesel(sql_type=Bool)]
+    pub diagnostic_consumer_facts: bool,
     #[diesel(sql_type=BigInt)]
     pub debit_count: i64,
     #[diesel(sql_type=Nullable<BigInt>)]

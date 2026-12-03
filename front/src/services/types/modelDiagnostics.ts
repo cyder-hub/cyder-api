@@ -1,33 +1,6 @@
 import type { ChannelApiId, ChannelType } from "./providers";
 import type { RequestRecordStatus } from "./records";
 
-export type DiagnosticApiKeyAvailability =
-  | "UNCONFIGURED"
-  | "AVAILABLE"
-  | "DISABLED"
-  | "EXPIRED"
-  | "MISSING";
-
-export interface DiagnosticApiKeyReference {
-  id: number;
-  revision: number;
-  name: string;
-  key_mask: string;
-}
-
-export interface ModelDiagnosticSettings {
-  default_api_key_id: number | null;
-  default_api_key: DiagnosticApiKeyReference | null;
-  availability: DiagnosticApiKeyAvailability;
-  revision: number;
-  updated_at: number;
-}
-
-export interface UpdateModelDiagnosticSettingsPayload {
-  expected_revision: number;
-  default_api_key_id: number | null;
-}
-
 export type DiagnosticEntryKind =
   | "MODEL_QUICK"
   | "ALL_MODELS"
@@ -76,11 +49,6 @@ export interface ModelDiagnosticPlan {
   fingerprint: string;
   max_requests: number;
   involved_images: number;
-  consumer: {
-    api_key_id: number;
-    name: string;
-    key_mask: string;
-  };
   items: ModelDiagnosticPlanItem[];
 }
 
@@ -88,6 +56,9 @@ export interface ModelDiagnosticKnownCost {
   currency: string;
   amount_picos: string;
 }
+
+export type DiagnosticCostStatus = "NOT_APPLICABLE" | "NOT_BILLABLE" | "COMPLETE" | "PARTIAL" | "UNKNOWN";
+export type DiagnosticCostExemption = "COST_DISABLED" | "NO_EFFECTIVE_RATE_CARD";
 
 export interface ModelDiagnosticCaseResult {
   status: DiagnosticExecutionStatus;
@@ -97,6 +68,8 @@ export interface ModelDiagnosticCaseResult {
   persistence_statuses: Array<"INSERTED" | "ALREADY_PERSISTED" | "FAILED" | "UNAVAILABLE">;
   billing_confirmed: boolean;
   known_costs: ModelDiagnosticKnownCost[];
+  cost_status: DiagnosticCostStatus;
+  cost_exemptions: DiagnosticCostExemption[];
   unknown_cost_request_count: number;
   component_count: number;
   input_tokens: number | null;

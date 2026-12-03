@@ -2,7 +2,9 @@ openapi: "3.1.0"
 info:
   title: "Cyder Management Statistics Blocks"
   version: "1.0.0-native24"
-  description: "Read-only native ordinary facts. Each block owns one independent transaction on the shared two-active/128-accepted read executor with the startup query budget (default 300 seconds). No cross-block MVCC promise, result cache or JSON payload reads. Counts and money are exact decimal strings; picos are 10^-12. Each original currency amount retains its separately saved USD share. Wallet includes only W>0, including W>0/U=0. Current FX never revalues historical facts."
+  description: >-
+    Read-only native ordinary facts. Each block owns one independent transaction on the shared two-active/128-accepted read executor with the startup query budget (default 300 seconds). No cross-block MVCC promise, result cache or JSON payload reads. Counts and money are exact decimal strings; picos are 10^-12. Each original currency amount retains its separately saved USD share. Wallet includes only W>0, including W>0/U=0. Current FX never revalues historical facts.
+    Formal diagnostics contribute saved operational and applicable cost facts. Consumption User and Key projections require saved downstream credentials. An exempt owner contributes no cost and no unknown-cost sample.
 servers:
   -
     url: "/"

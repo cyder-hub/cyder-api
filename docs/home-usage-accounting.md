@@ -11,6 +11,12 @@ database and independent empty storage locations; see [Deployment](deployment.md
 Admin and fixed managers inspect gateway operations. Account/wallet governance
 remains admin-only; every personal page remains bound to its live User session.
 
+Management operational totals include ordinary and formal diagnostic requests.
+Consumer User and Key filters and options require a saved downstream Key. Exact
+consumer filters therefore include matching historical diagnostic rows with a
+real Key. Management record rows identify the diagnostic initiator, using the
+recorded historical consumer when the row predates actor-based execution.
+
 Management Home shows current Provider, physical/Logical Model, Rate Card,
 User/enabled-User and User Group counts, current USD/CNY, today's Request
 summary and retained-history summary. All three monetary views appear together.
@@ -61,7 +67,9 @@ anchors, results or unapplied drafts. See
 
 The three personal entries are Account overview (`/app/account`), Usage analysis
 (`/app/account/statistics`) and Request records (`/app/account/records`). Each
-binds ownership to the live session, for admin, manager and ordinary User alike.
+binds ownership to the live session and includes only `STANDARD`, for admin,
+manager and ordinary User alike. This predicate applies to filters, options,
+totals, ranks and detail lookup.
 
 Account overview reads `GET /api/me/overview`, `GET /api/me/statistics/today` and
 `GET /api/me/statistics/lifetime` independently. Account/credit and today's four
@@ -168,6 +176,9 @@ pending projection/FX work or authorize an automatic later debit. Aggregates
 sum exact picos with checked wide integers; different currencies are not
 silently added. One primary contribution plus any number of actual tool contributions remains
 one request and at most one real debit in either personal grouping.
+The independent wallet ledger retains actual historical diagnostic debits.
+Those entries omit the diagnostic request link and can account for a difference
+between the wallet ledger and personal request/statistics debit totals.
 
 ## Owner pricing, wallet and saved USD
 
@@ -186,8 +197,9 @@ modes require a usable card. Missing prices remain Unknown. Pricing uses
 fixed units of one million Tokens and one Image/Request Count.
 
 Each dispatch freezes its model, Rate Card, calendar, adjustment and committed
-effective rational USD/CNY fact. Missing FX blocks dispatch in all four modes;
-login and health/readiness remain available so management can initialize FX.
+effective rational USD/CNY fact. Missing FX blocks dispatch in all four modes.
+Startup supplies the global `PRESET` ratio of 72691/10907 CNY per USD when the
+FX table is empty.
 An owner applies its own adjustment and half-up rounding once. Tool conversion
 goes directly from its original currency to the wallet currency. Compatible
 tool observations merge only after their P/W/U values have been rounded;
@@ -203,6 +215,10 @@ P/W/U amounts remain authoritative even if explanatory line sums differ.
 A before-adjustment subtotal is not reconstructed. Tools contribute usage and
 money, never another primary request, TPS or guessed ledger entry. One terminal
 graph posts at most one real debit equal to the sum of all W values.
+New formal diagnostics have W=0 and wallet settlement `NOT_REQUIRED`.
+Their actual primary and tool costs follow each owner's original mode and
+effective Rate Card. Exempt, known zero and incomplete pricing have separate
+states.
 
 Aggregates use checked wide integers. Counts, quantities and amounts travel as
 exact decimal strings; the UI uses BigInt until final chart coordinates.

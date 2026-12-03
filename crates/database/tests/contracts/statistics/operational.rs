@@ -67,7 +67,7 @@ async fn empty_current_base_reads_and_invalid_ranges(db: TestDatabase) {
     assert_eq!(measurement.snapshot().writes, 0);
     assert_eq!(measurement.snapshot().request_json_read_statements, 0);
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_for_test(
             db.database_url(),
             std::time::Duration::from_secs(5),
         )

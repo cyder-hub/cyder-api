@@ -184,10 +184,18 @@ components:
     RequestOperation:
       type: string
       enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS]
+    RequestDiagnosticActor:
+      type: [object, "null"]
+      description: Formal diagnostic owner. Rows with a downstream Key pair identify the recorded consumer. Keyless rows identify the verified management initiator.
+      additionalProperties: false
+      required: [user_id, name]
+      properties:
+        user_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19 }
+        name: { type: string }
     RequestSummary:
       type: object
       additionalProperties: false
-      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals]
+      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, diagnostic_actor, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals]
       properties:
         record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         request_id: { type: string, format: uuid }
@@ -196,8 +204,8 @@ components:
             - { type: "null" }
             - { type: string }
         user_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        api_key_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        api_key_credential_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_id: { type: [string, "null"], pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_credential_id: { type: [string, "null"], pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         logical_model_id:
           anyOf:
             - { type: "null" }
@@ -304,8 +312,9 @@ components:
         primary_cost_status: { $ref: "#/components/schemas/PricingStatus" }
         primary_wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
         user_name: { type: string }
-        api_key_name: { type: string }
-        api_key_mask: { type: string }
+        api_key_name: { type: [string, "null"] }
+        api_key_mask: { type: [string, "null"] }
+        diagnostic_actor: { $ref: "#/components/schemas/RequestDiagnosticActor" }
         provider_name:
           anyOf:
             - { type: "null" }
@@ -396,7 +405,7 @@ components:
     RequestRecordDetail:
       type: object
       additionalProperties: false
-      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals, detail, billing, tools, sensitive_content]
+      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, diagnostic_actor, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals, detail, billing, tools, fx_facts, diagnostic_cost_exemptions, sensitive_content]
       properties:
         record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         request_id: { type: string, format: uuid }
@@ -405,8 +414,8 @@ components:
             - { type: "null" }
             - { type: string }
         user_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        api_key_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        api_key_credential_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_id: { type: [string, "null"], pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_credential_id: { type: [string, "null"], pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         logical_model_id:
           anyOf:
             - { type: "null" }
@@ -513,8 +522,9 @@ components:
         primary_cost_status: { $ref: "#/components/schemas/PricingStatus" }
         primary_wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
         user_name: { type: string }
-        api_key_name: { type: string }
-        api_key_mask: { type: string }
+        api_key_name: { type: [string, "null"] }
+        api_key_mask: { type: [string, "null"] }
+        diagnostic_actor: { $ref: "#/components/schemas/RequestDiagnosticActor" }
         provider_name:
           anyOf:
             - { type: "null" }
@@ -559,6 +569,17 @@ components:
         detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
         billing: { $ref: "#/components/schemas/RequestBilling" }
         tools: { type: array, items: { $ref: "#/components/schemas/RequestToolDetail" } }
+        fx_facts: { type: array, items: { $ref: "#/components/schemas/RequestFxFact" } }
+        diagnostic_cost_exemptions:
+          type: array
+          description: Exempt owners in a dispatched keyless diagnostic, read from the saved cost status and original accounting mode.
+          items:
+            type: object
+            additionalProperties: false
+            required: [tool_ordinal, reason]
+            properties:
+              tool_ordinal: { type: [integer, "null"], minimum: 0, description: Null identifies the primary model. }
+              reason: { type: string, enum: [COST_DISABLED, NO_EFFECTIVE_RATE_CARD] }
         sensitive_content:
           anyOf:
             - { type: "null" }
@@ -808,6 +829,15 @@ components:
     SavedFxUse:
       type: string
       enum: [TOOL_TO_PRICING, PRIMARY_TO_WALLET, TOOL_TO_WALLET, PRICING_TO_USD, WALLET_TO_USD]
+    RequestFxFact:
+      type: object
+      description: The immutable fact referenced by the saved conversion.
+      required: [fx_rate_fact_id, rate_numerator, rate_denominator, source]
+      properties:
+        fx_rate_fact_id: { type: string }
+        rate_numerator: { type: string }
+        rate_denominator: { type: string }
+        source: { type: string, enum: [ECB, MANUAL, PRESET] }
     RequestToolDetail:
       type: object
       additionalProperties: false
@@ -1125,7 +1155,7 @@ components:
     CostFact:
       type: object
       additionalProperties: false
-      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals, detail, billing, tools]
+      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, diagnostic_actor, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals, detail, billing, tools, fx_facts]
       properties:
         record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         request_id: { type: string, format: uuid }
@@ -1134,8 +1164,8 @@ components:
             - { type: "null" }
             - { type: string }
         user_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        api_key_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        api_key_credential_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_id: { type: [string, "null"], pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_credential_id: { type: [string, "null"], pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         logical_model_id:
           anyOf:
             - { type: "null" }
@@ -1242,8 +1272,9 @@ components:
         primary_cost_status: { $ref: "#/components/schemas/PricingStatus" }
         primary_wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
         user_name: { type: string }
-        api_key_name: { type: string }
-        api_key_mask: { type: string }
+        api_key_name: { type: [string, "null"] }
+        api_key_mask: { type: [string, "null"] }
+        diagnostic_actor: { $ref: "#/components/schemas/RequestDiagnosticActor" }
         provider_name:
           anyOf:
             - { type: "null" }
@@ -1288,6 +1319,7 @@ components:
         detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
         billing: { $ref: "#/components/schemas/RequestBilling" }
         tools: { type: array, items: { $ref: "#/components/schemas/RequestToolDetail" } }
+        fx_facts: { type: array, items: { $ref: "#/components/schemas/RequestFxFact" } }
     SensitiveContentSummary:
       type: object
       additionalProperties: false

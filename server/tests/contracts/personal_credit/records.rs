@@ -21,6 +21,10 @@ pub(super) async fn verify_admin(
         .wallet;
     let mut connection = diesel::SqliteConnection::establish(db_url).unwrap();
     let id=diesel::sql_query("SELECT r.request_id AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_billing_profile_version p ON p.id=CAST(json_extract(d.billing_json,'$.billing_profile_version_id') AS INTEGER) WHERE r.status='SUCCESS' AND p.accounting_mode='COST_ONLY' AND d.primary_pricing_currency_code='USD' ORDER BY r.record_id LIMIT 1").get_result::<IdRow>(&mut connection).unwrap().value;
+    let converted = diesel::sql_query(
+        "SELECT r.request_id AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id
+          WHERE r.status='SUCCESS' AND d.primary_pricing_currency_code='CNY' ORDER BY r.record_id LIMIT 1",
+    ).get_result::<IdRow>(&mut connection).unwrap().value;
     let list_path = format!(
         "/api/admin/request-records?page=1&page_size=2&user_id={user_id}&money_metric=WALLET_DEBIT&has_tool=false"
     );
@@ -121,6 +125,22 @@ pub(super) async fn verify_admin(
                 );
             }
         }
+        let (status, detail, _) = send(
+            router,
+            request(
+                Method::GET,
+                &format!("/api/admin/request-records/{converted}"),
+                Some(actor),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        let facts = detail["data"]["fx_facts"].as_array().unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0]["source"], "PRESET");
+        assert_eq!(facts[0]["rate_numerator"], "72691");
+        assert_eq!(facts[0]["rate_denominator"], "10907");
         let (status, facts, _) = send(
             router,
             request(
@@ -232,9 +252,9 @@ async fn verify_personal(router: &Router, admin: &str, manager: &str, user: &str
                 );
                 if name.contains("cny") {
                     assert_eq!(billing["pricing"]["currency"], "CNY");
-                    assert_eq!(billing["pricing"]["wallet_amount_picos"], "1");
-                    assert_eq!(billing["pricing"]["fx"]["numerator"], "1");
-                    assert_eq!(billing["pricing"]["fx"]["denominator"], "7");
+                    assert_eq!(billing["pricing"]["wallet_amount_picos"], "2");
+                    assert_eq!(billing["pricing"]["fx"]["numerator"], "10907");
+                    assert_eq!(billing["pricing"]["fx"]["denominator"], "72691");
                 } else {
                     assert_eq!(billing["pricing"]["currency"], "USD");
                     assert_eq!(billing["pricing"]["wallet_amount_picos"], "10");

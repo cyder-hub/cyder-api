@@ -1265,13 +1265,14 @@ impl ImageRouterFixture {
         &self,
         prices: &[(BillingScene, UsageQuantityKey, i64)],
     ) {
-        self.make_model_scenes_metered(self.physical_model_id, prices)
+        self.make_model_scenes_metered(self.physical_model_id, "USD", prices)
             .await;
     }
 
-    async fn make_model_scenes_metered(
+    pub(in crate::proxy) async fn make_model_scenes_metered(
         &self,
         model_id: i64,
+        currency_code: &str,
         prices: &[(BillingScene, UsageQuantityKey, i64)],
     ) {
         let mut effective_from = 0;
@@ -1332,7 +1333,7 @@ impl ImageRouterFixture {
                     name: format!("{scene:?} {model_id}"),
                     description: Some("metered evidence regression".to_owned()),
                     scene: *scene,
-                    currency_code: "USD".to_owned(),
+                    currency_code: currency_code.to_owned(),
                     effective_from,
                     schedule_id: None,
                     pricing: PricingPayload {

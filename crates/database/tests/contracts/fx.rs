@@ -6,7 +6,7 @@ use cyder_database::{
     TestDatabase,
     fx_rate::{FxFactCursor, FxRateRepository as Fx, FxRateRepositoryError as Error},
 };
-use cyder_domain::fx::{FxError, FxFactCandidate as Candidate, FxRatio};
+use cyder_domain::fx::{FxError, FxFactCandidate as Candidate, FxRatio, FxSource};
 use tokio::sync::Barrier;
 
 const NOW: i64 = 1_900_000_000_000;
@@ -30,25 +30,39 @@ async fn finish(db: &TestDatabase) {
 async fn independent_fact_and_manual_cas(db: TestDatabase) {
     let state = Fx::control(&db).await.unwrap();
     assert!(state.automatic_enabled());
-    assert!(state.current().is_none());
+    let preset = state.current().unwrap();
+    assert_eq!(preset.candidate(), &Candidate::preset());
     assert_eq!(state.pair().revision(), 0);
-    assert!(Fx::effective_at(&db, NOW).await.unwrap().is_none());
-    assert!(Fx::list(&db, None, 200).await.unwrap().items.is_empty());
-    let first = Fx::manual(&db, state.pair(), manual(29, 4, None), NOW)
+    assert_eq!(
+        Fx::effective_at(&db, NOW).await.unwrap().as_ref(),
+        Some(preset)
+    );
+    assert_eq!(
+        Fx::list(&db, None, 200).await.unwrap().items,
+        [preset.clone()]
+    );
+    let first = Fx::manual(&db, state.pair(), manual(72691, 10907, None), NOW)
         .await
         .unwrap();
     assert!(first.created && first.changed);
     assert!(!first.state.automatic_enabled());
     assert_eq!(first.state.pair().revision(), 1);
     let fact = first.state.current().unwrap();
-    assert_eq!(fact.candidate().ratio(), FxRatio::try_new(29, 4).unwrap());
+    assert_eq!(fact.candidate().ratio(), preset.candidate().ratio());
+    assert_eq!(fact.candidate().source(), FxSource::Manual);
+    assert_ne!(fact.id(), preset.id());
     assert_eq!(fact.candidate().manual_reason(), None);
     assert_eq!(fact.effective_at(), NOW);
     assert_eq!(Fx::fact(&db, fact.id()).await.unwrap().as_ref(), Some(fact));
     assert!(Fx::fact(&db, 1).await.unwrap().is_none());
-    let retry = Fx::manual(&db, state.pair(), manual(58, 8, Some("  ")), NOW + 100)
-        .await
-        .unwrap();
+    let retry = Fx::manual(
+        &db,
+        state.pair(),
+        manual(145382, 21814, Some("  ")),
+        NOW + 100,
+    )
+    .await
+    .unwrap();
     assert!(!retry.created && !retry.changed);
     assert_eq!(retry.state, first.state);
     let conflict = Fx::manual(&db, state.pair(), manual(8, 1, None), NOW + 100)
@@ -59,7 +73,7 @@ async fn independent_fact_and_manual_cas(db: TestDatabase) {
     let reason = Fx::manual(
         &db,
         first.state.pair(),
-        manual(29, 4, Some("说明")),
+        manual(72691, 10907, Some("说明")),
         NOW + 1,
     )
     .await
@@ -74,9 +88,14 @@ async fn independent_fact_and_manual_cas(db: TestDatabase) {
         reason.state.current().unwrap().candidate().manual_reason(),
         Some("说明")
     );
-    let back = Fx::manual(&db, reason.state.pair(), manual(29, 4, None), NOW + 2)
-        .await
-        .unwrap();
+    let back = Fx::manual(
+        &db,
+        reason.state.pair(),
+        manual(72691, 10907, None),
+        NOW + 2,
+    )
+    .await
+    .unwrap();
     assert!(back.created);
     assert_ne!(
         back.state.current().unwrap().id(),
@@ -84,34 +103,55 @@ async fn independent_fact_and_manual_cas(db: TestDatabase) {
         "A-B-A appends another immutable version"
     );
     let latest = Fx::list(&db, None, 200).await.unwrap();
-    assert_eq!(latest.items.len(), 3);
-    assert_eq!(latest.items.last(), Some(fact));
+    assert_eq!(latest.items.len(), 4);
+    assert_eq!(&latest.items[2], fact);
+    assert_eq!(latest.items.last(), Some(preset));
     let enabled = Fx::toggle(&db, back.state.pair(), true, NOW + 3)
         .await
         .unwrap();
-    let closed = Fx::manual(&db, enabled.state.pair(), manual(29, 4, None), NOW + 4)
-        .await
-        .unwrap();
+    let closed = Fx::manual(
+        &db,
+        enabled.state.pair(),
+        manual(72691, 10907, None),
+        NOW + 4,
+    )
+    .await
+    .unwrap();
     assert!(!closed.created && closed.changed);
     assert!(!closed.state.automatic_enabled());
     assert_eq!(closed.state.pair().revision(), 3);
     assert_eq!(closed.state.current(), back.state.current());
-    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 3);
+    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 4);
     finish(&db).await;
 }
 
 async fn automatic_pair_fence_and_value_reuse(db: TestDatabase) {
-    let empty = Fx::control(&db).await.unwrap();
-    let attempt = empty.begin_automatic().unwrap();
-    let first = Fx::publish_automatic(&db, attempt, automatic(7, "2026-10-19"), NOW)
+    let initial = Fx::control(&db).await.unwrap();
+    let attempt = initial.begin_automatic().unwrap();
+    let preset = initial.current().unwrap();
+    let same_as_preset = |day| {
+        let date = NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        Candidate::ecb(
+            date,
+            FxRatio::try_new(10907, 10000).unwrap(),
+            date,
+            FxRatio::try_new(72691, 10000).unwrap(),
+        )
+        .unwrap()
+    };
+    let first = Fx::publish_automatic(&db, attempt, same_as_preset(1), NOW)
         .await
         .unwrap();
     assert!(first.created);
+    let ecb = first.state.current().unwrap();
+    assert_ne!(ecb.id(), preset.id());
+    assert_eq!(ecb.candidate().ratio(), preset.candidate().ratio());
+    assert_eq!(ecb.candidate().source(), FxSource::Ecb);
     assert_eq!(first.state.pair().revision(), 0);
     let same = Fx::publish_automatic(
         &db,
         first.state.begin_automatic().unwrap(),
-        automatic(7, "2026-10-20"),
+        same_as_preset(2),
         NOW + 10,
     )
     .await
@@ -126,7 +166,7 @@ async fn automatic_pair_fence_and_value_reuse(db: TestDatabase) {
             .provider_date()
             .unwrap()
             .to_string(),
-        "2026-10-19"
+        "2026-12-01"
     );
     let stale = Fx::publish_automatic(&db, attempt, automatic(8, "2026-10-19"), NOW + 11)
         .await
@@ -134,9 +174,14 @@ async fn automatic_pair_fence_and_value_reuse(db: TestDatabase) {
     assert!(stale.discarded);
     assert_eq!(stale.state, first.state);
     let fresh = first.state.begin_automatic().unwrap();
-    let saved = Fx::manual(&db, first.state.pair(), manual(7, 1, None), NOW + 12)
-        .await
-        .unwrap();
+    let saved = Fx::manual(
+        &db,
+        first.state.pair(),
+        manual(72691, 10907, None),
+        NOW + 12,
+    )
+    .await
+    .unwrap();
     assert!(
         saved.created,
         "same ratio with a different source is new content"
@@ -168,10 +213,12 @@ async fn automatic_pair_fence_and_value_reuse(db: TestDatabase) {
         discarded.discarded,
         "toggle ABA must fence a fetched result"
     );
-    let already = Fx::toggle(&db, empty.pair(), true, NOW + 18).await.unwrap();
+    let already = Fx::toggle(&db, initial.pair(), true, NOW + 18)
+        .await
+        .unwrap();
     assert!(!already.changed && !already.refresh_immediately);
     assert_eq!(already.state, on.state);
-    let conflict = Fx::toggle(&db, empty.pair(), false, NOW + 19)
+    let conflict = Fx::toggle(&db, initial.pair(), false, NOW + 19)
         .await
         .unwrap_err();
     assert!(matches!(conflict, Error::Domain(FxError::StateConflict)));
@@ -204,12 +251,13 @@ async fn automatic_pair_fence_and_value_reuse(db: TestDatabase) {
         a.state.current().unwrap().id(),
         a2.state.current().unwrap().id()
     );
-    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 5);
+    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 6);
     finish(&db).await;
 }
 
 async fn precise_history_and_pricing_boundary(db: TestDatabase) {
     let mut state = Fx::control(&db).await.unwrap();
+    let preset = state.current().unwrap().clone();
     let mut facts = vec![];
     for (n, at) in [(7, NOW), (8, NOW), (9, NOW + 1), (10, NOW + 2)] {
         let result = Fx::manual(&db, state.pair(), manual(n, 1, None), at)
@@ -218,7 +266,10 @@ async fn precise_history_and_pricing_boundary(db: TestDatabase) {
         state = result.state;
         facts.push(state.current().unwrap().clone());
     }
-    assert!(Fx::effective_at(&db, NOW - 1).await.unwrap().is_none());
+    assert_eq!(
+        Fx::effective_at(&db, NOW - 1).await.unwrap(),
+        Some(preset.clone())
+    );
     assert_eq!(
         Fx::effective_at(&db, NOW).await.unwrap(),
         Some(facts[1].clone())
@@ -236,7 +287,9 @@ async fn precise_history_and_pricing_boundary(db: TestDatabase) {
         .state;
     let next = Fx::list(&db, Some(cursor), 2).await.unwrap();
     assert_eq!(next.items, [facts[1].clone(), facts[0].clone()]);
-    assert!(next.next_cursor.is_none());
+    let last = Fx::list(&db, next.next_cursor, 2).await.unwrap();
+    assert_eq!(last.items, [preset]);
+    assert!(last.next_cursor.is_none());
     assert_eq!(
         Fx::effective_at(&db, NOW + 3).await.unwrap().as_ref(),
         state.current()
@@ -275,8 +328,8 @@ async fn precise_history_and_pricing_boundary(db: TestDatabase) {
     );
     assert_eq!(
         Fx::list(&db, None, 200).await.unwrap().items.len(),
-        5,
-        "no inverse or same-currency fact rows"
+        6,
+        "five adoptions plus the preset"
     );
     assert_eq!(
         old, facts[0],
@@ -311,7 +364,7 @@ async fn competing_initialization_and_same_target(db: TestDatabase) {
     );
     let state = Fx::control(&db).await.unwrap();
     assert_eq!(state.pair().revision(), 1);
-    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 1);
+    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 2);
     let candidate = manual(9, 1, None);
     let expected = state.pair();
     let barrier = Arc::new(Barrier::new(3));
@@ -330,7 +383,7 @@ async fn competing_initialization_and_same_target(db: TestDatabase) {
     let b = tasks.remove(0).await.unwrap().unwrap();
     assert_eq!(usize::from(a.created) + usize::from(b.created), 1);
     assert_eq!(a.state, b.state);
-    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 2);
+    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 3);
     finish(&db).await;
 }
 
@@ -379,7 +432,7 @@ async fn log_failure_is_independent_and_switch_failure_rolls_back_fact(db: TestD
         enabled.state,
         "a real setting failure rolls back both the fact and the false switch"
     );
-    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 1);
+    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 2);
     mutation_fault(&db, false, false).await;
     let restored = Fx::manual(&db, enabled.state.pair(), manual(8, 1, None), NOW + 3)
         .await
@@ -387,7 +440,7 @@ async fn log_failure_is_independent_and_switch_failure_rolls_back_fact(db: TestD
     assert!(restored.created);
     assert!(!restored.state.automatic_enabled());
     assert_eq!(restored.state.pair().revision(), 3);
-    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 2);
+    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 3);
     finish(&db).await;
 }
 

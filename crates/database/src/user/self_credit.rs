@@ -295,7 +295,7 @@ impl UserSelfCreditRepository {
                     let mut rows=diesel_async::RunQueryDsl::load::<TransactionReadRow>(diesel::sql_query(
                         "SELECT t.id,t.user_id,t.kind,t.amount_picos,t.adjustment_operation_id,t.request_record_id,t.replenishment_cycle_id,t.created_at,r.request_id,c.local_cycle_key,v.timezone,c.executed_at
                          FROM credit_transaction t
-                         LEFT JOIN request_record r ON r.record_id=t.request_record_id AND r.user_id=t.user_id
+                         LEFT JOIN request_record r ON r.record_id=t.request_record_id AND r.user_id=t.user_id AND r.request_source='STANDARD'
                            AND EXISTS(SELECT 1 FROM api_key k WHERE k.id=r.api_key_id AND k.user_id=t.user_id)
                          LEFT JOIN credit_replenishment_cycle c ON c.id=t.replenishment_cycle_id AND c.user_id=t.user_id
                          LEFT JOIN credit_replenishment_plan_version v ON v.id=c.plan_version_id AND v.user_id=t.user_id

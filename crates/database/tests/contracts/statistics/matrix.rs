@@ -67,7 +67,8 @@ fn failure(r: &RequestRecordFact) -> Option<QualityFailureCategory> {
 }
 fn parent_matches(r: &RequestRecordFact, f: OperationsFilters) -> bool {
     f.user_id.is_none_or(|id| r.user_id.get() == id)
-        && f.api_key_id.is_none_or(|id| r.api_key_id.get() == id)
+        && f.api_key_id
+            .is_none_or(|id| r.api_key_id.map(|key| key.get()) == Some(id))
         && f.primary_model_id
             .is_none_or(|id| r.model_id.map(FactId::get) == Some(id))
         && f.logical_model_id

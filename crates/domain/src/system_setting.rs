@@ -6,7 +6,6 @@ pub enum SystemSettingKey {
     UserMaxKeysPerUser,
     UserDefaultGroupId,
     FxAutomaticEnabled,
-    DiagnosticConsumerKeyId,
 }
 
 impl SystemSettingKey {
@@ -15,7 +14,6 @@ impl SystemSettingKey {
             Self::UserMaxKeysPerUser => "user.max_keys_per_user",
             Self::UserDefaultGroupId => "user.default_group_id",
             Self::FxAutomaticEnabled => "fx.automatic_enabled",
-            Self::DiagnosticConsumerKeyId => "diagnostic.consumer_key_id",
         }
     }
 }
@@ -25,7 +23,6 @@ pub enum SystemSettingValue {
     UserMaxKeysPerUser(i32),
     UserDefaultGroupId(Option<i64>),
     FxAutomaticEnabled(bool),
-    DiagnosticConsumerKeyId(Option<i64>),
 }
 
 impl SystemSettingValue {
@@ -34,7 +31,6 @@ impl SystemSettingValue {
             Self::UserMaxKeysPerUser(_) => SystemSettingKey::UserMaxKeysPerUser,
             Self::UserDefaultGroupId(_) => SystemSettingKey::UserDefaultGroupId,
             Self::FxAutomaticEnabled(_) => SystemSettingKey::FxAutomaticEnabled,
-            Self::DiagnosticConsumerKeyId(_) => SystemSettingKey::DiagnosticConsumerKeyId,
         }
     }
     pub fn canonical_json(self) -> String {
@@ -44,18 +40,12 @@ impl SystemSettingValue {
                 value.map_or_else(|| "null".into(), |id| id.to_string())
             }
             Self::FxAutomaticEnabled(value) => value.to_string(),
-            Self::DiagnosticConsumerKeyId(value) => {
-                value.map_or_else(|| "null".into(), |id| id.to_string())
-            }
         }
     }
     fn validate(self) -> Result<(), SystemSettingError> {
         match self {
             Self::UserMaxKeysPerUser(limit) if limit <= 0 => Err(SystemSettingError::InvalidValue),
             Self::UserDefaultGroupId(Some(id)) if id <= 0 => Err(SystemSettingError::InvalidValue),
-            Self::DiagnosticConsumerKeyId(Some(id)) if id <= 0 => {
-                Err(SystemSettingError::InvalidValue)
-            }
             _ => Ok(()),
         }
     }
@@ -111,12 +101,6 @@ impl SystemSetting {
             SystemSettingKey::FxAutomaticEnabled => SystemSettingValue::FxAutomaticEnabled(
                 serde_json::from_str(value_json).map_err(|_| SystemSettingError::InvalidValue)?,
             ),
-            SystemSettingKey::DiagnosticConsumerKeyId => {
-                SystemSettingValue::DiagnosticConsumerKeyId(
-                    serde_json::from_str(value_json)
-                        .map_err(|_| SystemSettingError::InvalidValue)?,
-                )
-            }
         };
         value.validate()?;
         if revision < 0 || updated_at < 0 {
@@ -195,70 +179,6 @@ impl TryFrom<SystemSetting> for DefaultGroupSetting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn diagnostic_consumer_key_is_empty_at_revision_zero_and_uses_shared_cas() {
-        let initial =
-            SystemSetting::initialize(SystemSettingValue::DiagnosticConsumerKeyId(None), 100)
-                .unwrap();
-        assert_eq!(initial.key().as_str(), "diagnostic.consumer_key_id");
-        assert_eq!(initial.value().canonical_json(), "null");
-        assert_eq!(initial.revision(), 0);
-        let selected = initial
-            .change(
-                0,
-                101,
-                SystemSettingValue::DiagnosticConsumerKeyId(Some(i64::MAX)),
-            )
-            .unwrap();
-        assert_eq!(selected.value().canonical_json(), i64::MAX.to_string());
-        assert_eq!(selected.revision(), 1);
-        assert_eq!(selected.change(1, 102, selected.value()).unwrap(), selected);
-        assert_eq!(
-            selected.change(0, 102, initial.value()),
-            Err(SystemSettingError::RevisionConflict)
-        );
-        assert_eq!(
-            selected.change(1, 99, initial.value()),
-            Err(SystemSettingError::InvalidState)
-        );
-        assert_eq!(
-            selected.change(1, 102, SystemSettingValue::UserDefaultGroupId(None)),
-            Err(SystemSettingError::WrongKind)
-        );
-        let cleared = selected.change(1, 102, initial.value()).unwrap();
-        assert_eq!(cleared.revision(), 2);
-        assert_eq!(cleared.value(), initial.value());
-        assert!(DefaultGroupSetting::try_from(selected).is_err());
-    }
-    #[test]
-    fn diagnostic_consumer_key_rejects_nonpositive_ids_credentials_and_settings_objects() {
-        for raw in [
-            "0",
-            "-1",
-            "1.0",
-            "true",
-            "\"1\"",
-            "\"secret\"",
-            "[]",
-            "{}",
-            "{\"arbitrary.key\":1}",
-            "9223372036854775808",
-        ] {
-            assert!(
-                SystemSetting::decode(SystemSettingKey::DiagnosticConsumerKeyId, raw, 0, 100)
-                    .is_err(),
-                "{raw}"
-            );
-        }
-        assert!(
-            SystemSetting::initialize(SystemSettingValue::DiagnosticConsumerKeyId(Some(0)), 100)
-                .is_err()
-        );
-        assert!(
-            SystemSetting::initialize(SystemSettingValue::DiagnosticConsumerKeyId(Some(-1)), 100)
-                .is_err()
-        );
-    }
     #[test]
     fn fx_setting_is_a_strict_boolean_in_the_shared_closed_registry() {
         for enabled in [false, true] {

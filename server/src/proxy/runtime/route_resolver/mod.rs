@@ -23,7 +23,6 @@ use crate::service::{
         ProviderCredentialSelectionOutcome, SelectedProviderCredential, select_provider_credential,
     },
     request_evidence::RequestEvidenceHandle,
-    user_model_access::UserModelAccessLease,
 };
 use cyder_domain::{
     channel::{ChannelApiId, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput},
@@ -827,24 +826,11 @@ pub(crate) async fn resolve_diagnostic_execution_target(
 
 pub(crate) fn build_diagnostic_execution_plan(
     app_state: &Arc<AppState>,
-    access: &UserModelAccessLease,
-    user_id: i64,
     evidence: &RequestEvidenceHandle,
     resolved: ResolvedDiagnosticExecutionTarget,
     downstream_protocol: DownstreamProtocol,
     request_body: Option<&Value>,
 ) -> Result<ExecutionPlan, ExecutionPlanBuildError> {
-    let physical = PhysicalModelIdentity::try_new(resolved.provider.id, resolved.model.id)
-        .map_err(|error| ExecutionPlanBuildError::TargetInvariant(error.to_string()))?;
-    if !access
-        .evaluate(user_id, ModelAccessTarget::Direct(physical))
-        .is_allowed()
-    {
-        return Err(ExecutionPlanBuildError::AccessDenied(
-            "The diagnostic consumer User group does not permit the physical Provider/Model."
-                .to_string(),
-        ));
-    }
     let requested_name = format!(
         "{}/{}{}",
         resolved.provider.provider_key,
@@ -939,17 +925,7 @@ pub(crate) fn build_diagnostic_execution_plan(
     }
     let (hosted_image_tool, requires_image_resources) = resolve_image_execution_requirements(
         &resolved.catalog,
-        |provider, model| {
-            access
-                .evaluate(
-                    user_id,
-                    ModelAccessTarget::Direct(PhysicalModelIdentity {
-                        provider_id: provider.id,
-                        model_id: model.id,
-                    }),
-                )
-                .is_allowed()
-        },
+        |_, _| true,
         &ResolvedCatalogModel {
             provider: (*resolved.provider).clone(),
             model: (*resolved.model).clone(),

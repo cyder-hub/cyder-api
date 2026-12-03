@@ -1,19 +1,9 @@
 import { request } from "./http";
 import type {
-  ModelDiagnosticSettings,
   ModelDiagnosticPlan,
   ModelDiagnosticPlanRequest,
   ExecuteModelDiagnosticResponse,
-  UpdateModelDiagnosticSettingsPayload,
 } from "./types";
-
-const SETTINGS_URL = "/api/admin/model-diagnostics/settings";
-
-export function getModelDiagnosticSettings(
-  signal?: AbortSignal,
-): Promise<ModelDiagnosticSettings> {
-  return request.get(SETTINGS_URL, { signal });
-}
 
 export function planModelDiagnostics(
   providerId: number,
@@ -37,11 +27,4 @@ export function executeModelDiagnostic(
     { execution_credential: executionCredential },
     { signal },
   );
-}
-
-export function updateModelDiagnosticSettings(
-  payload: UpdateModelDiagnosticSettingsPayload,
-  signal?: AbortSignal,
-): Promise<ModelDiagnosticSettings> {
-  return request.put(SETTINGS_URL, payload, { signal });
 }

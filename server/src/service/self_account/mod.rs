@@ -155,8 +155,11 @@ mod tests {
     async fn key_scope_hides_other_users_keys_as_missing() {
         let database = TestDatabase::new_sqlite_default("self-account-scope.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
-                .unwrap(),
+            StartupDatabaseConnection::establish_for_test(
+                database.database_url(),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
         );
         let state = create_test_app_state(database.clone()).await;
         let admin = state

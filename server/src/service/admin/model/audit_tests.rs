@@ -32,7 +32,7 @@ pub(crate) fn actor(permission: UserOperation) -> VerifiedOperationActor {
 pub(crate) async fn current_database(name: &str) -> TestDatabase {
     let database = TestDatabase::new_sqlite_default(name).await;
     drop(
-        StartupDatabaseConnection::establish(
+        StartupDatabaseConnection::establish_for_test(
             database.database_url(),
             std::time::Duration::from_secs(5),
         )

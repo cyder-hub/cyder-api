@@ -273,7 +273,7 @@ mod tests {
     use cyder_domain::{
         channel::{ChannelApiId, ChannelType},
         enums::{ExecutionStage, RequestRecordStatus},
-        model_diagnostics::{CostCompleteness, ExactPicos},
+        model_diagnostics::CostCompleteness,
         request_evidence::RequestRecordId,
     };
 
@@ -292,8 +292,8 @@ mod tests {
             terminal_stage: ExecutionStage::DownstreamSend,
             cost: RequestCompletionCost {
                 applicability: RequestCompletionCostApplicability::Applicable,
-                currency: None,
-                amount_picos: Some(ExactPicos::ZERO),
+                known_totals: Vec::new(),
+                exemptions: Default::default(),
                 completeness: CostCompleteness::Complete,
                 component_count: components,
                 unknown_component_count: 0,

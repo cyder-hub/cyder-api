@@ -117,12 +117,36 @@ impl TerminalRequestInput {
             return Err(TerminalStoreError::InvalidInput);
         }
         if let Some(context) = self.pricing() {
-            use cyder_domain::{cost::rating::FrozenOwnerPricing, request_evidence::facts::*};
+            use cyder_domain::{
+                cost::rating::{DiagnosticCostParticipation, FrozenOwnerPricing},
+                request_evidence::facts::*,
+            };
             let matches = |owner: &FrozenOwnerPricing,
                            model,
                            billing: &ToolBilling,
-                           flags: AccountingFlags| {
+                           money: OwnerMoney,
+                           pricing_status: PricingStatus,
+                           cost_status: PricingStatus| {
                 let o = owner.draft();
+                let statuses_match = match owner.diagnostic_participation() {
+                    None => true,
+                    Some(
+                        DiagnosticCostParticipation::CostDisabled
+                        | DiagnosticCostParticipation::MissingBinding
+                        | DiagnosticCostParticipation::NoEffectiveRateCard,
+                    ) => {
+                        pricing_status == PricingStatus::NotBillable
+                            && cost_status == PricingStatus::NotBillable
+                    }
+                    Some(DiagnosticCostParticipation::Calculate) => {
+                        pricing_status != PricingStatus::NotBillable
+                            && cost_status == pricing_status
+                    }
+                    Some(DiagnosticCostParticipation::PriceUnavailable(_)) => {
+                        pricing_status == PricingStatus::RatingFailed
+                            && cost_status == PricingStatus::RatingFailed
+                    }
+                };
                 model == Some(o.model_version_id)
                     && billing.billing_profile_version_id == Some(o.billing_profile_version_id)
                     && billing.rate_card_version_id == o.card.as_ref().map(|c| c.version_id())
@@ -130,21 +154,44 @@ impl TerminalRequestInput {
                     && billing.pricing_adjustment_id == o.adjustment.as_ref().map(|a| a.id())
                     && billing.adjustment_factor_permille
                         == o.adjustment.as_ref().map(|a| a.factor_permille())
-                    && flags.contains(AccountingFlags::COST_INCLUDED) == o.mode.includes_cost()
-                    && flags.contains(AccountingFlags::WALLET_REQUIRED) == o.mode.requires_wallet()
+                    && money
+                        .accounting_flags
+                        .contains(AccountingFlags::COST_INCLUDED)
+                        == owner.includes_cost()
+                    && money
+                        .accounting_flags
+                        .contains(AccountingFlags::WALLET_REQUIRED)
+                        == owner.requires_wallet()
+                    && (owner.diagnostic_participation().is_none()
+                        || money.pricing_currency == o.card.as_ref().map(|c| c.currency()))
+                    && statuses_match
             };
             let refs = &self.rated.primary.billing;
-            if self.rated.pricing_at != Some(context.pricing_at())
+            let diagnostic = matches!(
+                terminal.record.owner()?,
+                RequestFactOwner::DiagnosticActor { .. }
+            );
+            if context.is_diagnostic() != diagnostic
+                || self.rated.pricing_at != Some(context.pricing_at())
                 || terminal.data.wallet_currency_code != context.wallet_currency()
                 || !matches(
                     context.primary(),
                     terminal.record.model_version_id,
                     refs,
-                    terminal.data.accounting_flags,
+                    terminal.data.money(),
+                    terminal.data.primary_pricing_status,
+                    terminal.data.primary_cost_status,
                 )
                 || terminal.tools.iter().any(|t| {
                     !context.tools().any(|o| {
-                        matches(o, t.model_version_id, &t.billing_json, t.accounting_flags)
+                        matches(
+                            o,
+                            t.model_version_id,
+                            &t.billing_json,
+                            t.money(context.wallet_currency()),
+                            t.pricing_status,
+                            t.cost_status,
+                        )
                     })
                 })
             {

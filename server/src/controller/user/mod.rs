@@ -779,7 +779,7 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         drop(
-            cyder_database::startup::StartupDatabaseConnection::establish(
+            cyder_database::startup::StartupDatabaseConnection::establish_for_test(
                 &db_url,
                 std::time::Duration::from_secs(5),
             )

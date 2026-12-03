@@ -502,13 +502,15 @@ impl OperationAdapter {
                     .client_request_id
                     .as_ref()
                     .map(|value| value.as_str().to_string()),
-                api_key: cyder_domain::request_evidence::ApiKeySnapshot {
-                    id: api_key.id,
-                    credential_id: api_key.credential_id,
-                    name: api_key.name.clone(),
-                    key_mask: api_key.key_mask.clone(),
+                identity: crate::service::request_evidence::RequestEvidenceIdentity::Consumer {
+                    user: user_identity,
+                    api_key: cyder_domain::request_evidence::ApiKeySnapshot {
+                        id: api_key.id,
+                        credential_id: api_key.credential_id,
+                        name: api_key.name.clone(),
+                        key_mask: api_key.key_mask.clone(),
+                    },
                 },
-                user_identity,
                 client_ip: Some(client_ip_addr.clone()),
                 operation: route_metadata
                     .operation
@@ -759,7 +761,9 @@ async fn execute_conversation_operation(
         context.app_state,
         ConversationExecutionInput {
             cancellation,
-            api_key: context.api_key,
+            subject: crate::proxy::runtime::executor::RequestExecutionSubject::Consumer(
+                context.api_key,
+            ),
             downstream_protocol: operation.downstream_protocol,
             execution_plan,
             is_stream,
@@ -818,7 +822,9 @@ async fn execute_utility_operation(
         context.app_state,
         UtilityExecutionInput {
             cancellation,
-            api_key: context.api_key,
+            subject: crate::proxy::runtime::executor::RequestExecutionSubject::Consumer(
+                context.api_key,
+            ),
             operation: operation.operation,
             execution_plan,
             original_headers: context.original_headers,
@@ -849,8 +855,13 @@ async fn execute_images_operation(
             )
         })?;
     cancellation.set_stage(ExecutionStage::Parse);
-    let parsed_request =
-        parse_images_downstream_request(&context, request, operation.operation).await?;
+    let parsed_request = parse_images_downstream_request(
+        &context.app_state,
+        &context.request_context,
+        request,
+        operation.operation,
+    )
+    .await?;
     let requested_model = parsed_request.request().model.clone();
     let is_stream = parsed_request.request().stream.unwrap_or(false);
     let evidence = context
@@ -880,7 +891,9 @@ async fn execute_images_operation(
         context.app_state,
         ImagesExecutionInput {
             cancellation,
-            api_key: context.api_key,
+            subject: crate::proxy::runtime::executor::RequestExecutionSubject::Consumer(
+                context.api_key,
+            ),
             execution_plan,
             original_headers: context.original_headers,
             request_context: context.request_context,

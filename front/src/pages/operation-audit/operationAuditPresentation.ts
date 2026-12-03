@@ -70,14 +70,15 @@ export function auditRouteQuery(filters: OperationAuditFilters, selectedId?: str
   if (selectedId !== undefined) entries.push(["operation_id", selectedId]);
   return Object.fromEntries(entries);
 }
-const targetPermission: Record<OperationTarget["kind"], UserOperation> = {
+const targetPermission: Record<Exclude<OperationTarget["kind"], "DIAGNOSTIC_SETTINGS">, UserOperation> = {
   PROVIDER: "PROVIDER_MANAGEMENT", PROVIDER_CREDENTIAL: "PROVIDER_MANAGEMENT", PHYSICAL_MODEL: "MODEL_MANAGEMENT", LOGICAL_MODEL: "MODEL_MANAGEMENT",
   REQUEST_PATCH: "REQUEST_PATCH_MANAGEMENT", RATE_CARD: "PRICING_MANAGEMENT", PRICING_SCHEDULE: "PRICING_MANAGEMENT", PRICING_ADJUSTMENT: "PRICING_MANAGEMENT", FX: "PRICING_MANAGEMENT",
   USER: "USER_MANAGEMENT", USER_KEY: "USER_MANAGEMENT", USER_WALLET: "WALLET_MANAGEMENT", USER_PLAN: "WALLET_MANAGEMENT",
-  USER_GROUP: "GROUP_MANAGEMENT", GROUP_POLICY: "GROUP_MANAGEMENT", KEY_POLICY: "KEY_POLICY_MANAGEMENT", DIAGNOSTIC_SETTINGS: "DIAGNOSTICS_SETTINGS_READ", MODEL_BATCH: "MODEL_MANAGEMENT",
+  USER_GROUP: "GROUP_MANAGEMENT", GROUP_POLICY: "GROUP_MANAGEMENT", KEY_POLICY: "KEY_POLICY_MANAGEMENT", MODEL_BATCH: "MODEL_MANAGEMENT",
 };
 /** Both the resolved server association and the current browser identity must allow the fixed destination. */
 export function operationTargetLocation(value: OperationAssociation, subject: AccountSubject | null): string | null {
+  if (value.target.kind === "DIAGNOSTIC_SETTINGS") return null;
   if (!value.available || !value.href || !["ROOT", "RELATED"].includes(value.reference.kind) || !mayPerformUserOperation(subject, "OPERATION_AUDIT_READ") || !mayPerformUserOperation(subject, targetPermission[value.target.kind])) return null;
   const id = value.target.id; if (id !== null && !isAuditEntityId(id)) return null;
   const own = (path: string) => id !== null && value.href === `/app/admin/${path}`;
@@ -97,7 +98,6 @@ export function operationTargetLocation(value: OperationAssociation, subject: Ac
     case "PRICING_ADJUSTMENT": valid = value.href === "/app/admin/pricing-adjustment"; break;
     case "FX": valid = value.href === "/app/admin/fx-rate"; break;
     case "KEY_POLICY": valid = value.href === "/app/admin/settings#user-key-policy"; break;
-    case "DIAGNOSTIC_SETTINGS": valid = value.href === "/app/admin/settings#model-diagnostics"; break;
     case "MODEL_BATCH": valid = value.href === "/app/admin/model"; break;
   }
   return valid ? value.href.slice("/app".length) : null;

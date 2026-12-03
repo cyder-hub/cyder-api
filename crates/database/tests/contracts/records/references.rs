@@ -733,7 +733,7 @@ INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_i
         let mut graph = value.terminal().input().clone();
         let mut summary = sensitive(9600);
         match invalid {
-            0 => graph.record.api_key_credential_id = id(62),
+            0 => graph.record.api_key_credential_id = Some(id(62)),
             1 => graph.record.user_id = id(8),
             2 => {
                 graph.record.logical_model_id = Some(id(550));
@@ -816,10 +816,16 @@ INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_i
     )
     .await
     .unwrap();
-    assert_eq!(detail.summary.record.api_key_credential_id, 52);
+    assert_eq!(detail.summary.record.api_key_credential_id, Some(52));
     assert_eq!(detail.summary.record.provider_credential_id, Some(3));
-    assert_eq!(detail.summary.display.api_key_name, "Current Key");
-    assert_eq!(detail.summary.display.api_key_mask, "synthetic-key");
+    assert_eq!(
+        detail.summary.display.api_key_name.as_deref(),
+        Some("Current Key")
+    );
+    assert_eq!(
+        detail.summary.display.api_key_mask.as_deref(),
+        Some("synthetic-key")
+    );
     assert_eq!(
         detail.summary.display.provider_name.as_deref(),
         Some("Current Provider")
@@ -829,7 +835,7 @@ INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_i
         Some("synthetic-provider")
     );
     let mut changed = valid.terminal().input().clone();
-    changed.record.api_key_credential_id = id(53);
+    changed.record.api_key_credential_id = Some(id(53));
     let changed = TerminalRequestInput::new(
         TerminalRecord::try_new(changed).unwrap(),
         valid.rated().clone(),

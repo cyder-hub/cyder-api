@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use cyder_database::{
-    model_diagnostics::DiagnosticSettingsRepository,
     provider::ProviderApiKeyRepository,
     query::{RequestFilters, RequestQueryRepository},
 };
@@ -46,17 +45,6 @@ struct DiagnosticTargetIds {
 }
 
 async fn configure_diagnostic_target(fixture: &ImageRouterFixture) -> DiagnosticTargetIds {
-    let settings = DiagnosticSettingsRepository::get(fixture.database())
-        .await
-        .unwrap();
-    DiagnosticSettingsRepository::update(
-        fixture.database(),
-        settings.revision,
-        Some(fixture.downstream_key_id()),
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
     let catalog = fixture
         .app_state()
         .catalog()
@@ -144,6 +132,7 @@ async fn go_command_formal_diagnostics_share_the_fixed_session_and_native_materi
             let credential = prepare_disconnect_case(&fixture, target, api, case).await;
             let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
                 Arc::clone(fixture.app_state()),
+                DiagnosticActor::for_test(fixture.downstream_user_id()),
                 credential,
                 DiagnosticRequestCancellation::new(),
             )
@@ -177,7 +166,7 @@ async fn go_command_formal_diagnostics_share_the_fixed_session_and_native_materi
 }
 
 #[tokio::test]
-async fn ollama_cloud_formal_diagnostics_use_the_selected_consumer_and_post_its_debit() {
+async fn ollama_cloud_formal_diagnostics_record_cost_without_wallet_debit() {
     use cyder_database::user::self_credit::UserSelfCreditRepository;
     use cyder_domain::{model::BillingScene, usage::observation::TOKEN_INPUT_STANDARD};
     let channel = ChannelType::OllamaCloud;
@@ -228,6 +217,7 @@ async fn ollama_cloud_formal_diagnostics_use_the_selected_consumer_and_post_its_
         .await;
         let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
             Arc::clone(fixture.app_state()),
+            DiagnosticActor::for_test(fixture.downstream_user_id()),
             credential,
             DiagnosticRequestCancellation::new(),
         )
@@ -244,7 +234,8 @@ async fn ollama_cloud_formal_diagnostics_use_the_selected_consumer_and_post_its_
         let saved = terminal.input();
         assert_eq!(saved.record.api_id, Some(api));
         assert_eq!(saved.record.user_id.get(), fixture.downstream_user_id());
-        assert_eq!(saved.record.api_key_id.get(), fixture.downstream_key_id());
+        assert!(saved.record.api_key_id.is_none());
+        assert!(saved.record.api_key_credential_id.is_none());
         assert_eq!(
             saved.record.provider_credential_id.unwrap().get(),
             target.credential_id
@@ -253,7 +244,7 @@ async fn ollama_cloud_formal_diagnostics_use_the_selected_consumer_and_post_its_
             saved.record.request_source,
             cyder_domain::request_evidence::facts::RequestSource::AdminDiagnostic
         );
-        assert_eq!(saved.data.primary_wallet_amount_picos.get(), 6_000_000);
+        assert_eq!(saved.data.primary_wallet_amount_picos.get(), 0);
         let ledger = UserSelfCreditRepository::transactions(
             fixture.database(),
             fixture.downstream_user_id(),
@@ -263,14 +254,12 @@ async fn ollama_cloud_formal_diagnostics_use_the_selected_consumer_and_post_its_
         )
         .await
         .unwrap();
-        assert_eq!(
+        assert_eq!(saved.data.primary_amount_picos.get(), 6_000_000);
+        assert!(
             ledger
                 .items
                 .iter()
-                .filter(|row| row.request_id.as_deref() == Some(id.as_str()))
-                .map(|row| row.amount_picos)
-                .collect::<Vec<_>>(),
-            [-6_000_000],
+                .all(|row| row.kind != cyder_domain::credit::CreditTransactionKind::CostDebit)
         );
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.stop().await;
@@ -295,7 +284,7 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
     .await;
     let target = configure_diagnostic_target(&fixture).await;
     let base = |intent, fingerprint| DiagnosticPlanInput {
-        manager_id: 1,
+        manager_id: fixture.downstream_user_id(),
         provider_id: target.provider_id,
         intent,
         entry_kind: DiagnosticEntryKind::ModelQuick,
@@ -348,10 +337,15 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
         .app_state()
         .model_diagnostics()
         .authority()
-        .verify(token, 1, chrono::Utc::now().timestamp())
+        .verify(
+            token,
+            fixture.downstream_user_id(),
+            chrono::Utc::now().timestamp(),
+        )
         .unwrap();
     let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
         Arc::clone(fixture.app_state()),
+        DiagnosticActor::for_test(fixture.downstream_user_id()),
         credential,
         DiagnosticRequestCancellation::new(),
     )
@@ -407,9 +401,10 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let ordinary = fixture.committed_terminal(&ordinary_id).await;
     assert_eq!(
-        ordinary.input().record.api_key_id.get(),
-        persisted.record.api_key_id
+        ordinary.input().record.api_key_id.unwrap().get(),
+        fixture.downstream_key_id()
     );
+    assert_eq!(persisted.record.api_key_id, None);
     assert_eq!(
         ordinary.input().record.request_source,
         cyder_domain::request_evidence::facts::RequestSource::Standard
@@ -449,7 +444,7 @@ async fn formal_chat_diagnostics_use_saved_targets_without_persisting_context() 
         .await;
         let target = configure_diagnostic_target(&fixture).await;
         let input = |intent, preview_fingerprint| DiagnosticPlanInput {
-            manager_id: 1,
+            manager_id: fixture.downstream_user_id(),
             provider_id: target.provider_id,
             intent,
             entry_kind: DiagnosticEntryKind::ModelQuick,
@@ -487,7 +482,7 @@ async fn formal_chat_diagnostics_use_saved_targets_without_persisting_context() 
             .authority()
             .verify(
                 prepared.items[0].execution_credential.as_ref().unwrap(),
-                1,
+                fixture.downstream_user_id(),
                 chrono::Utc::now().timestamp(),
             )
             .unwrap();
@@ -497,10 +492,11 @@ async fn formal_chat_diagnostics_use_saved_targets_without_persisting_context() 
                 .as_object()
                 .unwrap()
                 .len(),
-            16
+            14
         );
         let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
             Arc::clone(fixture.app_state()),
+            DiagnosticActor::for_test(fixture.downstream_user_id()),
             credential,
             DiagnosticRequestCancellation::new(),
         )
@@ -536,7 +532,7 @@ async fn formal_chat_diagnostics_use_saved_targets_without_persisting_context() 
 }
 
 #[tokio::test]
-async fn consumer_key_disabled_after_prepare_fails_closed_without_upstream_dispatch() {
+async fn consumer_key_disabled_after_prepare_does_not_prevent_diagnostic_dispatch() {
     let upstream = MockUpstream::spawn(json!({
         "id":"resp-must-not-send","object":"response","created_at":1,"status":"completed",
         "model":"upstream-image-model","output":[]
@@ -550,7 +546,7 @@ async fn consumer_key_disabled_after_prepare_fails_closed_without_upstream_dispa
     .await;
     let target = configure_diagnostic_target(&fixture).await;
     let input = |intent, fingerprint| DiagnosticPlanInput {
-        manager_id: 1,
+        manager_id: fixture.downstream_user_id(),
         provider_id: target.provider_id,
         intent,
         entry_kind: DiagnosticEntryKind::ModelQuick,
@@ -586,7 +582,11 @@ async fn consumer_key_disabled_after_prepare_fails_closed_without_upstream_dispa
         .app_state()
         .model_diagnostics()
         .authority()
-        .verify(token, 1, chrono::Utc::now().timestamp())
+        .verify(
+            token,
+            fixture.downstream_user_id(),
+            chrono::Utc::now().timestamp(),
+        )
         .unwrap();
     {
         fixture
@@ -598,6 +598,7 @@ async fn consumer_key_disabled_after_prepare_fails_closed_without_upstream_dispa
     };
     let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
         Arc::clone(fixture.app_state()),
+        DiagnosticActor::for_test(fixture.downstream_user_id()),
         credential,
         DiagnosticRequestCancellation::new(),
     )
@@ -606,21 +607,24 @@ async fn consumer_key_disabled_after_prepare_fails_closed_without_upstream_dispa
         result.status,
         cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Failed
     );
-    assert!(result.request_ids.is_empty());
+    assert_eq!(result.request_ids.len(), 1);
+    assert_eq!(upstream.requests().await.len(), 1);
     assert!(
-        result
-            .error
-            .as_deref()
-            .is_some_and(|message| message.contains("consumer"))
+        fixture
+            .committed_terminal(&result.request_ids[0])
+            .await
+            .input()
+            .record
+            .api_key_id
+            .is_none()
     );
-    assert!(upstream.requests().await.is_empty());
 
     upstream.stop().await;
     fixture.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn consumer_change_between_sequence_steps_rejects_the_second_dispatch() {
+async fn consumer_change_between_sequence_steps_does_not_affect_diagnostics() {
     let first = json!({
         "id":"chatcmpl-consumer-step-1","object":"chat.completion","created":1,"model":"upstream-image-model",
         "choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{
@@ -659,9 +663,6 @@ async fn consumer_change_between_sequence_steps_rejects_the_second_dispatch() {
         DiagnosticCaseId::ConversationToolNonStreaming,
     )
     .await;
-    let replacement = fixture
-        .issue_user_key("replacement-diagnostic-consumer")
-        .await;
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let cancellation = DiagnosticRequestCancellation::with_test_gates(
@@ -671,6 +672,7 @@ async fn consumer_change_between_sequence_steps_rejects_the_second_dispatch() {
     let execution = tokio::spawn(
         crate::proxy::model_diagnostics::runner::execute_prepared_case(
             Arc::clone(fixture.app_state()),
+            DiagnosticActor::for_test(fixture.downstream_user_id()),
             credential,
             cancellation,
         ),
@@ -679,27 +681,24 @@ async fn consumer_change_between_sequence_steps_rejects_the_second_dispatch() {
     tokio::time::timeout(Duration::from_secs(10), entered.notified())
         .await
         .expect("diagnostic should reach the explicit sequence gate");
-    let settings = DiagnosticSettingsRepository::get(fixture.database())
+    fixture
+        .update_key(|draft| draft.is_enabled = false)
         .await
         .unwrap();
-    DiagnosticSettingsRepository::update(
-        fixture.database(),
-        settings.revision,
-        Some(replacement.key.id),
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
     release.notify_one();
 
     let result = execution.await.unwrap();
     assert_eq!(
         result.status,
-        cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Failed
+        cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Succeeded
     );
-    assert_eq!(result.request_ids.len(), 1);
-    assert_eq!(upstream.requests().await.len(), 1);
+    assert_eq!(result.request_ids.len(), 2);
+    assert_eq!(upstream.requests().await.len(), 2);
 
+    for request_id in result.request_ids {
+        let terminal = fixture.committed_terminal(&request_id).await;
+        assert!(terminal.input().record.api_key_id.is_none());
+    }
     upstream.stop().await;
     fixture.close().await;
 }
@@ -721,17 +720,6 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
         &upstream.base_url,
     )
     .await;
-    let settings = DiagnosticSettingsRepository::get(fixture.database())
-        .await
-        .unwrap();
-    DiagnosticSettingsRepository::update(
-        fixture.database(),
-        settings.revision,
-        Some(fixture.downstream_key_id()),
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
     let catalog = fixture
         .app_state()
         .catalog()
@@ -768,6 +756,7 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
     )
     .unwrap();
     let input = |step_ordinal| DiagnosticConversationInput {
+        actor: DiagnosticActor::for_test(fixture.downstream_user_id()),
         entry_kind: DiagnosticEntryKind::ModelAdvanced,
         case_id: DiagnosticCaseId::ConversationTextNonStreaming,
         provider_id: provider.id,
@@ -823,10 +812,14 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
     assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
     assert_eq!(
         receipt.cost.applicability,
-        RequestCompletionCostApplicability::Applicable
+        RequestCompletionCostApplicability::Exempt
     );
-    assert_eq!(receipt.cost.amount_picos, None);
-    assert_eq!(receipt.cost.unknown_component_count, 1);
+    assert!(receipt.cost.known_totals.is_empty());
+    assert_eq!(
+        receipt.cost.exemptions,
+        [cyder_domain::model_diagnostics::DiagnosticCostExemption::NoEffectiveRateCard].into()
+    );
+    assert_eq!(receipt.cost.unknown_component_count, 0);
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/v1/chat/completions");
@@ -873,17 +866,6 @@ async fn lifecycle_stop_accept_prevents_diagnostic_dispatch() {
         &upstream.base_url,
     )
     .await;
-    let settings = DiagnosticSettingsRepository::get(fixture.database())
-        .await
-        .unwrap();
-    DiagnosticSettingsRepository::update(
-        fixture.database(),
-        settings.revision,
-        Some(fixture.downstream_key_id()),
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
     let catalog = fixture
         .app_state()
         .catalog()
@@ -917,6 +899,7 @@ async fn lifecycle_stop_accept_prevents_diagnostic_dispatch() {
     let error = execute_diagnostic_conversation(
         Arc::clone(fixture.app_state()),
         DiagnosticConversationInput {
+            actor: DiagnosticActor::for_test(fixture.downstream_user_id()),
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
             case_id: DiagnosticCaseId::ConversationTextNonStreaming,
             provider_id: provider.id,
@@ -984,6 +967,7 @@ async fn assert_diagnostic_utility_dispatch(
     let outcome = execute_diagnostic_utility(
         Arc::clone(fixture.app_state()),
         DiagnosticUtilityInput {
+            actor: DiagnosticActor::for_test(fixture.downstream_user_id()),
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
             case_id,
             provider_id: target.provider_id,
@@ -1121,7 +1105,7 @@ async fn newapi_chat_image_diagnostic_runs_native_nonstreaming_case() {
     .await;
     let target = configure_diagnostic_target(&fixture).await;
     let input = |intent, preview_fingerprint| DiagnosticPlanInput {
-        manager_id: 1,
+        manager_id: fixture.downstream_user_id(),
         provider_id: target.provider_id,
         intent,
         entry_kind: DiagnosticEntryKind::ModelAdvanced,
@@ -1162,12 +1146,13 @@ async fn newapi_chat_image_diagnostic_runs_native_nonstreaming_case() {
         .authority()
         .verify(
             prepared.items[0].execution_credential.as_ref().unwrap(),
-            1,
+            fixture.downstream_user_id(),
             chrono::Utc::now().timestamp(),
         )
         .unwrap();
     let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
         Arc::clone(fixture.app_state()),
+        DiagnosticActor::for_test(fixture.downstream_user_id()),
         credential,
         DiagnosticRequestCancellation::new(),
     )
@@ -1192,11 +1177,15 @@ async fn newapi_chat_image_diagnostic_runs_native_nonstreaming_case() {
 
 #[tokio::test]
 async fn xai_hosted_tool_diagnostic_uses_local_binding_without_wire_model() {
+    use cyder_domain::{
+        model::BillingScene,
+        usage::observation::{IMAGE_OUTPUT_FINAL, TOKEN_INPUT_STANDARD},
+    };
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACAQMAAABIeJ9nAAAAA1BMVEX/AAAZ4gk3AAAADElEQVQI12NgYGAAAAAEAAEnNCcKAAAAAElFTkSuQmCC";
     let upstream = MockUpstream::spawn(json!({
         "id":"resp-tool","object":"response","status":"completed","model":"upstream-image-model",
         "output":[{"type":"image_generation_call","id":"call-1","status":"completed","result":PNG}],
-        "usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3},
+        "usage":{"input_tokens":2,"input_tokens_details":{"cached_tokens":0},"output_tokens":1,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":3},
         "tool_usage":{"image_gen":{"images":1}}
     }))
     .await;
@@ -1208,6 +1197,16 @@ async fn xai_hosted_tool_diagnostic_uses_local_binding_without_wire_model() {
     .await;
     let tool_id = fixture
         .create_and_select_hosted_image_tool("diagnostic-image-tool")
+        .await;
+    fixture
+        .make_scenes_metered(&[(BillingScene::Conversation, TOKEN_INPUT_STANDARD, 5)])
+        .await;
+    fixture
+        .make_model_scenes_metered(
+            tool_id,
+            "CNY",
+            &[(BillingScene::HostedImageTool, IMAGE_OUTPUT_FINAL, 72_691)],
+        )
         .await;
     let host = configure_diagnostic_target(&fixture).await;
     let catalog = fixture
@@ -1222,7 +1221,7 @@ async fn xai_hosted_tool_diagnostic_uses_local_binding_without_wire_model() {
         .find(|model| model.id == tool_id)
         .unwrap();
     let input = |intent, preview_fingerprint| DiagnosticPlanInput {
-        manager_id: 1,
+        manager_id: fixture.downstream_user_id(),
         provider_id: host.provider_id,
         intent,
         entry_kind: DiagnosticEntryKind::ModelAdvanced,
@@ -1264,12 +1263,13 @@ async fn xai_hosted_tool_diagnostic_uses_local_binding_without_wire_model() {
         .authority()
         .verify(
             prepared.items[0].execution_credential.as_ref().unwrap(),
-            1,
+            fixture.downstream_user_id(),
             chrono::Utc::now().timestamp(),
         )
         .unwrap();
     let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
         Arc::clone(fixture.app_state()),
+        DiagnosticActor::for_test(fixture.downstream_user_id()),
         credential,
         DiagnosticRequestCancellation::new(),
     )
@@ -1279,6 +1279,26 @@ async fn xai_hosted_tool_diagnostic_uses_local_binding_without_wire_model() {
         cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Succeeded,
         "{result:?}"
     );
+    assert_eq!(result.request_ids.len(), 1);
+    assert!(result.billing_confirmed);
+    assert_eq!(
+        result.cost_status,
+        crate::proxy::model_diagnostics::runner::DiagnosticCostStatus::Complete
+    );
+    assert_eq!(result.unknown_cost_request_count, 0);
+    assert_eq!(result.component_count, 2);
+    assert_eq!(
+        serde_json::to_value(&result.known_costs).unwrap(),
+        json!([{"currency":"CNY","amount_picos":"72691"},{"currency":"USD","amount_picos":"10"}])
+    );
+    let terminal = fixture.committed_terminal(&result.request_ids[0]).await;
+    let saved = terminal.input();
+    assert_eq!(saved.data.primary_amount_picos.get(), 10);
+    assert_eq!(saved.data.primary_usd_amount_picos.get(), 10);
+    assert_eq!(saved.tools[0].amount_picos.get(), 72_691);
+    assert_eq!(saved.tools[0].usd_amount_picos.get(), 10_907);
+    assert_eq!(saved.tools[0].wallet_amount_picos.get(), 0);
+    assert!(terminal.cost_debit_picos().is_none());
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
@@ -1313,7 +1333,7 @@ async fn formal_image_diagnostics_keep_unknown_size_and_persist_receipt() {
         .await;
         let target = configure_diagnostic_target(&fixture).await;
         let input = |intent, preview_fingerprint| DiagnosticPlanInput {
-            manager_id: 1,
+            manager_id: fixture.downstream_user_id(),
             provider_id: target.provider_id,
             intent,
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
@@ -1358,12 +1378,13 @@ async fn formal_image_diagnostics_keep_unknown_size_and_persist_receipt() {
             .authority()
             .verify(
                 prepared.items[0].execution_credential.as_ref().unwrap(),
-                1,
+                fixture.downstream_user_id(),
                 chrono::Utc::now().timestamp(),
             )
             .unwrap();
         let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
             Arc::clone(fixture.app_state()),
+            DiagnosticActor::for_test(fixture.downstream_user_id()),
             credential,
             DiagnosticRequestCancellation::new(),
         )
@@ -1423,6 +1444,7 @@ async fn image_diagnostics_use_native_json_and_multipart_parsers_without_downloa
     let outcome = execute_diagnostic_images(
         Arc::clone(generation_fixture.app_state()),
         DiagnosticImagesInput {
+            actor: DiagnosticActor::for_test(generation_fixture.downstream_user_id()),
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
             case_id: DiagnosticCaseId::ImageGeneration,
             provider_id: target.provider_id,
@@ -1489,6 +1511,7 @@ async fn image_diagnostics_use_native_json_and_multipart_parsers_without_downloa
     let outcome = execute_diagnostic_images(
         Arc::clone(edit_fixture.app_state()),
         DiagnosticImagesInput {
+            actor: DiagnosticActor::for_test(edit_fixture.downstream_user_id()),
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
             case_id: DiagnosticCaseId::ImageEdit,
             provider_id: target.provider_id,
@@ -1575,6 +1598,7 @@ async fn hosted_image_tool_diagnostic_freezes_host_and_tool_as_one_request_with_
     let outcome = execute_diagnostic_conversation(
         Arc::clone(fixture.app_state()),
         DiagnosticConversationInput {
+            actor: DiagnosticActor::for_test(fixture.downstream_user_id()),
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
             case_id: DiagnosticCaseId::HostedImageTool,
             provider_id: target.provider_id,
@@ -1661,6 +1685,7 @@ async fn conversation_image_output_diagnostic_uses_the_native_generation_contrac
     let outcome = execute_diagnostic_conversation(
         Arc::clone(fixture.app_state()),
         DiagnosticConversationInput {
+            actor: DiagnosticActor::for_test(fixture.downstream_user_id()),
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
             case_id: DiagnosticCaseId::ConversationImageOutput,
             provider_id: target.provider_id,
@@ -1740,10 +1765,12 @@ async fn cancelling_an_inflight_image_diagnostic_releases_the_image_capacity_lea
     }))
     .unwrap();
     let app_state = Arc::clone(fixture.app_state());
+    let actor = DiagnosticActor::for_test(fixture.downstream_user_id());
     let task = tokio::spawn(async move {
         execute_diagnostic_images(
             app_state,
             DiagnosticImagesInput {
+                actor,
                 entry_kind: DiagnosticEntryKind::ModelAdvanced,
                 case_id: DiagnosticCaseId::ImageGeneration,
                 provider_id: target.provider_id,
@@ -1810,17 +1837,6 @@ async fn streaming_conversation_consumes_the_terminal_frame_before_returning_suc
         &upstream.base_url,
     )
     .await;
-    let settings = DiagnosticSettingsRepository::get(fixture.database())
-        .await
-        .unwrap();
-    DiagnosticSettingsRepository::update(
-        fixture.database(),
-        settings.revision,
-        Some(fixture.downstream_key_id()),
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
     let catalog = fixture
         .app_state()
         .catalog()
@@ -1859,6 +1875,7 @@ async fn streaming_conversation_consumes_the_terminal_frame_before_returning_suc
     let outcome = execute_diagnostic_conversation(
         Arc::clone(fixture.app_state()),
         DiagnosticConversationInput {
+            actor: DiagnosticActor::for_test(fixture.downstream_user_id()),
             entry_kind: DiagnosticEntryKind::ModelAdvanced,
             case_id: DiagnosticCaseId::ConversationTextStreaming,
             provider_id: provider.id,
@@ -1956,6 +1973,7 @@ async fn vision_and_reasoning_templates_execute_with_distinct_reasoning_observat
         let outcome = execute_diagnostic_conversation(
             Arc::clone(fixture.app_state()),
             DiagnosticConversationInput {
+                actor: DiagnosticActor::for_test(fixture.downstream_user_id()),
                 entry_kind: DiagnosticEntryKind::ModelAdvanced,
                 case_id,
                 provider_id: target.provider_id,
@@ -2010,17 +2028,6 @@ async fn request_level_cancellation_stops_an_inflight_stream_and_persists_cancel
         &upstream.base_url,
     )
     .await;
-    let settings = DiagnosticSettingsRepository::get(fixture.database())
-        .await
-        .unwrap();
-    DiagnosticSettingsRepository::update(
-        fixture.database(),
-        settings.revision,
-        Some(fixture.downstream_key_id()),
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
     let catalog = fixture
         .app_state()
         .catalog()
@@ -2055,10 +2062,12 @@ async fn request_level_cancellation_stops_an_inflight_stream_and_persists_cancel
     let model_version_id = model.version_id;
     let credential_id = credential.id;
     let requested_model = fixture.requested_model().to_string();
+    let actor = DiagnosticActor::for_test(fixture.downstream_user_id());
     let task = tokio::spawn(async move {
         execute_diagnostic_conversation(
             app_state,
             DiagnosticConversationInput {
+                actor,
                 entry_kind: DiagnosticEntryKind::ModelAdvanced,
                 case_id: DiagnosticCaseId::ConversationTextStreaming,
                 provider_id,
@@ -2136,17 +2145,6 @@ async fn dropping_the_execution_future_cancels_body_and_releases_lifecycle_owner
         &upstream.base_url,
     )
     .await;
-    let settings = DiagnosticSettingsRepository::get(fixture.database())
-        .await
-        .unwrap();
-    DiagnosticSettingsRepository::update(
-        fixture.database(),
-        settings.revision,
-        Some(fixture.downstream_key_id()),
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
     let catalog = fixture
         .app_state()
         .catalog()
@@ -2182,10 +2180,12 @@ async fn dropping_the_execution_future_cancels_body_and_releases_lifecycle_owner
     let requested_model = fixture.requested_model().to_string();
     let cancellation = DiagnosticRequestCancellation::new();
     let task_cancellation = cancellation.clone();
+    let actor = DiagnosticActor::for_test(fixture.downstream_user_id());
     let task = tokio::spawn(async move {
         execute_diagnostic_conversation(
             app_state,
             DiagnosticConversationInput {
+                actor,
                 entry_kind: DiagnosticEntryKind::ModelAdvanced,
                 case_id: DiagnosticCaseId::ConversationTextStreaming,
                 provider_id,
@@ -2276,7 +2276,7 @@ async fn prepare_disconnect_case(
     case_id: DiagnosticCaseId,
 ) -> crate::service::model_diagnostics::DiagnosticExecutionCredential {
     let input = |intent, fingerprint| DiagnosticPlanInput {
-        manager_id: 1,
+        manager_id: fixture.downstream_user_id(),
         provider_id: target.provider_id,
         intent,
         entry_kind: DiagnosticEntryKind::ModelAdvanced,
@@ -2312,12 +2312,17 @@ async fn prepare_disconnect_case(
         .app_state()
         .model_diagnostics()
         .authority()
-        .verify(token, 1, chrono::Utc::now().timestamp())
+        .verify(
+            token,
+            fixture.downstream_user_id(),
+            chrono::Utc::now().timestamp(),
+        )
         .unwrap()
 }
 
 async fn disconnect_http_case_when(
     app_state: Arc<AppState>,
+    actor: DiagnosticActor,
     credential: crate::service::model_diagnostics::DiagnosticExecutionCredential,
     cancellation: DiagnosticRequestCancellation,
     entered: &tokio::sync::Notify,
@@ -2346,6 +2351,7 @@ async fn disconnect_http_case_when(
                 .expect("test request owns one global diagnostic permit");
             crate::proxy::model_diagnostics::runner::execute_prepared_case(
                 app_state,
+                actor,
                 credential,
                 cancellation,
             )
@@ -2489,18 +2495,18 @@ async fn assert_disconnect_facts(fixture: &ImageRouterFixture, expected_count: u
                     ))
             );
         }
-        let charged = saved.data.primary_wallet_amount_picos.get();
-        let debits: Vec<_> = ledger
-            .items
-            .iter()
-            .filter(|entry| {
-                entry.request_id.as_deref() == Some(row.record.request_id.as_str())
-                    && entry.kind == cyder_domain::credit::CreditTransactionKind::CostDebit
-            })
-            .map(|entry| entry.amount_picos)
-            .collect();
-        assert_eq!(debits, if charged == 0 { vec![] } else { vec![-charged] });
+        assert!(terminal.cost_debit_picos().is_none());
     }
+    let debits: Vec<_> = ledger
+        .items
+        .iter()
+        .filter(|entry| entry.kind == cyder_domain::credit::CreditTransactionKind::CostDebit)
+        .map(|entry| {
+            assert!(entry.request_id.is_none());
+            entry.amount_picos
+        })
+        .collect();
+    assert!(debits.is_empty());
     assert_eq!(
         fixture
             .app_state()
@@ -2547,6 +2553,7 @@ async fn real_http_disconnect_cancels_non_streaming_response_wait() {
     .await;
     disconnect_http_case_when(
         Arc::clone(fixture.app_state()),
+        DiagnosticActor::for_test(fixture.downstream_user_id()),
         credential,
         DiagnosticRequestCancellation::new(),
         &entered,
@@ -2588,6 +2595,7 @@ async fn real_http_disconnect_cancels_image_generation_and_releases_capacity() {
     .await;
     disconnect_http_case_when(
         Arc::clone(fixture.app_state()),
+        DiagnosticActor::for_test(fixture.downstream_user_id()),
         credential,
         DiagnosticRequestCancellation::new(),
         &entered,
@@ -2638,6 +2646,7 @@ async fn real_http_disconnect_between_tool_steps_prevents_the_second_dispatch() 
         DiagnosticRequestCancellation::with_test_gates(Some((Arc::clone(&entered), release)), None);
     disconnect_http_case_when(
         Arc::clone(fixture.app_state()),
+        DiagnosticActor::for_test(fixture.downstream_user_id()),
         credential,
         cancellation,
         &entered,
@@ -2709,6 +2718,7 @@ async fn delayed_writer_disconnect(writer_failure: bool) {
     held.batch_execute("BEGIN IMMEDIATE;").unwrap();
     disconnect_http_case_when(
         Arc::clone(fixture.app_state()),
+        DiagnosticActor::for_test(fixture.downstream_user_id()),
         credential,
         cancellation,
         &entered,
@@ -2809,7 +2819,7 @@ async fn delayed_writer_disconnect(writer_failure: bool) {
             .accounting_flags
             .contains(cyder_domain::request_evidence::facts::AccountingFlags::COST_INCLUDED)
     );
-    assert_eq!(saved.data.primary_wallet_amount_picos.get(), 6_000_000);
+    assert_eq!(saved.data.primary_wallet_amount_picos.get(), 0);
     let ledger = cyder_database::user::self_credit::UserSelfCreditRepository::transactions(
         fixture.database(),
         fixture.downstream_user_id(),
@@ -2823,17 +2833,13 @@ async fn delayed_writer_disconnect(writer_failure: bool) {
     let debits: Vec<_> = ledger
         .items
         .iter()
-        .filter(|entry| {
-            entry.request_id.as_deref() == Some(request_id.as_str())
-                && entry.kind == cyder_domain::credit::CreditTransactionKind::CostDebit
+        .filter(|entry| entry.kind == cyder_domain::credit::CreditTransactionKind::CostDebit)
+        .map(|entry| {
+            assert!(entry.request_id.is_none());
+            entry.amount_picos
         })
-        .map(|entry| entry.amount_picos)
         .collect();
-    assert_eq!(
-        debits,
-        [-6_000_000],
-        "disconnect must retain exactly one real debit"
-    );
+    assert!(debits.is_empty());
     assert_eq!(
         cyder_database::user::UserRepository::get(fixture.database(), fixture.downstream_user_id())
             .await
@@ -2841,7 +2847,7 @@ async fn delayed_writer_disconnect(writer_failure: bool) {
             .wallet
             .amounts()
             .available(),
-        balance_before - 6_000_000
+        balance_before
     );
 
     upstream.stop().await;
@@ -2856,6 +2862,7 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
     #[derive(Clone)]
     struct HttpState {
         app_state: Arc<AppState>,
+        actor: DiagnosticActor,
         credential: crate::service::model_diagnostics::DiagnosticExecutionCredential,
     }
 
@@ -2871,6 +2878,7 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
         Json(
             crate::proxy::model_diagnostics::runner::execute_prepared_case(
                 state.app_state,
+                state.actor,
                 state.credential,
                 DiagnosticRequestCancellation::new(),
             )
@@ -2895,7 +2903,7 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
     .await;
     let target = configure_diagnostic_target(&fixture).await;
     let input = |intent, fingerprint| DiagnosticPlanInput {
-        manager_id: 1,
+        manager_id: fixture.downstream_user_id(),
         provider_id: target.provider_id,
         intent,
         entry_kind: DiagnosticEntryKind::ModelAdvanced,
@@ -2931,13 +2939,18 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
         .app_state()
         .model_diagnostics()
         .authority()
-        .verify(token, 1, chrono::Utc::now().timestamp())
+        .verify(
+            token,
+            fixture.downstream_user_id(),
+            chrono::Utc::now().timestamp(),
+        )
         .unwrap();
     let before = fixture.app_state().evidence_writer().snapshot().inserted;
     let router = Router::new()
         .route("/run", post(run))
         .with_state(HttpState {
             app_state: Arc::clone(fixture.app_state()),
+            actor: DiagnosticActor::for_test(fixture.downstream_user_id()),
             credential,
         });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

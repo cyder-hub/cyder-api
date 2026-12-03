@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
-import { createCurrentRateCard, database, initializeFx, wait, delay } from '../helpers/nativeConsole.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { createCurrentRateCard, initializeFx, wait, delay } from '../helpers/nativeConsole.mjs';
 
-/** Real formal execution from the detail UI; every charge is checked in native Evidence/ledger rows. */
+/** Real formal execution from the detail UI; actor and monetary participation are checked in native Evidence and ledger rows. */
 export async function providerDetailDiagnostics(app, page, actors, access, messages) {
  const label=messages.providerEditPage.diagnostics, calls=[],quotaCalls=[],active=new Set(),intents=[];
  let mode='complete',fault=null,maximum=0;
@@ -23,18 +23,24 @@ export async function providerDetailDiagnostics(app, page, actors, access, messa
   }catch(error){fault=String(error);res.writeHead(500);res.end();}
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const pids=[];let owner=actors.user.user_id;
- const facts=()=>database(app.dbPath,String.raw`import sqlite3,json,sys
-c=sqlite3.connect(sys.argv[1]);ids=json.loads(sys.argv[2]);uid=int(sys.argv[3]);marks=','.join('?' for _ in ids);rows=c.execute('SELECT r.request_id,r.request_source,r.status,r.user_id,CAST(d.primary_wallet_amount_picos AS TEXT),d.request_transform_status,d.response_transform_status FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id IN ('+marks+') ORDER BY r.record_id',ids).fetchall();debits=c.execute('SELECT r.request_id,CAST(t.amount_picos AS TEXT) FROM credit_transaction t JOIN request_record r ON r.record_id=t.request_record_id WHERE t.user_id=? AND t.kind=\'COST_DEBIT\' AND r.provider_id IN ('+marks+') ORDER BY t.id',[uid]+ids).fetchall();wallet=str(c.execute('SELECT available_amount_picos FROM credit_account WHERE user_id=?',(uid,)).fetchone()[0]);print(json.dumps({'rows':rows,'debits':debits,'wallet':wallet}));c.close()`,[JSON.stringify(pids),String(owner)]);
+ const pids=[];const owner=actors.manager.user_id;
+ const facts=()=>{
+  const db=new DatabaseSync(app.dbPath,{readOnly:true});
+  try{
+   const marks=pids.map(()=>'?').join(',');
+   const rows=db.prepare("SELECT r.request_id AS id,r.request_source AS source,r.status,r.user_id AS actor,CAST(d.primary_wallet_amount_picos AS TEXT) AS wallet,r.api_key_id AS key,r.api_key_credential_id AS credential,CAST(d.primary_amount_picos AS TEXT) AS cost FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id IN ("+marks+") ORDER BY r.record_id").all(...pids);
+   const debits=db.prepare("SELECT r.request_id FROM credit_transaction t JOIN request_record r ON r.record_id=t.request_record_id WHERE t.kind='COST_DEBIT' AND r.provider_id IN ("+marks+")").all(...pids);
+   const wallet=db.prepare("SELECT CAST(available_amount_picos AS TEXT) AS value FROM credit_account WHERE user_id=?").get(owner).value;
+   return {rows,debits,wallet};
+  } finally {db.close();}
+ };
  const capture=event=>{const value=JSON.parse(event.data);if(value.method==='Network.requestWillBeSent'&&value.params.request.url.includes('/diagnostics/plan')){const payload=JSON.parse(value.params.request.postData);intents.push({intent:payload.intent,entry_kind:payload.entry_kind});}};
  page.ws.addEventListener('message',capture);
  try {
   await initializeFx(app,access.admin);
-  const group=app.ok(await app.api('POST','/api/admin/user-groups',{name:'Synthetic detail diagnostics access',default_action:'ALLOW',rules:[],is_enabled:true},access.admin),'formal access');
-  app.ok(await app.api('PATCH',`/api/admin/user/${owner}/groups`,{add_group_ids:[group.state.id],remove_group_ids:[]},access.admin),'consumer access');
-  app.ok(await app.api('POST',`/api/admin/user/${owner}/wallet/adjustments`,{operation_id:randomUUID(),operation:'ADD',amount_micros:1_000_000,reason:'Isolated detail diagnostic funding'},access.admin),'funded consumer');
   const card=await createCurrentRateCard(app,access.admin,{name:'Detail exact diagnostic rate',scene:'CONVERSATION',currency_code:'USD',pricing:{standard:{tier_mode:'NONE',base:{min_basis_quantity:'0',items:[{selector:{kind:'REQUEST_COUNT'},unit_price:{mode:'FLAT',amount_picos:'3000000000'},charge_trigger:'UPSTREAM_SUCCESS'}]},tiers:[]},scheduled:null}});
-  const provider=app.ok(await app.api('POST','/api/admin/provider',{name:'Detail formal diagnostics',provider_key:'detail-formal-diagnostics',channel_type:'NEW_API',channel_config:{channel_type:'NEW_API',config:{base_url:`http://127.0.0.1:${server.address().port}/diag/`,use_proxy:false,generation_api_policy:{default_api:'chat_completions',disabled_apis:['responses','messages','generate_content']}}}},access.manager),'formal Provider');pids.push(provider.id);
+  const diagnosticChannelConfig={channel_type:'NEW_API',config:{base_url:`http://127.0.0.1:${server.address().port}/diag/`,use_proxy:false,generation_api_policy:{default_api:'chat_completions',disabled_apis:['responses','messages','generate_content']}}};
+  const provider=app.ok(await app.api('POST','/api/admin/provider',{name:'Detail formal diagnostics',provider_key:'detail-formal-diagnostics',channel_type:'NEW_API',channel_config:diagnosticChannelConfig},access.manager),'formal Provider');pids.push(provider.id);
   const credentials=[];for(const suffix of ['a','b'])credentials.push(app.ok(await app.api('POST',`/api/admin/provider/${provider.id}/credentials`,{api_key:`synthetic-detail-diagnostic-${suffix}`,description:`Formal Key ${suffix}`},access.manager),'formal credential'));
   const createModel=async(pid,index)=>app.ok(await app.api('POST','/api/admin/model',{provider_id:pid,public_name:`detail-formal-${index}`,upstream_model_name:`synthetic-detail-${index}`,capabilities:['CONVERSATION'],is_enabled:true,direct_access_enabled:true,billing_profiles:[{scene:'CONVERSATION',accounting_mode:'WALLET_AND_COST',rate_card_id:card.id}]},access.manager),'metered model');
   const models=[];for(let i=1;i<=51;i++)models.push(await createModel(provider.id,i));
@@ -47,18 +53,14 @@ c=sqlite3.connect(sys.argv[1]);ids=json.loads(sys.argv[2]);uid=int(sys.argv[3]);
   const allowanceState=()=>page.eval(`(()=>{const store=document.querySelector('#app').__vue_app__.config.globalProperties.$pinia.state.value['provider-balance'];return store?JSON.parse(JSON.stringify({item:store.itemsByProviderId[${provider.id}],attempt:store.attemptsByProviderId[${provider.id}]})):null;})()`);
   await wait(async()=>{const snapshot=await allowanceState();return snapshot?.attempt?.snapshotAt!=null;},'completed allowance snapshot');
   const beforeDiagnostic=await allowanceState();assert.equal(beforeDiagnostic.attempt.stale,null);
-  const opening=BigInt(facts().wallet);
-  const initialSetting=app.ok(await app.api('GET','/api/admin/model-diagnostics/settings',undefined,access.admin),'initial diagnostic selection');
-  if(initialSetting.default_api_key_id!==null)app.ok(await app.api('PUT','/api/admin/model-diagnostics/settings',{expected_revision:initialSetting.revision,default_api_key_id:null},access.admin),'clear isolated diagnostic selection');
-  // No selected consumer is a formal blocker, never a free upstream probe.
-  await page.click(modelSelector);await page.wait(`${JSON.stringify(modelSelector)} && document.querySelector(${JSON.stringify(modelSelector)})?.getAttribute('data-diagnostic-status')==='error'`,'unconfigured consumer blocked');
-  assert.equal(calls.length,0);assert.equal(facts().rows.length,0);
-  const key=app.ok(await app.api('POST','/api/me/keys',{name:'Detail selected consumer'},access.user),'consumer Key');
-  const setting=app.ok(await app.api('GET','/api/admin/model-diagnostics/settings',undefined,access.admin),'diagnostic setting');
-  app.ok(await app.api('PUT','/api/admin/model-diagnostics/settings',{expected_revision:setting.revision,default_api_key_id:key.key.id},access.admin),'admin selects existing consumer');
+  const opening=BigInt(facts().wallet);assert.equal(opening,0n);
   await page.click(modelSelector);await wait(()=>facts().rows.length===1,'single model real commit');
   await page.wait(`document.querySelector(${JSON.stringify(modelSelector)})?.getAttribute('data-diagnostic-status')==='success'`,'single model result');
-  await page.eval(`document.querySelector(${JSON.stringify(modelSelector)}).focus()`);
+  const showResult = async selector => {
+   await page.send("Input.dispatchMouseEvent", {type: "mouseMoved", x: 1, y: 1});
+   await page.eval("document.querySelector(" + JSON.stringify(selector) + ").dispatchEvent(new FocusEvent('focus'))");
+  };
+  await showResult(modelSelector);
   await page.wait("!!document.querySelector('[data-diagnostic-billing]')",'diagnostic billing facts retained');
   assert.equal(await page.eval("document.querySelector('[data-diagnostic-facts]').textContent.includes('USD 0.003')"),true);
   assert.equal(await page.eval("!!document.querySelector('#allowance [data-diagnostic-billing]') || /\\b(tokens?|cost|consumption)\\b/i.test(document.querySelector('#allowance').textContent)"),false);
@@ -94,11 +96,84 @@ c=sqlite3.connect(sys.argv[1]);ids=json.loads(sys.argv[2]);uid=int(sys.argv[3]);
    const input={provider_id:go.id,model_id:modelId,request_contract:'CHAT_COMPLETIONS',suffix:null,enabled:true,expose_in_models:false,rules:[{placement:'HEADER',target:'x-opencode-session',operation,value_json:value,description:'Fixed header wins after shared Patch'}]};const path=modelId===null?`/api/admin/provider/${go.id}/request-patches`:`/api/admin/provider/${go.id}/models/${modelId}/request-patches`;app.ok(await app.api('POST',path,input,access.manager),'Go direct Patch');
   }
   await page.navigate(`/app/admin/provider/${go.id}`);await page.wait("!!document.querySelector('[data-provider-model] [data-diagnostic-status]')",'Go detail');await page.click('[data-provider-model] [data-diagnostic-status]');await wait(()=>facts().rows.length===62,'Go native formal record');assert.equal(calls.at(-1).session,'diagnostic-fixed-session');
-  const saved=facts();assert.equal(new Set(saved.rows.map(row=>row[0])).size,62);assert.ok(saved.rows.every(row=>row[1]==='ADMIN_DIAGNOSTIC'&&String(row[3])===String(owner)));assert.equal(saved.rows.filter(row=>row[2]==='CANCELLED').length,4);assert.equal(saved.rows.filter(row=>row[2]==='ERROR').length,1);
-  assert.ok(saved.rows.filter(row=>row[2]==='SUCCESS').every(row=>row[4]==='3000000000'));
-  assert.equal(new Set(saved.debits.map(row=>row[0])).size,saved.debits.length);for(const row of saved.rows.filter(row=>row[4]!==null&&row[4]!=='0'))assert.equal(saved.debits.filter(debit=>debit[0]===row[0]&&BigInt(debit[1])===-BigInt(row[4])).length,1);
-  assert.equal(opening-BigInt(saved.wallet),saved.debits.reduce((sum,row)=>sum-BigInt(row[1]),0n));assert.equal(fault,null);assert.equal(maximum,3);assert.equal(opening-BigInt(saved.wallet),186_000_000_000n);
+  const saved=facts();assert.equal(new Set(saved.rows.map(row=>row.id)).size,62);assert.ok(saved.rows.every(row=>row.source==='ADMIN_DIAGNOSTIC'&&String(row.actor)===String(owner)&&row.key===null&&row.credential===null));assert.equal(saved.rows.filter(row=>row.status==='CANCELLED').length,4);assert.equal(saved.rows.filter(row=>row.status==='ERROR').length,1);
+  assert.ok(saved.rows.filter(row=>row.status==='SUCCESS').every(row=>row.wallet==='0'&&row.cost==='3000000000'));
+  assert.deepEqual(saved.debits,[]);assert.equal(BigInt(saved.wallet),opening);assert.equal(fault,null);assert.equal(maximum,3);
   for(const kind of ['MODEL_QUICK','CREDENTIAL_QUICK','ALL_MODELS','ALL_CREDENTIALS','MODEL_ADVANCED'])assert.ok(intents.some(item=>item.entry_kind===kind&&item.intent==='PREPARE'),kind);
-  assert.equal(quotaCalls.length,2);return {requests:saved.rows.length,debits:saved.debits.length,charged_picos:String(opening-BigInt(saved.wallet)),max_in_flight:maximum,all_models:51,all_credentials:2,quota_calls:quotaCalls.length,intents,calls};
+  const tokenPrice = (direction, cache, amount_picos) => ({
+   selector: {kind: "USAGE", key: {measure: "TOKEN", direction, modality: "ALL", cache, purpose: "STANDARD", scope: "COMPONENT"}},
+   unit_price: {mode: "FLAT", amount_picos},
+  });
+  const priceFor = (name, items) => createCurrentRateCard(app, access.admin, {
+   name, scene: "CONVERSATION", currency_code: "USD",
+   pricing: {standard: {tier_mode: "NONE", base: {min_basis_quantity: "0", items}, tiers: []}, scheduled: null},
+  });
+  const zero = await priceFor("Formal zero price", [tokenPrice("INPUT", "UNCACHED", "0"), tokenPrice("OUTPUT", "NOT_APPLICABLE", "0")]);
+  const partial = await priceFor("Formal partial price", [tokenPrice("INPUT", "UNCACHED", "2500000")]);
+  const costProvider = app.ok(await app.api("POST", "/api/admin/provider", {
+   name: "Formal cost evidence", provider_key: "formal-cost-evidence", channel_type: "NEW_API",
+   channel_config: diagnosticChannelConfig,
+  }, access.manager), "cost evidence Provider");
+  pids.push(costProvider.id);
+  app.ok(await app.api("POST", "/api/admin/provider/" + costProvider.id + "/credentials", {
+   api_key: "synthetic-detail-diagnostic-cost", description: "Saved cost probe credential",
+  }, access.manager), "cost evidence credential");
+
+  const cases = [
+   {name: "disabled", mode: "VALUATION_ONLY", card: card.id, status: "NOT_BILLABLE", reason: label.costExemption.COST_DISABLED},
+   {name: "unbound", mode: "COST_ONLY", card: null, status: "NOT_BILLABLE", reason: label.costExemption.NO_EFFECTIVE_RATE_CARD},
+   {name: "zero", mode: "COST_ONLY", card: zero.id, status: "COMPLETE", amount: "USD 0"},
+   {name: "partial", mode: "COST_ONLY", card: partial.id, status: "PARTIAL", amount: "USD 0.000000000005"},
+   {name: "writer-failure", mode: "COST_ONLY", card: zero.id, status: "UNKNOWN", fails: true},
+  ];
+  for (const scenario of cases) {
+   const testModel = app.ok(await app.api("POST", "/api/admin/model", {
+    provider_id: costProvider.id, public_name: scenario.name, upstream_model_name: scenario.name,
+    capabilities: ["CONVERSATION"], is_enabled: true,
+    billing_profiles: [{scene: "CONVERSATION", accounting_mode: scenario.mode, rate_card_id: scenario.card}],
+   }, access.manager), scenario.name);
+   if (scenario.fails) {
+    assert.ok(Number.isSafeInteger(testModel.id));
+    const db = new DatabaseSync(app.dbPath);
+    try {
+     db.exec("CREATE TRIGGER browser_diagnostic_writer_failure BEFORE INSERT ON request_record WHEN NEW.model_id="
+      + testModel.id + " BEGIN SELECT RAISE(ABORT,'controlled browser writer failure'); END;");
+    } finally {db.close();}
+   }
+   await page.navigate("/app/admin/provider/" + costProvider.id);
+   const selector = '[data-provider-model="' + testModel.id + '"] [data-diagnostic-status]';
+   await page.wait("!!document.querySelector(" + JSON.stringify(selector) + ")", scenario.name + " quick control");
+   const before = facts().rows.length;
+   const callsBefore = calls.length;
+   await page.click(selector);
+   const expected = scenario.fails ? "error" : "success";
+   await page.wait("document.querySelector(" + JSON.stringify(selector) + ")?.getAttribute('data-diagnostic-status') === " + JSON.stringify(expected), scenario.name + " result");
+   await showResult(selector);
+   const state = "[data-diagnostic-cost-status=" + scenario.status + "]";
+   await page.wait("!!document.querySelector(" + JSON.stringify(state) + ")", scenario.name + " accounting state");
+   const costText = await page.eval("document.querySelector(" + JSON.stringify(state) + ").textContent");
+   if (scenario.amount) assert.ok(costText.includes(scenario.amount), costText);
+   if (scenario.reason) assert.ok(costText.includes(scenario.reason), costText);
+   assert.equal(calls.length, callsBefore + 1);
+   const after = facts();
+   assert.equal(after.rows.length, before + (scenario.fails ? 0 : 1));
+   assert.deepEqual(after.debits, []);
+   if (!scenario.fails) {
+    const recordId = after.rows.at(-1).id;
+    const detail = app.ok(await app.api("GET", "/api/admin/request-records/" + recordId, undefined, access.manager), scenario.name + " saved evidence");
+    assert.equal(detail.diagnostic_actor.user_id, String(owner));
+    assert.equal(detail.api_key_id, null);
+    assert.equal(detail.primary_wallet_settlement_status, "NOT_REQUIRED");
+    if (scenario.reason) assert.equal(detail.diagnostic_cost_exemptions.length, 1);
+    if (scenario.name === "zero") assert.deepEqual(detail.totals.money.cost, [{currency: "USD", amount_picos: "0", usd_amount_picos: "0"}]);
+    if (scenario.name === "partial") assert.equal(detail.totals.cost_status, "PARTIALLY_RATED");
+    await page.navigate("/app/admin/record?request_id=" + recordId + "&record_tab=overview");
+    await page.wait("!!document.querySelector('[data-record-usage-cost]')", scenario.name + " saved overview");
+    assert.equal(await page.eval("!!document.querySelector('[data-record-key-mask]')"), false);
+    assert.ok(await page.eval("document.querySelector('[data-record-money=wallet]').textContent.includes(" + JSON.stringify(messages.recordMoneyLabels.notApplicableAmount) + ")"));
+    if (scenario.reason) assert.equal(await page.eval("document.querySelector('[data-diagnostic-cost-exemption]')?.textContent.trim()"), scenario.reason);
+   }
+  }
+  assert.equal(quotaCalls.length,2);return {cost_states:cases.map(scenario=>scenario.status),requests:saved.rows.length,debits:saved.debits.length,charged_picos:String(opening-BigInt(saved.wallet)),max_in_flight:maximum,all_models:51,all_credentials:2,quota_calls:quotaCalls.length,intents,calls};
  } finally {page.ws.removeEventListener('message',capture);for(const res of active)res.destroy();await new Promise(resolve=>server.close(resolve));}
 }

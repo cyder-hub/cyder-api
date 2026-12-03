@@ -38,6 +38,7 @@ use {
     crate::service::{
         app_state::AppState,
         artifact::{ArtifactCaptureHandle, ArtifactCaptureRequest, ArtifactStore},
+        billing_context::accounting::AccountingSubject,
         cache::types::CacheApiKey,
         provider_credential::{ProviderCredentialError, materialize_selected_provider_credential},
     },
@@ -85,11 +86,16 @@ pub(in crate::proxy) enum RequestExecutionKind {
 
 pub(in crate::proxy) struct RequestExecutionInput {
     pub cancellation: ProxyCancellationContext,
-    pub api_key: Arc<CacheApiKey>,
+    pub subject: RequestExecutionSubject,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
     pub request_context: Arc<ProxyRequestContext>,
     pub kind: RequestExecutionKind,
+}
+
+pub(in crate::proxy) enum RequestExecutionSubject {
+    Consumer(Arc<CacheApiKey>),
+    Diagnostic,
 }
 
 async fn fail_before_send(
@@ -144,7 +150,7 @@ pub(in crate::proxy) async fn execute_request(
 ) -> Result<Response<Body>, ProxyError> {
     let RequestExecutionInput {
         cancellation,
-        api_key,
+        subject,
         execution_plan,
         original_headers,
         request_context,
@@ -182,7 +188,6 @@ pub(in crate::proxy) async fn execute_request(
         RequestExecutionKind::Images { .. } => DownstreamProtocol::Openai,
     };
     let mut evidence_context = new_request_evidence_context(RequestEvidenceContextInput {
-        api_key: &api_key,
         target: &target,
         requested_model_name: &requested_name,
         base_requested_model_name: &base_requested_name,
@@ -190,6 +195,28 @@ pub(in crate::proxy) async fn execute_request(
         request_context: &request_context,
         downstream_protocol,
     });
+
+    let consumer = match &subject {
+        RequestExecutionSubject::Consumer(key) => Some(key.as_ref()),
+        RequestExecutionSubject::Diagnostic => None,
+    };
+    if !evidence_context
+        .evidence
+        .matches_execution_subject(consumer.map(|key| (key.id, key.credential_id)))
+    {
+        return fail_before_send(
+            &app_state,
+            evidence_context,
+            ProxyError::gateway(
+                ProxyErrorCode::ServerError,
+                ExecutionStage::Governance,
+                ResponseVisibility::NotVisible,
+                None,
+                "execution identity differs from the authenticated request evidence",
+            ),
+        )
+        .await;
+    }
 
     if matches!(&kind, RequestExecutionKind::Conversation { .. }) {
         cancellation.set_stage(ExecutionStage::Transform);
@@ -215,18 +242,25 @@ pub(in crate::proxy) async fn execute_request(
     cancellation.set_stage(ExecutionStage::Materialize);
     let mut materialized = match kind {
         RequestExecutionKind::Conversation { is_stream, .. } => {
-            let evaluation = evidence_context.evidence.sensitive_evaluation();
-            let sensitive = match super::sensitive_content::RequestSensitiveContent::from_evaluation(
-                evaluation,
-                target.frozen_channel_api.provider_id(),
-            ) {
+            let sensitive = match evidence_context
+                .evidence
+                .sensitive_evaluation()
+                .map(|evaluation| {
+                    super::sensitive_content::RequestSensitiveContent::from_evaluation(
+                        evaluation,
+                        target.frozen_channel_api.provider_id(),
+                    )
+                })
+                .transpose()
+            {
                 Ok(sensitive) => sensitive,
                 Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
             };
-            evidence_context.sensitive_content = Some(Arc::clone(&sensitive));
-            if let Err(error) = sensitive
-                .freeze(app_state.sensitive_content().as_ref(), &cancellation)
-                .await
+            evidence_context.sensitive_content = sensitive.clone();
+            if let Some(sensitive) = &sensitive
+                && let Err(error) = sensitive
+                    .freeze(app_state.sensitive_content().as_ref(), &cancellation)
+                    .await
             {
                 return fail_before_send(&app_state, evidence_context, error).await;
             }
@@ -240,17 +274,21 @@ pub(in crate::proxy) async fn execute_request(
             {
                 Ok(mut prepared) => {
                     let body = prepared.take_body();
-                    match sensitive
-                        .protect_body(
-                            app_state.sensitive_content().as_ref(),
-                            body,
-                            target.channel_api.identity(),
-                            target.downstream_protocol,
-                            app_state.max_body_size(),
-                            &cancellation,
-                        )
-                        .await
-                    {
+                    let body = if let Some(sensitive) = &sensitive {
+                        sensitive
+                            .protect_body(
+                                app_state.sensitive_content().as_ref(),
+                                body,
+                                target.channel_api.identity(),
+                                target.downstream_protocol,
+                                app_state.max_body_size(),
+                                &cancellation,
+                            )
+                            .await
+                    } else {
+                        super::materializer::serialize_body(&body)
+                    };
+                    match body {
                         Ok(bytes) => prepared.finish(bytes),
                         Err(error) => {
                             return fail_before_send(&app_state, evidence_context, error).await;
@@ -346,13 +384,16 @@ pub(in crate::proxy) async fn execute_request(
     }
 
     cancellation.set_stage(ExecutionStage::Governance);
-    let request_lease =
-        match admit_api_key_request_with_evidence(&app_state, &api_key, &evidence_context.evidence)
+    let request_lease = if let Some(api_key) = consumer {
+        match admit_api_key_request_with_evidence(&app_state, api_key, &evidence_context.evidence)
             .await
         {
-            Ok(lease) => lease,
+            Ok(lease) => Some(lease),
             Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
-        };
+        }
+    } else {
+        None
+    };
     let mut request_lease =
         UserRequestLeaseFinalizer::new(request_lease, request_context.observation());
 
@@ -513,7 +554,9 @@ pub(in crate::proxy) async fn execute_request(
         .collect();
     let billing_target = crate::service::billing_context::accounting::AccountingDispatchTarget {
         request_id: evidence_context.request_id.as_str().to_owned(),
-        api_key_id: api_key.id,
+        subject: consumer.map_or(AccountingSubject::Diagnostic, |key| {
+            AccountingSubject::ConsumerKey(key.id)
+        }),
         components,
         known_price_facts: materialized.known_price_facts.clone(),
     };

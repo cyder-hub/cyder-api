@@ -137,7 +137,7 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
         "formal HTTP fixture owns its process ID generator"
     );
     let db_url = db_path.to_string_lossy().into_owned();
-    drop(StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)).unwrap());
+    drop(StartupDatabaseConnection::establish_for_test(&db_url, Duration::from_secs(5)).unwrap());
     let mut seed = diesel::SqliteConnection::establish(&db_url).unwrap();
     let channel_config = cyder_domain::channel::ChannelConfig::Openai(
         cyder_domain::channel::KnownApiRootConfig::default(),
@@ -226,7 +226,12 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
                 username: name.into(),
                 nickname: name.into(),
                 currency: AccountCurrency::Usd,
-                opening_balance: ManagerAmountMicros::try_new(100).unwrap(),
+                opening_balance: ManagerAmountMicros::try_new(if name == "manager" {
+                    0
+                } else {
+                    100
+                })
+                .unwrap(),
                 password_verifier: verifier(USER_PASSWORD),
                 credential_epoch: uuid::Uuid::new_v4().to_string(),
                 now_ms: now,
@@ -464,10 +469,10 @@ async fn verify_operations_reads(
         model_name: String,
     }
     let mut conn = diesel::SqliteConnection::establish(db).unwrap();
-    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,r.model_id,r.provider_id,r.request_id,kv.name AS key_name,m.public_name AS model_name FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_version m ON m.id=r.model_version_id JOIN api_key kv ON kv.id=r.api_key_id ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
+    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,r.model_id,r.provider_id,r.request_id,kv.name AS key_name,m.public_name AS model_name FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_version m ON m.id=r.model_version_id JOIN api_key kv ON kv.id=r.api_key_id WHERE r.request_source='STANDARD' ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
     assert!(
         !roots.is_empty(),
-        "production diagnostic supplied real evidence"
+        "production ordinary request supplied actual consumer evidence"
     );
     drop(conn);
     let root = &roots[0];
@@ -512,6 +517,23 @@ async fn verify_operations_reads(
         }
     }
     for actor in [admin, manager] {
+        let formal_path = format!(
+            "/api/admin/request-records?source=FORMAL_DIAGNOSTIC&provider_id={}&page=1&page_size=100",
+            root.provider_id
+        );
+        let (status, formal, _) = send(
+            router,
+            request(Method::GET, &formal_path, Some(actor), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{formal}");
+        assert_eq!(formal["data"]["total"], 1);
+        let formal = &formal["data"]["items"][0];
+        assert!(formal["api_key_id"].is_null());
+        assert!(formal["api_key_credential_id"].is_null());
+        assert_eq!(formal["request_source"], "ADMIN_DIAGNOSTIC");
+        assert!(formal["diagnostic_actor"]["user_id"].is_string());
+
         let (status, context, no_store) = send(
             router,
             request(
@@ -531,10 +553,10 @@ async fn verify_operations_reads(
             db,
             actor,
             anchor,
-            json!({"user_id":root.user_id.to_string(),"api_key_id":root.key_id.to_string(),"physical_model_id":root.model_id.to_string(),"primary_model_id":root.model_id.to_string(),"provider_id":root.provider_id.to_string(),"source":"FORMAL_DIAGNOSTIC","response_mode":"NON_STREAMING"}),
+            json!({"user_id":root.user_id.to_string(),"api_key_id":root.key_id.to_string(),"physical_model_id":root.model_id.to_string(),"primary_model_id":root.model_id.to_string(),"provider_id":root.provider_id.to_string(),"source":"TRAFFIC","response_mode":"NON_STREAMING"}),
         ).await;
         for view in ["REQUEST", "COMPONENT"] {
-            let payload = json!({"time":time,"as_of_ms":anchor,"view":view,"kind":"KEY","filters":{"user_id":root.user_id.to_string(),"api_key_id":i64::MAX.to_string(),"physical_model_id":root.model_id.to_string(),"provider_id":root.provider_id.to_string(),"source":"FORMAL_DIAGNOSTIC"}});
+            let payload = json!({"time":time,"as_of_ms":anchor,"view":view,"kind":"KEY","filters":{"user_id":root.user_id.to_string(),"api_key_id":i64::MAX.to_string(),"physical_model_id":root.model_id.to_string(),"provider_id":root.provider_id.to_string(),"source":"TRAFFIC"}});
             let (status, options, no_store) = send(
                 router,
                 request(
@@ -591,7 +613,7 @@ async fn verify_operations_reads(
             assert_eq!(status, StatusCode::OK, "{options}");
             assert_eq!(options["data"]["total"], "0");
             let path = format!(
-                "/api/admin/request-records?view={view}&grouping=PHYSICAL&group_kind=PHYSICAL&group_id={}&api_key_id={}&user_id={}&model_id={}&primary_model_id={}&provider_id={}&source=FORMAL_DIAGNOSTIC&response_mode=NON_STREAMING&page=1&page_size=100",
+                "/api/admin/request-records?view={view}&grouping=PHYSICAL&group_kind=PHYSICAL&group_id={}&api_key_id={}&user_id={}&model_id={}&primary_model_id={}&provider_id={}&source=TRAFFIC&response_mode=NON_STREAMING&page=1&page_size=100",
                 root.model_id,
                 root.key_id,
                 root.user_id,

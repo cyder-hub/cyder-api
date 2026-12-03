@@ -2,7 +2,7 @@
 
 Cyder is a single-admin LLM gateway built with Rust and Vue. It connects downstream API Key callers to upstream Providers, translates protocols, applies User governance, and retains request and financial evidence.
 
-The unique enabled admin owns accounts, roles, wallets, replenishment plans, shared admission limits, Keys and diagnostic identity selection. Fixed managers operate Providers, Models, Request Patch, pricing, Groups and diagnostics, and read operational records. Every enabled identity has its own Home, Records, Statistics, Models, Keys, Sensitive content and Profile under `/app/account`. Ordinary Users cannot enter management. See the [permission and identity contract](docs/user-foundation.md).
+The unique enabled admin owns accounts, roles, wallets, replenishment plans, shared admission limits and Keys. Fixed managers operate Providers, Models, Request Patch, pricing and Groups, and read operational records. Admin and managers run formal model diagnostics under their own management identities. Every enabled identity has its own Home, Records, Statistics, Models, Keys, Sensitive content and Profile under `/app/account`. Ordinary Users cannot enter management. See the [permission and identity contract](docs/user-foundation.md).
 
 ## Gateway capabilities
 
@@ -12,7 +12,7 @@ The unique enabled admin owns accounts, roles, wallets, replenishment plans, sha
 - User-owned RPM/concurrency and wallet admission. Keys are subordinate credentials with their own lifecycle and expiry. Group DENY takes precedence; Logical and physical access remain separate decisions.
 - Exact pricing in USD/CNY, fixed million-Token and single-Image/Request units, shared calendars, model adjustments and rational USD/CNY facts. Requests freeze their pricing context before dispatch.
 - Immutable primary/tool usage and saved pricing, wallet and USD amounts, with at most one atomic request debit. Unknown amounts remain distinct from known zero.
-- Local or S3 request Artifacts, safe transform diagnostics, personal sensitive-content protection, formal billed model diagnostics, operation result records and bounded performance logs.
+- Local or S3 request Artifacts, safe transform diagnostics, personal sensitive-content protection, formal model diagnostics with cost evidence and zero User-wallet debit, operation result records and bounded performance logs.
 - Dashboard/runtime views, fact-only management and personal statistics, `/api/health`, `/api/ready`, and optional current-process Prometheus/OpenMetrics at `/metrics`.
 
 Ollama Cloud has its own Source for conversation, anonymous model discovery and manual balance queries. Self-hosted Ollama continues to use `OPENAI_COMPATIBLE` at its compatibility root, normally ending in `/v1`. See the [Ollama Cloud guide](docs/ollama-cloud.md), [self-hosted Ollama configuration](docs/ollama-openai-compatible.md) and generated [protocol matrix](docs/protocol-compatibility.md).
@@ -21,9 +21,9 @@ Cyder has one gateway instance and one administrator. Editable permissions, tena
 
 ## New installation
 
-Install into a fresh database and independent empty Artifact, Redis and performance-log locations. Both SQLite and PostgreSQL use the same 43-business-table, 386-column base and one technical registration, `20261106000000`. Startup creates only four settings; the first admin is initialized through the browser.
+Install into a fresh database and independent empty Artifact, Redis and performance-log locations. SQLite and PostgreSQL share 43 business tables and 386 columns. The base `20261106000000` is followed by diagnostic accounting migration `20261203000000`. Startup seeds the three current settings and supplies the global `PRESET` FX fact of 72691/10907 CNY per USD when the FX table is empty. Initialize the first admin through the browser.
 
-For later releases, keep the same database. Startup applies pending Diesel migrations in order and preserves the settings created during installation. Normal business downloads and exports remain available. The [deployment guide](docs/deployment.md) defines installation, storage ownership, manual inputs and backup responsibility.
+For later releases, keep the same database. Startup applies pending Diesel migrations in order. Normal business downloads and exports remain available. See the [deployment guide](docs/deployment.md) for installation, storage ownership, manual inputs and backup responsibility.
 
 After browser bootstrap, configure Providers and credentials, Models and Groups, then initialize the effective USD/CNY fact. Every dispatch requires that fact, including modes without a wallet debit. Create Users and issue their Keys; set pricing and wallet policy deliberately. New model scenes default to `COST_ONLY` without a card, and missing prices remain Unknown.
 

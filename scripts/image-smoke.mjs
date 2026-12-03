@@ -42,7 +42,10 @@ export function verifyDatabase(path) {
     assert.equal(tables.length, 43, 'fresh business table count');
     const columns = tables.reduce((sum, { name }) => sum + db.prepare(`PRAGMA table_info("${name.replaceAll('"', '""')}")`).all().length, 0);
     assert.equal(columns, 386, 'fresh business column count');
-    assert.deepEqual(db.prepare('SELECT version FROM __diesel_schema_migrations').all().map(row => row.version), ['20261106000000'], 'one current base registration');
+    const migrationDirectories = readdirSync(join(ROOT, 'crates/database/migrations/sqlite'), { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}-\d{6}_/.test(entry.name));
+    const versions = migrationDirectories.map(entry => entry.name.split('_', 1)[0].replaceAll('-', '')).sort();
+    assert.deepEqual(db.prepare('SELECT version FROM __diesel_schema_migrations ORDER BY version').all().map(row => row.version), versions, 'complete embedded migration history');
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   } finally { db.close(); }
 }

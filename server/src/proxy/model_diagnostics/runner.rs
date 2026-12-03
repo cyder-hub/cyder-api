@@ -1,12 +1,16 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiIdentity, ChannelType},
     cost::rate_card::CurrencyCode,
     enums::{DownstreamProtocol, RequestRecordStatus},
     model_diagnostics::{
-        CostCompleteness, DiagnosticAssertionStatus, DiagnosticCaseId, DiagnosticExecutionStatus,
-        ExactPicos, diagnostic_case,
+        CostCompleteness, DiagnosticAssertionStatus, DiagnosticCaseId, DiagnosticCostExemption,
+        DiagnosticExecutionStatus, DiagnosticMoneyTotal, ExactPicos, diagnostic_case,
     },
 };
 use serde::Serialize;
@@ -27,17 +31,24 @@ use crate::{
     proxy::utility::UtilityOperation,
     service::{
         app_state::AppState,
-        model_diagnostics::DiagnosticExecutionCredential,
-        request_evidence::{RequestCompletionPersistence, RequestCompletionReceipt},
+        model_diagnostics::{DiagnosticActor, DiagnosticExecutionCredential},
+        request_evidence::{
+            RequestCompletionCostApplicability, RequestCompletionPersistence,
+            RequestCompletionReceipt,
+        },
     },
 };
 
 const CASE_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct DiagnosticKnownCost {
-    pub(crate) currency: CurrencyCode,
-    pub(crate) amount_picos: ExactPicos,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum DiagnosticCostStatus {
+    NotApplicable,
+    NotBillable,
+    Complete,
+    Partial,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -57,7 +68,9 @@ pub(crate) struct DiagnosticCaseExecutionResponse {
     pub(crate) request_statuses: Vec<RequestRecordStatus>,
     pub(crate) persistence_statuses: Vec<DiagnosticPersistenceStatus>,
     pub(crate) billing_confirmed: bool,
-    pub(crate) known_costs: Vec<DiagnosticKnownCost>,
+    pub(crate) known_costs: Vec<DiagnosticMoneyTotal>,
+    pub(crate) cost_status: DiagnosticCostStatus,
+    pub(crate) cost_exemptions: BTreeSet<DiagnosticCostExemption>,
     pub(crate) unknown_cost_request_count: u32,
     pub(crate) component_count: u32,
     pub(crate) input_tokens: Option<u64>,
@@ -71,12 +84,14 @@ pub(crate) struct DiagnosticCaseExecutionResponse {
 
 pub(crate) async fn execute_prepared_case(
     app_state: Arc<AppState>,
+    actor: DiagnosticActor,
     credential: DiagnosticExecutionCredential,
     cancellation: DiagnosticRequestCancellation,
 ) -> DiagnosticCaseExecutionResponse {
     // Native case futures are large; keep them on the heap for both HTTP adapters.
     Box::pin(execute_prepared_case_internal(
         app_state,
+        actor,
         credential,
         cancellation,
     ))
@@ -85,14 +100,11 @@ pub(crate) async fn execute_prepared_case(
 
 async fn execute_prepared_case_internal(
     app_state: Arc<AppState>,
+    actor: DiagnosticActor,
     credential: DiagnosticExecutionCredential,
     cancellation: DiagnosticRequestCancellation,
 ) -> DiagnosticCaseExecutionResponse {
     let started = std::time::Instant::now();
-    let cancellation = cancellation.bind_consumer(
-        credential.consumer_api_key_id,
-        credential.consumer_api_key_revision,
-    );
     let requested_model = match app_state.catalog().get_models_catalog().await {
         Ok(catalog) => catalog
             .models
@@ -108,6 +120,7 @@ async fn execute_prepared_case_internal(
         return failed(started, "diagnostic model is unavailable".to_string());
     }
     let target = DiagnosticSequenceTarget {
+        actor: actor.clone(),
         provider_id: credential.provider_id,
         provider_version_id: credential.provider_version_id,
         model_id: credential.model_id,
@@ -139,6 +152,7 @@ async fn execute_prepared_case_internal(
         | DiagnosticCaseId::CountTokensBasic => {
             execute_utility_case(
                 app_state,
+                actor,
                 credential,
                 requested_model,
                 cancellation,
@@ -149,6 +163,7 @@ async fn execute_prepared_case_internal(
         DiagnosticCaseId::ImageGeneration | DiagnosticCaseId::ImageEdit => {
             execute_image_case(
                 app_state,
+                actor,
                 credential,
                 requested_model,
                 cancellation,
@@ -159,6 +174,7 @@ async fn execute_prepared_case_internal(
         DiagnosticCaseId::ConversationImageOutput | DiagnosticCaseId::HostedImageTool => {
             execute_conversation_image_case(
                 app_state,
+                actor,
                 credential,
                 requested_model,
                 cancellation,
@@ -169,6 +185,7 @@ async fn execute_prepared_case_internal(
         _ => {
             execute_conversation_case(
                 app_state,
+                actor,
                 credential,
                 requested_model,
                 cancellation,
@@ -181,6 +198,7 @@ async fn execute_prepared_case_internal(
 
 async fn execute_conversation_case(
     app_state: Arc<AppState>,
+    actor: DiagnosticActor,
     credential: DiagnosticExecutionCredential,
     requested_model: String,
     cancellation: DiagnosticRequestCancellation,
@@ -194,6 +212,7 @@ async fn execute_conversation_case(
     let outcome = execute_diagnostic_conversation(
         app_state,
         DiagnosticConversationInput {
+            actor,
             entry_kind: credential.entry_kind,
             case_id: credential.case_id,
             provider_id: credential.provider_id,
@@ -229,6 +248,7 @@ async fn execute_conversation_case(
 
 async fn execute_utility_case(
     app_state: Arc<AppState>,
+    actor: DiagnosticActor,
     credential: DiagnosticExecutionCredential,
     requested_model: String,
     cancellation: DiagnosticRequestCancellation,
@@ -242,6 +262,7 @@ async fn execute_utility_case(
     let outcome = execute_diagnostic_utility(
         app_state,
         DiagnosticUtilityInput {
+            actor,
             entry_kind: credential.entry_kind,
             case_id: credential.case_id,
             provider_id: credential.provider_id,
@@ -280,6 +301,7 @@ async fn execute_utility_case(
 
 async fn execute_image_case(
     app_state: Arc<AppState>,
+    actor: DiagnosticActor,
     credential: DiagnosticExecutionCredential,
     requested_model: String,
     cancellation: DiagnosticRequestCancellation,
@@ -293,6 +315,7 @@ async fn execute_image_case(
     let outcome = execute_diagnostic_images(
         app_state,
         DiagnosticImagesInput {
+            actor,
             entry_kind: credential.entry_kind,
             case_id: credential.case_id,
             provider_id: credential.provider_id,
@@ -329,6 +352,7 @@ async fn execute_image_case(
 
 async fn execute_conversation_image_case(
     app_state: Arc<AppState>,
+    actor: DiagnosticActor,
     credential: DiagnosticExecutionCredential,
     requested_model: String,
     cancellation: DiagnosticRequestCancellation,
@@ -347,6 +371,7 @@ async fn execute_conversation_image_case(
     let outcome = execute_diagnostic_conversation(
         app_state,
         DiagnosticConversationInput {
+            actor,
             entry_kind: credential.entry_kind,
             case_id: credential.case_id,
             provider_id: credential.provider_id,
@@ -459,7 +484,7 @@ fn project_single(
     response
 }
 
-fn project_sequence(
+pub(super) fn project_sequence(
     sequence: super::tools::DiagnosticSequenceOutcome,
 ) -> DiagnosticCaseExecutionResponse {
     let request_ids = sequence
@@ -581,6 +606,9 @@ fn project_receipts<'a>(
     let mut statuses = Vec::new();
     let mut persistence_statuses = Vec::new();
     let mut totals = BTreeMap::<CurrencyCode, ExactPicos>::new();
+    let mut overflowed_currencies = BTreeSet::new();
+    let mut exemptions = BTreeSet::new();
+    let mut dispatched = false;
     let mut unknown = 0u32;
     let mut components = 0u32;
     let mut input_tokens = Some(0_u64);
@@ -601,22 +629,25 @@ fn project_receipts<'a>(
         };
         receipt_count = receipt_count.saturating_add(1);
         statuses.push(receipt.request_status);
-        let mut request_unknown = receipt.cost.completeness != CostCompleteness::Complete
-            || receipt.cost.unknown_component_count > 0
-            || receipt.cost.incomplete_component_count > 0;
-        match receipt.persistence {
+        let applicable =
+            receipt.cost.applicability != RequestCompletionCostApplicability::NotApplicable;
+        dispatched |= applicable;
+        let mut request_unknown = receipt.cost.completeness != CostCompleteness::Complete;
+        let confirmed = match receipt.persistence {
             RequestCompletionPersistence::Inserted => {
                 persistence_statuses.push(DiagnosticPersistenceStatus::Inserted);
+                true
             }
             RequestCompletionPersistence::AlreadyPersisted => {
                 persistence_statuses.push(DiagnosticPersistenceStatus::AlreadyPersisted);
+                true
             }
             RequestCompletionPersistence::Failed {
                 reason,
                 error_category,
             } => {
                 persistence_statuses.push(DiagnosticPersistenceStatus::Failed);
-                request_unknown = true;
+                request_unknown |= applicable;
                 persistence_error.get_or_insert_with(|| match error_category {
                     Some(category) => format!(
                         "request evidence persistence failed: {} ({})",
@@ -625,8 +656,9 @@ fn project_receipts<'a>(
                     ),
                     None => format!("request evidence persistence failed: {}", reason.as_str()),
                 });
+                false
             }
-        }
+        };
         components = components.saturating_add(u32::from(receipt.cost.component_count));
         input_tokens = input_tokens
             .zip(receipt.usage.input_tokens)
@@ -634,17 +666,42 @@ fn project_receipts<'a>(
         output_tokens = output_tokens
             .zip(receipt.usage.output_tokens)
             .and_then(|(total, value)| total.checked_add(value));
-        match (receipt.cost.currency.clone(), receipt.cost.amount_picos) {
-            (Some(currency), Some(amount)) => {
-                let current = totals.entry(currency).or_insert(ExactPicos::ZERO);
-                *current = current.checked_add(amount).unwrap_or(*current);
+        if confirmed {
+            exemptions.extend(&receipt.cost.exemptions);
+            for subtotal in &receipt.cost.known_totals {
+                let currency = &subtotal.currency;
+                if overflowed_currencies.contains(currency) {
+                    request_unknown = true;
+                    continue;
+                }
+                let current = totals.entry(currency.clone()).or_insert(ExactPicos::ZERO);
+                match current.checked_add(subtotal.amount_picos) {
+                    Ok(next) => *current = next,
+                    Err(_) => {
+                        totals.remove(currency);
+                        overflowed_currencies.insert(currency.clone());
+                        request_unknown = true;
+                    }
+                }
             }
-            _ => request_unknown = true,
         }
         if request_unknown {
             unknown = unknown.saturating_add(1);
         }
     }
+    if !overflowed_currencies.is_empty() {
+        persistence_error = merge_errors(
+            persistence_error,
+            Some("diagnostic cost subtotal exceeds the supported amount".into()),
+        );
+    }
+    let cost_status = match (unknown > 0, totals.is_empty(), dispatched) {
+        (true, true, _) => DiagnosticCostStatus::Unknown,
+        (true, false, _) => DiagnosticCostStatus::Partial,
+        (false, false, _) => DiagnosticCostStatus::Complete,
+        (false, true, true) => DiagnosticCostStatus::NotBillable,
+        (false, true, false) => DiagnosticCostStatus::NotApplicable,
+    };
     let billing_confirmed = !request_ids.is_empty()
         && persistence_statuses.len() == request_ids.len()
         && persistence_statuses.iter().all(|status| {
@@ -678,11 +735,13 @@ fn project_receipts<'a>(
         billing_confirmed,
         known_costs: totals
             .into_iter()
-            .map(|(currency, amount_picos)| DiagnosticKnownCost {
+            .map(|(currency, amount_picos)| DiagnosticMoneyTotal {
                 currency,
                 amount_picos,
             })
             .collect(),
+        cost_status,
+        cost_exemptions: exemptions,
         unknown_cost_request_count: unknown,
         component_count: components,
         input_tokens: (receipt_count > 0).then_some(input_tokens).flatten(),
@@ -702,6 +761,8 @@ fn failed(started: std::time::Instant, error: String) -> DiagnosticCaseExecution
         persistence_statuses: Vec::new(),
         billing_confirmed: false,
         known_costs: Vec::new(),
+        cost_status: DiagnosticCostStatus::NotApplicable,
+        cost_exemptions: BTreeSet::new(),
         unknown_cost_request_count: 0,
         component_count: 0,
         input_tokens: None,
@@ -740,8 +801,11 @@ mod projection_tests {
             terminal_stage: ExecutionStage::DownstreamSend,
             cost: RequestCompletionCost {
                 applicability: RequestCompletionCostApplicability::Applicable,
-                currency: Some(CurrencyCode::parse("USD").unwrap()),
-                amount_picos: Some(ExactPicos::try_new(7).unwrap()),
+                known_totals: vec![DiagnosticMoneyTotal {
+                    currency: CurrencyCode::parse("USD").unwrap(),
+                    amount_picos: ExactPicos::try_new(7).unwrap(),
+                }],
+                exemptions: BTreeSet::new(),
                 completeness: CostCompleteness::Complete,
                 component_count: 1,
                 unknown_component_count: 0,
@@ -831,7 +895,99 @@ mod projection_tests {
             vec![DiagnosticPersistenceStatus::Failed]
         );
         assert_eq!(response.unknown_cost_request_count, 1);
+        assert_eq!(response.cost_status, DiagnosticCostStatus::Unknown);
+        assert!(response.known_costs.is_empty());
         assert!(response.error.unwrap().contains("retry_exhausted"));
+    }
+
+    #[test]
+    fn committed_zero_both_currencies_and_partial_usage_keep_separate_subtotals() {
+        let mut fact = receipt(RequestCompletionPersistence::Inserted);
+        fact.cost.completeness = CostCompleteness::Partial;
+        fact.cost.unknown_component_count = 2;
+        fact.cost.incomplete_component_count = 3;
+        fact.cost.known_totals.extend([
+            DiagnosticMoneyTotal {
+                currency: CurrencyCode::parse("USD").unwrap(),
+                amount_picos: ExactPicos::try_new(8).unwrap(),
+            },
+            DiagnosticMoneyTotal {
+                currency: CurrencyCode::parse("CNY").unwrap(),
+                amount_picos: ExactPicos::ZERO,
+            },
+        ]);
+        let request_ids = vec![fact.request_id.as_str().to_owned()];
+        let response = project_receipts(Duration::ZERO, request_ids, [&Ok(fact)]);
+        assert!(response.billing_confirmed);
+        assert_eq!(response.cost_status, DiagnosticCostStatus::Partial);
+        assert_eq!(response.unknown_cost_request_count, 1);
+        assert_eq!(
+            serde_json::to_value(&response.known_costs).unwrap(),
+            json!([{"currency":"CNY","amount_picos":"0"},{"currency":"USD","amount_picos":"15"}])
+        );
+    }
+
+    #[test]
+    fn multiple_exemptions_and_undispatched_requests_have_no_unknown_cost() {
+        for (applicability, status) in [
+            (
+                RequestCompletionCostApplicability::Exempt,
+                DiagnosticCostStatus::NotBillable,
+            ),
+            (
+                RequestCompletionCostApplicability::NotApplicable,
+                DiagnosticCostStatus::NotApplicable,
+            ),
+        ] {
+            let mut fact = receipt(RequestCompletionPersistence::Inserted);
+            fact.cost.applicability = applicability;
+            fact.cost.known_totals.clear();
+            if applicability == RequestCompletionCostApplicability::Exempt {
+                fact.cost.exemptions.extend([
+                    DiagnosticCostExemption::CostDisabled,
+                    DiagnosticCostExemption::NoEffectiveRateCard,
+                ]);
+            }
+            let ids = vec![fact.request_id.as_str().to_owned()];
+            let response = project_receipts(Duration::ZERO, ids, [&Ok(fact)]);
+            assert!(response.billing_confirmed);
+            assert!(response.known_costs.is_empty());
+            assert_eq!(response.cost_status, status);
+            assert_eq!(response.unknown_cost_request_count, 0);
+            assert_eq!(
+                response.cost_exemptions.len(),
+                if applicability == RequestCompletionCostApplicability::Exempt {
+                    2
+                } else {
+                    0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn subtotal_overflow_preserves_the_other_currency_and_does_not_publish_a_truncated_total() {
+        let mut first = receipt(RequestCompletionPersistence::Inserted);
+        first.cost.known_totals[0].amount_picos = ExactPicos::try_new(i128::MAX).unwrap();
+        let mut second = receipt(RequestCompletionPersistence::AlreadyPersisted);
+        second.request_id = RequestRecordId::parse("00000000-0000-4000-8000-000000000002").unwrap();
+        second.cost.known_totals.push(DiagnosticMoneyTotal {
+            currency: CurrencyCode::parse("CNY").unwrap(),
+            amount_picos: ExactPicos::ZERO,
+        });
+        let ids = vec![
+            first.request_id.as_str().to_owned(),
+            second.request_id.as_str().to_owned(),
+        ];
+        let response = project_receipts(Duration::ZERO, ids, [&Ok(first), &Ok(second)]);
+        assert!(response.billing_confirmed);
+        assert_eq!(response.cost_status, DiagnosticCostStatus::Partial);
+        assert_eq!(response.unknown_cost_request_count, 1);
+        assert_eq!(
+            serde_json::to_value(&response.known_costs).unwrap(),
+            json!([{"currency":"CNY","amount_picos":"0"}])
+        );
+        assert!(response.error.unwrap().contains("subtotal"));
     }
 
     #[test]

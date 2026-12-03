@@ -3,12 +3,13 @@ use std::{
     time::Duration,
 };
 
+use cyder_domain::id::IdGenerator;
 use diesel::{
     Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::SimpleConnection, sql_types::Text,
 };
 
-use crate::bootstrap::{BootstrapFailure, initialize_postgres, initialize_sqlite};
+use crate::bootstrap::{BootstrapFailure, PresetFxSeed, initialize_postgres, initialize_sqlite};
 use crate::{DatabaseInitError, DbType, ensure_sqlite_db_file, parse_db_type};
 
 pub struct StartupDatabaseConnection {
@@ -30,6 +31,46 @@ impl StartupDatabaseConnection {
     pub fn establish(
         db_url: &str,
         sqlite_busy_timeout: Duration,
+        ids: &IdGenerator,
+    ) -> Result<Self, DatabaseInitError> {
+        Self::establish_with_preset(
+            db_url,
+            sqlite_busy_timeout,
+            &PresetFxSeed {
+                ids,
+                now: &|| chrono::Utc::now().timestamp_millis(),
+            },
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn establish_for_test(
+        db_url: &str,
+        sqlite_busy_timeout: Duration,
+    ) -> Result<Self, DatabaseInitError> {
+        Self::establish_for_test_at(db_url, sqlite_busy_timeout, 0)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn establish_for_test_at(
+        db_url: &str,
+        sqlite_busy_timeout: Duration,
+        effective_at: i64,
+    ) -> Result<Self, DatabaseInitError> {
+        Self::establish_with_preset(
+            db_url,
+            sqlite_busy_timeout,
+            &PresetFxSeed {
+                ids: crate::test_support::test_id_generator(),
+                now: &|| effective_at,
+            },
+        )
+    }
+
+    fn establish_with_preset(
+        db_url: &str,
+        sqlite_busy_timeout: Duration,
+        preset: &PresetFxSeed<'_>,
     ) -> Result<Self, DatabaseInitError> {
         match parse_db_type(db_url) {
             DbType::Postgres => {
@@ -38,7 +79,7 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                let migrated = initialize_postgres(&mut connection, BootstrapFailure::None)
+                let migrated = initialize_postgres(&mut connection, preset, BootstrapFailure::None)
                     .map_err(|source| DatabaseInitError::Migration {
                         backend: "postgres",
                         source: source.to_string(),
@@ -59,12 +100,16 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                let migrated =
-                    initialize_sqlite(&mut connection, sqlite_busy_timeout, BootstrapFailure::None)
-                        .map_err(|source| DatabaseInitError::Migration {
-                            backend: "sqlite",
-                            source: source.to_string(),
-                        })?;
+                let migrated = initialize_sqlite(
+                    &mut connection,
+                    sqlite_busy_timeout,
+                    preset,
+                    BootstrapFailure::None,
+                )
+                .map_err(|source| DatabaseInitError::Migration {
+                    backend: "sqlite",
+                    source: source.to_string(),
+                })?;
                 // WAL changes the file header, so it follows successful admission.
                 configure_sqlite_journal(&mut connection, &path)?;
                 if migrated {

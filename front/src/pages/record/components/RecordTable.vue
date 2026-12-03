@@ -100,7 +100,7 @@
           </div>
           <dl class="grid grid-cols-2 gap-3 text-xs">
             <CompactValue :label="t('recordPage.table.operation')" :value="enumLabel(record.operation)" />
-            <CompactValue :label="t('recordPage.table.user')" :value="record.user_name" />
+            <CompactValue :label="t(recordOwner(record).label)" :value="recordOwner(record).name" />
             <div class="col-span-2 min-w-0">
               <dt class="text-[11px] text-gray-500">{{ t('recordPage.table.usage') }}</dt>
               <dd class="mt-1 flex items-center gap-3 overflow-x-auto whitespace-nowrap">
@@ -160,7 +160,7 @@
                 </div>
               </TableCell>
               <TableCell class="py-2.5 text-xs text-gray-600">{{ enumLabel(record.operation) }}</TableCell>
-              <TableCell class="max-w-40 py-2.5 text-sm text-gray-800"><p class="truncate">{{ record.user_name }}</p></TableCell>
+              <TableCell class="max-w-40 py-2.5 text-sm text-gray-800"><p class="truncate">{{ recordOwner(record).name }}</p></TableCell>
               <TableCell class="py-2.5">
                 <span
                   class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
@@ -252,6 +252,7 @@ import {
   calculateRecordCacheRate,
   calculateRecordTokensPerSecond,
   buildRecordUsageMetrics,
+  recordOwner,
 } from "../composables/recordListPresentation";
 import { formatIntegerString, formatPicoAmountString, formatTps } from "@/utils/exactAmounts";
 import RecordModelIdentityHint from "./RecordModelIdentityHint.vue";

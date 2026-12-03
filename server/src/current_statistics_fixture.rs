@@ -23,8 +23,8 @@ pub(crate) fn cancelled(
     g.artifacts.clear();
     let r = &mut g.record;
     r.user_id = FactId::try_new(key.user_id).unwrap();
-    r.api_key_id = FactId::try_new(key.id).unwrap();
-    r.api_key_credential_id = FactId::try_new(key.credential_id).unwrap();
+    r.api_key_id = Some(FactId::try_new(key.id).unwrap());
+    r.api_key_credential_id = Some(FactId::try_new(key.credential_id).unwrap());
     r.model_id = None;
     r.model_version_id = None;
     r.provider_id = None;

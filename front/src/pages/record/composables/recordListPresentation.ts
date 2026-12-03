@@ -1,4 +1,20 @@
-import type { RequestUsageSummary } from "@/services/types";
+import type { RequestRecordListItem, RequestUsageSummary } from "@/services/types";
+
+type ConsumerCredential = Pick<RequestRecordListItem, "api_key_id" | "api_key_credential_id">;
+
+export function hasRecordConsumerKey(record: ConsumerCredential): boolean {
+  return record.api_key_id != null && record.api_key_credential_id != null;
+}
+
+export function recordOwner(record: ConsumerCredential & Pick<RequestRecordListItem, "request_source" | "user_name" | "diagnostic_actor">) {
+  if (record.request_source !== "ADMIN_DIAGNOSTIC") {
+    return { label: "recordPage.table.user", name: record.user_name };
+  }
+  if (hasRecordConsumerKey(record)) {
+    return { label: "recordPage.table.recordedConsumer", name: record.user_name };
+  }
+  return { label: "recordPage.table.diagnosticActor", name: record.diagnostic_actor?.name ?? record.user_name };
+}
 
 export type RecordUsageMetricKey =
   | "inputTokens"

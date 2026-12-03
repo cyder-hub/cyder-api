@@ -22,7 +22,7 @@ pub struct TargetSnapshot {
 pub struct RequestRecordInput {
     pub request_id: RequestRecordId,
     pub client_request_id: Option<String>,
-    pub api_key: ApiKeySnapshot,
+    pub api_key: Option<ApiKeySnapshot>,
     pub client_ip: Option<String>,
     pub operation: RequestOperation,
     pub downstream_protocol: DownstreamProtocol,
@@ -52,20 +52,17 @@ impl RequestRecord {
     pub fn try_new(mut input: RequestRecordInput) -> Result<Self, RequestRecordValidationError> {
         RequestRecordId::parse(input.request_id.as_str())?;
         validate_timing(&input.timing)?;
-        validate_positive("identity.api_key.id", input.api_key.id)?;
-        validate_positive(
-            "identity.api_key.credential_id",
-            input.api_key.credential_id,
-        )?;
-        validate_non_empty("identity.api_key.name", &input.api_key.name)?;
-        validate_non_empty("identity.api_key.key_mask", &input.api_key.key_mask)?;
-        if input.api_key.key_mask.len() > 128
-            || input.api_key.key_mask.chars().any(char::is_control)
-        {
-            return Err(invalid(
-                "identity.api_key.key_mask",
-                "must contain bounded redacted metadata",
-            ));
+        if let Some(key) = &input.api_key {
+            validate_positive("identity.api_key.id", key.id)?;
+            validate_positive("identity.api_key.credential_id", key.credential_id)?;
+            validate_non_empty("identity.api_key.name", &key.name)?;
+            validate_non_empty("identity.api_key.key_mask", &key.key_mask)?;
+            if key.key_mask.len() > 128 || key.key_mask.chars().any(char::is_control) {
+                return Err(invalid(
+                    "identity.api_key.key_mask",
+                    "must contain bounded redacted metadata",
+                ));
+            }
         }
 
         input.downstream_method =
@@ -305,8 +302,8 @@ impl RequestRecord {
     pub fn request_id(&self) -> &RequestRecordId {
         &self.facts.request_id
     }
-    pub fn api_key(&self) -> &ApiKeySnapshot {
-        &self.facts.api_key
+    pub fn api_key(&self) -> Option<&ApiKeySnapshot> {
+        self.facts.api_key.as_ref()
     }
     pub const fn operation(&self) -> RequestOperation {
         self.facts.operation

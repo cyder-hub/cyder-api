@@ -44,7 +44,7 @@ Authorization is intentionally operation-specific:
 | Provider/Model/Logical/Request Patch/pricing/Group and membership operations | Current admin or manager session and normal owner/revision guards |
 | Upstream credential plaintext reveal | Current admin or manager plus own one-use secret_governance approval |
 | Account/role/other-User TOTP, wallet/plan/limits/Key and Key-count governance | Current admin; protected commands additionally require their independent approval scope |
-| Formal diagnostics / changing consumer selection | Admin or manager execution / admin-only selection |
+| Formal diagnostics and saved Provider checks | Admin or manager execution under the verified management identity |
 | Own console/Keys/password/TOTP/recovery | Current enabled User and self ownership; protected actions use self reauthentication scopes |
 
 Artifact content deliberately does **not** require the secret-governance

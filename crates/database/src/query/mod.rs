@@ -19,7 +19,8 @@ pub use filter::RequestFilters;
 pub use options::{RequestFilterOption, RequestFilterOptions};
 pub use page::{RequestCursor, RequestNumberedPage, RequestPage, RequestQueryRepository};
 pub use projection::{
-    RequestCurrencyAmount, RequestMoneyTotals, RequestSummary, RequestTotals, RequestUsageSummary,
+    RequestCurrencyAmount, RequestDiagnosticActor, RequestMoneyTotals, RequestSummary,
+    RequestTotals, RequestUsageSummary,
 };
 pub use rows::{RequestDataSummary, RequestDisplay, RequestRoot, RequestToolSummary};
 fn invalid(reason: &str) -> PersistenceError {

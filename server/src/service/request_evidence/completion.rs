@@ -1,23 +1,28 @@
+use std::collections::BTreeSet;
+
 use tokio::sync::oneshot;
 
 use cyder_domain::{
     cost::rate_card::CurrencyCode,
     enums::{CreditSettlementStatus, ExecutionStage, RequestRecordStatus},
-    model_diagnostics::{CostCompleteness, ExactPicos},
+    model_diagnostics::{
+        CostCompleteness, DiagnosticCostExemption, DiagnosticMoneyTotal, ExactPicos,
+    },
     request_evidence::{EvidenceErrorCategory, EvidenceGapReason, RequestRecordId},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RequestCompletionCostApplicability {
     NotApplicable,
+    Exempt,
     Applicable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RequestCompletionCost {
     pub(crate) applicability: RequestCompletionCostApplicability,
-    pub(crate) currency: Option<CurrencyCode>,
-    pub(crate) amount_picos: Option<ExactPicos>,
+    pub(crate) known_totals: Vec<DiagnosticMoneyTotal>,
+    pub(crate) exemptions: BTreeSet<DiagnosticCostExemption>,
     pub(crate) completeness: CostCompleteness,
     pub(crate) component_count: u16,
     pub(crate) unknown_component_count: u16,
@@ -29,8 +34,8 @@ impl RequestCompletionCost {
     fn not_applicable() -> Self {
         Self {
             applicability: RequestCompletionCostApplicability::NotApplicable,
-            currency: None,
-            amount_picos: None,
+            known_totals: Vec::new(),
+            exemptions: BTreeSet::new(),
             completeness: CostCompleteness::Complete,
             component_count: 0,
             unknown_component_count: 0,
@@ -42,8 +47,8 @@ impl RequestCompletionCost {
     fn unknown() -> Self {
         Self {
             applicability: RequestCompletionCostApplicability::Applicable,
-            currency: None,
-            amount_picos: None,
+            known_totals: Vec::new(),
+            exemptions: BTreeSet::new(),
             completeness: CostCompleteness::Unknown,
             component_count: 0,
             unknown_component_count: 0,
@@ -156,49 +161,85 @@ impl RequestCompletionNotifier {
 
     pub(super) fn set_terminal(
         &mut self,
-        terminal: &cyder_domain::request_evidence::facts::TerminalRecord,
+        terminal: &cyder_database::terminal::TerminalRequestInput,
     ) {
         use cyder_domain::{
-            cost::rating::request::aggregate_wallet_status,
-            request_evidence::facts::{PricingStatus as P, WalletSettlementStatus as W},
+            cost::rating::{
+                DiagnosticCostParticipation as Participation, request::aggregate_wallet_status,
+            },
+            request_evidence::facts::{
+                AccountingFlags, MoneyCurrency, PricingStatus as P, WalletSettlementStatus as W,
+            },
             statistics::request::{MoneyTotals, UsageTotals},
         };
-        let input = terminal.input();
+        let input = terminal.terminal().input();
         let data = &input.data;
-        let statuses = std::iter::once(data.primary_cost_status)
-            .chain(input.tools.iter().map(|t| t.cost_status))
-            .collect::<Vec<_>>();
-        let mut money = MoneyTotals::default();
-        for owner in std::iter::once(data.money()).chain(
+        let owners = std::iter::once((data.money(), data.primary_cost_status)).chain(
             input
                 .tools
                 .iter()
-                .map(|t| t.money(data.wallet_currency_code)),
-        ) {
+                .map(|tool| (tool.money(data.wallet_currency_code), tool.cost_status)),
+        );
+        let mut money = MoneyTotals::default();
+        let mut participating = 0;
+        let mut incomplete = 0_u16;
+        let mut unknown = 0_u16;
+        for (owner, status) in owners {
+            let known = matches!(status, P::Rated | P::PartiallyRated);
+            money
+                .observe_with_currency(owner, known)
+                .expect("bounded validated owner sums");
             if owner
                 .accounting_flags
-                .contains(cyder_domain::request_evidence::facts::AccountingFlags::COST_INCLUDED)
+                .contains(AccountingFlags::COST_INCLUDED)
             {
-                if let Some(currency) = owner.pricing_currency {
-                    // Receipts retain known zero costs when statistics omit the empty series.
-                    money.cost.entry(currency).or_default();
-                }
+                participating += 1;
+                incomplete += u16::from(status != P::Rated);
+                unknown += u16::from(!known);
             }
-            money.observe(owner).expect("bounded validated owner sums");
         }
-        let subtotal = if money.cost.len() == 1 {
-            money.cost.first_key_value()
+        let exemptions = terminal
+            .pricing()
+            .into_iter()
+            .flat_map(|pricing| {
+                std::iter::once(pricing.primary())
+                    .chain(pricing.tools().filter(|owner| {
+                        input.tools.iter().any(|tool| {
+                            tool.billing_json.billing_profile_version_id
+                                == Some(owner.draft().billing_profile_version_id)
+                        })
+                    }))
+                    .filter_map(|owner| match owner.diagnostic_participation() {
+                        Some(Participation::CostDisabled) => {
+                            Some(DiagnosticCostExemption::CostDisabled)
+                        }
+                        Some(
+                            Participation::MissingBinding | Participation::NoEffectiveRateCard,
+                        ) => Some(DiagnosticCostExemption::NoEffectiveRateCard),
+                        _ => None,
+                    })
+            })
+            .collect();
+        let known_totals = money
+            .cost
+            .into_iter()
+            .map(|(currency, amount)| DiagnosticMoneyTotal {
+                currency: CurrencyCode::parse(match currency {
+                    MoneyCurrency::Usd => "USD",
+                    MoneyCurrency::Cny => "CNY",
+                })
+                .expect("native currency"),
+                amount_picos: ExactPicos::try_new(amount.original_picos)
+                    .expect("bounded native picos"),
+            })
+            .collect::<Vec<_>>();
+        let completeness = if incomplete == 0 {
+            CostCompleteness::Complete
+        } else if known_totals.is_empty() {
+            CostCompleteness::Unknown
         } else {
-            None
+            CostCompleteness::Partial
         };
-        let incomplete = statuses
-            .iter()
-            .filter(|s| !matches!(s, P::Rated | P::NotBillable))
-            .count();
-        let unknown = statuses
-            .iter()
-            .filter(|s| matches!(s, P::Unrated | P::RatingFailed))
-            .count();
         let wallet = aggregate_wallet_status(
             std::iter::once(data.primary_wallet_settlement_status)
                 .chain(input.tools.iter().map(|t| t.wallet_settlement_status)),
@@ -207,27 +248,17 @@ impl RequestCompletionNotifier {
             RequestCompletionCost::not_applicable()
         } else {
             RequestCompletionCost {
-                applicability: RequestCompletionCostApplicability::Applicable,
-                currency: subtotal.map(|(c, _)| {
-                    CurrencyCode::parse(match c {
-                        cyder_domain::request_evidence::facts::MoneyCurrency::Usd => "USD",
-                        cyder_domain::request_evidence::facts::MoneyCurrency::Cny => "CNY",
-                    })
-                    .expect("native currency")
-                }),
-                amount_picos: subtotal.map(|(_, a)| {
-                    ExactPicos::try_new(a.original_picos).expect("bounded native picos")
-                }),
-                completeness: if incomplete == 0 {
-                    CostCompleteness::Complete
-                } else if unknown == statuses.len() {
-                    CostCompleteness::Unknown
+                applicability: if participating > 0 {
+                    RequestCompletionCostApplicability::Applicable
                 } else {
-                    CostCompleteness::Partial
+                    RequestCompletionCostApplicability::Exempt
                 },
-                component_count: u16::try_from(statuses.len()).unwrap_or(u16::MAX),
-                unknown_component_count: u16::try_from(unknown).unwrap_or(u16::MAX),
-                incomplete_component_count: u16::try_from(incomplete).unwrap_or(u16::MAX),
+                known_totals,
+                exemptions,
+                completeness,
+                component_count: u16::try_from(1 + input.tools.len()).unwrap_or(u16::MAX),
+                unknown_component_count: unknown,
+                incomplete_component_count: incomplete,
                 settlement_status: match wallet {
                     W::NotRequired => None,
                     W::Settled => Some(CreditSettlementStatus::Settled),
@@ -415,10 +446,10 @@ mod tests {
             ExecutionStage::DownstreamSend,
             true,
         );
-        completion.set_terminal(input.terminal());
+        completion.set_terminal(&input);
         let projected = &completion.cost;
-        assert_eq!(projected.currency.as_ref().unwrap().as_str(), "CNY");
-        assert_eq!(projected.amount_picos.unwrap().get(), 20);
+        assert_eq!(projected.known_totals[0].currency.as_str(), "CNY");
+        assert_eq!(projected.known_totals[0].amount_picos.get(), 20);
         assert_eq!(projected.completeness, CostCompleteness::Complete);
         assert_eq!(projected.component_count, 2);
         assert_eq!(projected.unknown_component_count, 0);

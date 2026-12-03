@@ -180,8 +180,8 @@ pub(super) async fn model_rankings(db: TestDatabase) {
     let other = input(39607, 40, None, 0, 9999, RequestRecordStatus::Success);
     let mut graph = other.terminal().input().clone();
     graph.record.user_id = id(8);
-    graph.record.api_key_id = id(60);
-    graph.record.api_key_credential_id = id(600);
+    graph.record.api_key_id = Some(id(60));
+    graph.record.api_key_credential_id = Some(id(600));
     persist(
         &db,
         fixture::rated_input(

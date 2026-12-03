@@ -6,6 +6,7 @@ import {
   FX_SOURCE_HEALTHS,
   buildFxHealthView,
   fxAvailability,
+  fxSourceLabelKey,
   fxStatePair,
   buildManualFxRatePayload,
   committedFxSourceRevision,
@@ -78,6 +79,17 @@ test("dispatch initialization is independent from process refresh health", () =>
   }
   assert.equal(fxAvailability({ health: "FETCH_FAILED", current_fact_id: 99, last_error_code: "FETCH_TIMEOUT" }).descriptionKey, "fxRatePage.availability.retainedAfterFailure");
   assert.equal(fxAvailability({ health: "NOT_REFRESHED", current_fact_id: 99, last_error_code: null }).descriptionKey, "fxRatePage.availability.notRefreshed");
+});
+
+test("the preset is a saved rate with a distinct source label and exact ratio", async () => {
+  const key = fxSourceLabelKey("PRESET");
+  assert.equal(key, "fxRatePage.sources.PRESET");
+  assert.equal(formatFxRatio("72691", "10907"), "72691 / 10907");
+  const translations = await Promise.all(["en", "zh"].map(async locale =>
+    JSON.parse(await readSource(`src/i18n/locales/${locale}/messages.json`)).fxRatePage.sources.PRESET,
+  ));
+  assert.deepEqual(translations, ["System preset", "系统预置"]);
+  assert.equal(fxAvailability({ health: "NOT_REFRESHED", current_fact_id: 99, last_error_code: null }).blocked, false);
 });
 
 test("Dashboard attention consumes the seven-state server DTO without recreating the seven-day boundary", () => {
@@ -162,7 +174,7 @@ test("FX source display follows the latest immutable fact after automatic enable
   ]);
   assert.match(types, /current_fact_id: number \| null/);
   assert.doesNotMatch(types, /active_provider|pending_provider|manual_override/);
-  assert.match(types, /"ECB" \| "MANUAL"/);
+  assert.match(types, /"ECB" \| "MANUAL" \| "PRESET"/);
   assert.match(service, /\.\.\.expected,[\s\S]*enabled/);
   assert.doesNotMatch(service, /provider,\s*\n\s*\}/);
   assert.match(banner, /fxAvailability/);

@@ -9,18 +9,16 @@ use super::{
     request::ParsedProxyRequest,
     request_context::ProxyRequestContext,
     runtime::{
+        executor::RequestExecutionSubject,
         facade::{GenerationOrchestrationInput, execute_generation},
         route_resolver::ExecutionPlan,
     },
 };
-use {
-    crate::service::{app_state::AppState, cache::types::CacheApiKey},
-    cyder_domain::enums::DownstreamProtocol,
-};
+use {crate::service::app_state::AppState, cyder_domain::enums::DownstreamProtocol};
 
 pub(super) struct ConversationExecutionInput {
     pub cancellation: ProxyCancellationContext,
-    pub api_key: Arc<CacheApiKey>,
+    pub subject: RequestExecutionSubject,
     pub downstream_protocol: DownstreamProtocol,
     pub execution_plan: ExecutionPlan,
     pub is_stream: bool,
@@ -47,7 +45,7 @@ pub(super) async fn execute_conversation_proxy(
 ) -> Result<Response<Body>, ProxyError> {
     let ConversationExecutionInput {
         cancellation,
-        api_key,
+        subject,
         downstream_protocol,
         execution_plan,
         is_stream,
@@ -61,7 +59,7 @@ pub(super) async fn execute_conversation_proxy(
         app_state,
         GenerationOrchestrationInput {
             cancellation,
-            api_key,
+            subject,
             downstream_protocol,
             execution_plan,
             is_stream,

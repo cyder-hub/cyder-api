@@ -67,6 +67,14 @@ impl MoneyTotals {
         Ok(())
     }
     pub fn observe(&mut self, owner: OwnerMoney) -> Result<(), EvidenceError> {
+        self.observe_with_currency(owner, false)
+    }
+
+    pub fn observe_with_currency(
+        &mut self,
+        owner: OwnerMoney,
+        known_zero: bool,
+    ) -> Result<(), EvidenceError> {
         owner.validate()?;
         let mut next = self.clone();
         fn add(
@@ -109,6 +117,15 @@ impl MoneyTotals {
             .contains(AccountingFlags::WALLET_USD_INCLUDED)
         {
             add(&mut next.wallet, owner.wallet_currency, w, u)?;
+        }
+        if known_zero && let Some(currency) = owner.pricing_currency {
+            next.pricing.entry(currency).or_default();
+            if owner
+                .accounting_flags
+                .contains(AccountingFlags::COST_INCLUDED)
+            {
+                next.cost.entry(currency).or_default();
+            }
         }
         *self = next;
         Ok(())

@@ -1,4 +1,32 @@
 use super::*;
+
+#[test]
+fn preset_has_exact_ecb_legs_and_no_external_or_manual_metadata() {
+    let candidate = FxFactCandidate::preset();
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let ecb = FxFactCandidate::ecb(date, ratio(10907, 10000), date, ratio(72691, 10000)).unwrap();
+    assert_eq!(candidate.ratio(), ecb.ratio());
+    assert_eq!(candidate.source(), FxSource::Preset);
+    assert!(!candidate.same_business_content(&ecb));
+    assert_eq!(
+        FxFactCandidate::from_storage(candidate.ratio(), FxSource::Preset, None, None).unwrap(),
+        candidate
+    );
+    assert!(
+        FxFactCandidate::from_storage(candidate.ratio(), FxSource::Preset, Some(date), None)
+            .is_err()
+    );
+    assert!(
+        FxFactCandidate::from_storage(
+            candidate.ratio(),
+            FxSource::Preset,
+            None,
+            Some("manual reason")
+        )
+        .is_err()
+    );
+    assert!(FxFactCandidate::from_storage(ratio(7, 1), FxSource::Preset, None, None).is_err());
+}
 use crate::cost::rating::FrozenRequestFx;
 use crate::request_evidence::facts::FactId;
 use crate::{
